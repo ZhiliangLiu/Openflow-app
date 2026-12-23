@@ -9,7 +9,8 @@ use agent::ModelSelection;
 use project_model::{
     CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, GenerationKind,
     NodeKey, PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory,
-    SymbolId, SymbolScope, plan_run_in,
+    SymbolId, SymbolScope, batch_recipe_media_paths, compute_batch_recipe_fingerprint,
+    inherited_generation_model, plan_run_in,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
@@ -540,6 +541,7 @@ pub(crate) struct RunQuoteBinding {
     schema_revisions: BTreeMap<NodeKey, String>,
     connection_revisions: BTreeMap<String, String>,
     price_authorization: Option<SemanticPriceAuthorization>,
+    recipe_fingerprints: BTreeMap<NodeKey, String>,
 }
 
 impl RunQuoteBinding {
@@ -560,7 +562,16 @@ impl RunQuoteBinding {
             schema_revisions,
             connection_revisions,
             price_authorization,
+            recipe_fingerprints: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn with_recipe_fingerprints(
+        mut self,
+        recipe_fingerprints: BTreeMap<NodeKey, String>,
+    ) -> Self {
+        self.recipe_fingerprints = recipe_fingerprints;
+        self
     }
 
     pub(crate) fn targets(&self) -> &[NodeKey] {
@@ -589,6 +600,10 @@ impl RunQuoteBinding {
 
     pub(crate) fn price_authorization(&self) -> Option<&SemanticPriceAuthorization> {
         self.price_authorization.as_ref()
+    }
+
+    pub(crate) fn recipe_fingerprints(&self) -> &BTreeMap<NodeKey, String> {
+        &self.recipe_fingerprints
     }
 }
 
@@ -723,6 +738,72 @@ fn admit_semantic_quote(id: &TaskId) -> bool {
         }
     }
     true
+}
+
+pub fn reject_automatic_cascade_for_agent(mode: CascadeMode) -> Result<CascadeMode, AppError> {
+    match mode {
+        CascadeMode::Automatic => Err(app_error("app.invalid_parameter")),
+        CascadeMode::Single | CascadeMode::StepWithGate => Ok(mode),
+    }
+}
+
+async fn semantic_recipe_fingerprint(
+    scope: &SemanticRunScope,
+    node: &NodeKey,
+    in_batch: &BTreeSet<NodeKey>,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, AppError> {
+    let snapshot = scope.snapshot();
+    let core = snapshot.core();
+    let Some(recipe) = compute_batch_recipe_fingerprint(core, node, in_batch) else {
+        return Ok(None);
+    };
+    let mut parts = vec![recipe];
+    if let Some(selection) =
+        inherited_generation_model(core, node, snapshot.manifest().model_defaults())
+    {
+        parts.push(selection.provider().to_owned());
+        parts.push(selection.model().to_owned());
+    }
+    for path in batch_recipe_media_paths(core, node, in_batch) {
+        let content = match recipe_media_digest(scope, &path, cancel).await {
+            Ok(digest) => digest,
+            Err(error) if error.code().as_str() == "app.cancelled" => return Err(error),
+            Err(error) => error.code().as_str().to_owned(),
+        };
+        parts.push(path);
+        parts.push(content);
+    }
+    let mut hasher = blake3::Hasher::new();
+    for part in &parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    Ok(Some(hasher.finalize().to_hex().to_string()))
+}
+
+async fn recipe_media_digest(
+    scope: &SemanticRunScope,
+    path: &str,
+    cancel: &CancellationToken,
+) -> Result<String, AppError> {
+    let path = WorkspacePath::parse(path)?;
+    let baseline = output_baseline(scope, &path, cancel).await?;
+    Ok(baseline.digest().unwrap_or_default().to_owned())
+}
+
+async fn ensure_recipe_current(
+    quote: &RunQuote,
+    scope: &SemanticRunScope,
+    node: &NodeKey,
+    in_batch: &BTreeSet<NodeKey>,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let current = semantic_recipe_fingerprint(scope, node, in_batch, cancel).await?;
+    if quote.binding().recipe_fingerprints().get(node) != current.as_ref() {
+        return Err(app_error("project_model.stale_plan"));
+    }
+    Ok(())
 }
 
 fn now_milliseconds() -> u64 {
@@ -1000,7 +1081,8 @@ fn requoted_quote(quote: &RunQuote, node: &NodeKey, state: RunQuoteState) -> Run
         binding.schema_revisions().clone(),
         binding.connection_revisions().clone(),
         Some(authorization),
-    );
+    )
+    .with_recipe_fingerprints(binding.recipe_fingerprints().clone());
     RunQuote::new(
         quote.id().clone(),
         quote.epoch().clone(),
@@ -1258,7 +1340,15 @@ impl AppHandle {
         };
         let client = self.semantic_quote_media_client().await?;
         let scheduled = plan.scheduled();
-        let scheduled_set = scheduled.iter().cloned().collect::<HashSet<_>>();
+        let scheduled_set = scheduled.iter().cloned().collect::<BTreeSet<_>>();
+        let mut recipe_fingerprints = BTreeMap::new();
+        for node in &scheduled {
+            if let Some(fingerprint) =
+                semantic_recipe_fingerprint(&scope, node, &scheduled_set, &cancel).await?
+            {
+                recipe_fingerprints.insert(node.clone(), fingerprint);
+            }
+        }
         let target_set = targets.iter().cloned().collect::<HashSet<_>>();
         let snapshot_version = scope.snapshot().version();
         let mut entries = Vec::new();
@@ -1346,7 +1436,8 @@ impl AppHandle {
             schema_revisions,
             connection_revisions,
             Some(authorization),
-        );
+        )
+        .with_recipe_fingerprints(recipe_fingerprints);
         Ok(RunQuote::new(
             TaskId::new(),
             scope.epoch().clone(),
@@ -1582,6 +1673,12 @@ impl AppHandle {
             self.checkpoint_before_cascade(epoch.clone(), cancel.clone())
                 .await?;
         }
+        let scheduled_set = quote
+            .layers()
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>();
         let mut current_quote = quote.clone();
         let mut outcomes: BTreeMap<NodeKey, SemanticRunOutcome> = BTreeMap::new();
         let mut available: HashSet<NodeKey> = HashSet::new();
@@ -1646,15 +1743,36 @@ impl AppHandle {
                     break;
                 }
                 let prepared = match self.prepare_semantic_node(node, &cancel).await {
-                    Ok((_scope, PreparedSemanticGeneration::Ready(prepared))) => prepared,
-                    Ok((_scope, PreparedSemanticGeneration::Invalid(diagnostics))) => {
-                        outcomes.insert(
-                            node.clone(),
-                            SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
-                                .with_diagnostics(diagnostics),
-                        );
-                        blocked.insert(node.clone());
-                        continue;
+                    Ok((prepared_scope, generation)) => {
+                        match ensure_recipe_current(
+                            &quote,
+                            &prepared_scope,
+                            node,
+                            &scheduled_set,
+                            &cancel,
+                        )
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(error) if error.code().as_str() == "app.cancelled" => {
+                                outcomes.insert(node.clone(), cancelled_outcome(node));
+                                cancelled = true;
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        match generation {
+                            PreparedSemanticGeneration::Ready(prepared) => prepared,
+                            PreparedSemanticGeneration::Invalid(diagnostics) => {
+                                outcomes.insert(
+                                    node.clone(),
+                                    SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
+                                        .with_diagnostics(diagnostics),
+                                );
+                                blocked.insert(node.clone());
+                                continue;
+                            }
+                        }
                     }
                     Err(error) if error.code().as_str() == "app.cancelled" => {
                         outcomes.insert(node.clone(), cancelled_outcome(node));
@@ -2103,11 +2221,24 @@ pub(crate) fn spawn_run_semantic_plan(
 
 #[cfg(test)]
 mod tests {
-    use super::diagnostic_from_error;
-    use crate::{AppError, ErrorCode};
+    use super::{diagnostic_from_error, reject_automatic_cascade_for_agent};
+    use crate::{AppError, CascadeMode, ErrorCode};
     use plugins::{PluginError, PluginErrorCode};
     use project_model::{DiagnosticCode, Severity};
     use providers::ProviderError;
+
+    #[test]
+    fn agent_runs_reject_the_automatic_cascade() {
+        let error = reject_automatic_cascade_for_agent(CascadeMode::Automatic)
+            .expect_err("automatic cascade is forbidden for agents");
+        assert_eq!(error.code().as_str(), "app.invalid_parameter");
+        for mode in [CascadeMode::Single, CascadeMode::StepWithGate] {
+            assert_eq!(
+                reject_automatic_cascade_for_agent(mode).expect("allowed mode"),
+                mode
+            );
+        }
+    }
 
     #[test]
     fn provider_bad_response_becomes_a_run_failure_diagnostic() {
@@ -2265,6 +2396,39 @@ mod generating_tests {
             .refresh_semantic_snapshot()
             .await
             .expect("refresh snapshot");
+    }
+
+    #[tokio::test]
+    async fn an_expired_quote_is_stale() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        harness.install_media_provider(scripted_provider());
+        let temp = tempfile::tempdir().expect("temp");
+        create_project(&handle, &temp).await;
+        let quote = handle
+            .plan_semantic_node(key_on("main", "a"))
+            .expect("plan handle")
+            .result()
+            .await
+            .expect("quote");
+        let mut binding = quote.binding().clone();
+        binding.price_authorization = Some(SemanticPriceAuthorization::new(Some(1)));
+        let expired = RunQuote::new(
+            quote.id().clone(),
+            quote.epoch().clone(),
+            quote.snapshot_version(),
+            quote.layers().to_vec(),
+            quote.entries().to_vec(),
+            binding,
+        );
+        let error = handle
+            .run_semantic_plan(expired, CascadeMode::Single)
+            .expect("run handle")
+            .result()
+            .await
+            .expect_err("expired quote");
+        assert_eq!(error.code().as_str(), "project_model.stale_plan");
+        harness.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]

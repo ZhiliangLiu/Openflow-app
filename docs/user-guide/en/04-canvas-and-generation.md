@@ -305,6 +305,8 @@ The **Generation run** bar coordinates layered planning, pricing, execution, and
 
 If a provider's live price differs from the plan at execution time, Openflow uses the actual provider price and continues without an extra confirmation step.
 
+A run follows the recipe it was planned with. If you change a planned node's prompt, parameters, model (including an inherited project default), or referenced assets after planning, the run stops with `The plan is out of date` before submitting the layer that contains the change; plan the run again to use the new recipe. Results from earlier layers are kept. Adopting takes from an earlier layer of the same run does not make later planned nodes stale.
+
 Clicking `Cancel run` stops new submissions, automatic take adoption, and later layers. Unsubmitted nodes are marked `Cancelled`, already completed node outcomes are kept, and results that finish after cancellation stay in `Candidate takes` without being adopted automatically. If a provider cannot confirm cancellation of an accepted task, that node ends as needing checking (`The result status is unknown. Check the provider console before retrying.`) without automatic polling resume.
 
 ### Dismissing the Run Bar
