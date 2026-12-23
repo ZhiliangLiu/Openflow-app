@@ -1150,7 +1150,7 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
                     .gap_1()
                     .child(Icon::new(icon).with_size(Size::XSmall))
                     .child(
-                        typography(div(), TypographyRole::Metadata, size, cx)
+                        typography(div(), TypographyRole::Caption, size, cx)
                             .text_color(secondary)
                             .child(SharedString::from(item.label.clone())),
                     )
@@ -1182,29 +1182,33 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
                     _ => label_el.into_any_element(),
                 };
                 let on_remove_handler = on_remove.clone();
-                Tag::new().outline().with_size(Size::Small).child(
-                    h_flex()
-                        .id(ElementId::Name(
-                            format!("{id_prefix}-mention-chip-{}", item.key).into(),
-                        ))
-                        .items_center()
-                        .gap_1()
-                        .test_support()
-                        .child(body)
-                        .child(
-                            IconButton::new(
-                                ElementId::Name(
-                                    format!("{id_prefix}-mention-remove-{}", item.key).into(),
-                                ),
-                                Icon::new(concept(Concept::Close)),
-                                remove_label,
-                            )
-                            .with_size(Size::Small)
-                            .on_click(cx.listener(move |this: &mut T, _, _, cx| {
-                                on_remove_handler(this, &remove_key, cx);
-                            })),
-                        ),
-                )
+                Tag::secondary()
+                    .with_size(Size::Small)
+                    .border_0()
+                    .py(Pixels::ZERO)
+                    .pr(Pixels::ZERO)
+                    .child(
+                        h_flex()
+                            .id(ElementId::Name(
+                                format!("{id_prefix}-mention-chip-{}", item.key).into(),
+                            ))
+                            .items_center()
+                            .test_support()
+                            .child(body)
+                            .child(
+                                IconButton::new(
+                                    ElementId::Name(
+                                        format!("{id_prefix}-mention-remove-{}", item.key).into(),
+                                    ),
+                                    Icon::new(concept(Concept::Close)).text_color(muted),
+                                    remove_label,
+                                )
+                                .with_size(Size::Small)
+                                .on_click(cx.listener(move |this: &mut T, _, _, cx| {
+                                    on_remove_handler(this, &remove_key, cx);
+                                })),
+                            ),
+                    )
             }))
             .into_any_element(),
     )
