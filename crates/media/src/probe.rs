@@ -63,8 +63,34 @@ pub struct ConcatSegment {
     pub visual_path: PathBuf,
     pub duration_ms: u64,
     pub audio: ConcatAudio,
+    pub trim_start_ms: u64,
+    pub trim_end_ms: Option<u64>,
 }
 
+impl ConcatSegment {
+    pub fn end_ms(&self) -> u64 {
+        self.trim_end_ms
+            .map_or(self.duration_ms, |end| end.min(self.duration_ms))
+    }
+
+    pub fn effective_duration_ms(&self) -> u64 {
+        self.end_ms().saturating_sub(self.trim_start_ms)
+    }
+
+    fn picture_end_ms(&self) -> u64 {
+        self.end_ms()
+            .max(self.trim_start_ms.saturating_add(MIN_PICTURE_WINDOW_MS))
+    }
+
+    fn frame_count(&self, fps: u32) -> u64 {
+        let scaled = self
+            .effective_duration_ms()
+            .saturating_mul(u64::from(fps));
+        (scaled.saturating_add(500) / 1000).max(1)
+    }
+}
+
+const MIN_PICTURE_WINDOW_MS: u64 = 100;
 const TITLE_CARD_DURATION_MIN: f64 = 0.5;
 const TITLE_CARD_DURATION_MAX: f64 = 60.0;
 const TITLE_CARD_FADE_MAX: f64 = 3.0;
@@ -691,7 +717,7 @@ impl FfmpegRenderer {
         }
         let total_ms = resolved
             .iter()
-            .map(|segment| segment.duration_ms.max(100))
+            .map(ConcatSegment::effective_duration_ms)
             .fold(0u64, u64::saturating_add);
         let args = build_assembled_film_ffmpeg_args(
             &resolved,
@@ -883,12 +909,9 @@ pub fn build_assembled_film_ffmpeg_args(
     let mut audio_inputs: Vec<Option<usize>> = Vec::with_capacity(segments.len());
 
     for (index, segment) in segments.iter().enumerate() {
-        let duration_s = ((segment.duration_ms.max(100)) as f64) / 1000.0;
         args.extend([
             OsString::from("-protocol_whitelist"),
             OsString::from("file"),
-            OsString::from("-t"),
-            OsString::from(format!("{duration_s:.3}")),
             OsString::from("-i"),
             segment.visual_path.as_os_str().to_os_string(),
         ]);
@@ -902,9 +925,11 @@ pub fn build_assembled_film_ffmpeg_args(
         let mut filter_parts = Vec::with_capacity(segments.len() * 2 + 2);
         let mut concat_inputs = String::new();
         for (index, segment) in segments.iter().enumerate() {
-            let duration_s = ((segment.duration_ms.max(100)) as f64) / 1000.0;
+            let start_s = trim_boundary_seconds(segment.trim_start_ms);
+            let end_s = trim_boundary_seconds(segment.picture_end_ms());
+            let frame_count = segment.frame_count(safe_fps);
             filter_parts.push(format!(
-                "[{index}:v]scale={safe_width}:{safe_height}:force_original_aspect_ratio=decrease,pad={safe_width}:{safe_height}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},tpad=stop_mode=clone:stop_duration={duration_s:.3},trim=duration={duration_s:.3},setpts=PTS-STARTPTS,setsar=1[v{index}]"
+                "[{index}:v]tpad=stop_mode=clone:stop_duration={end_s:.4},trim=start={start_s:.4}:end={end_s:.4},tpad=stop_mode=clone:stop_duration={end_s:.4},setpts=PTS-STARTPTS,fps={safe_fps},scale={safe_width}:{safe_height}:force_original_aspect_ratio=decrease,pad={safe_width}:{safe_height}:(ow-iw)/2:(oh-ih)/2,trim=end_frame={frame_count},setsar=1[v{index}]"
             ));
             concat_inputs.push_str(&format!("[v{index}]"));
         }
@@ -915,10 +940,13 @@ pub fn build_assembled_film_ffmpeg_args(
 
         let mut audio_concat_inputs = String::new();
         for (index, input) in audio_inputs.iter().enumerate() {
-            let duration_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
+            let segment = &segments[index];
+            let start_s = trim_boundary_seconds(segment.trim_start_ms);
+            let end_s = trim_boundary_seconds(segment.end_ms());
+            let duration_s = segment.frame_count(safe_fps) as f64 / f64::from(safe_fps);
             match input {
                 Some(input) => filter_parts.push(format!(
-                    "[{input}:a]atrim=duration={duration_s:.3},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_dur={duration_s:.3}[a{index}]"
+                    "[{input}:a]apad=whole_dur={end_s:.4},atrim=start={start_s:.4}:end={end_s:.4},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_dur={duration_s:.3},atrim=duration={duration_s:.3}[a{index}]"
                 )),
                 None => filter_parts.push(format!(
                     "aevalsrc=0|0:d={duration_s:.3}:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a{index}]"
@@ -969,6 +997,11 @@ pub fn build_assembled_film_ffmpeg_args(
     args.push(output_path.as_os_str().to_os_string());
 
     args
+}
+
+fn trim_boundary_seconds(rounded_ms: u64) -> f64 {
+    const MILLISECOND_ROUNDING: f64 = 0.5;
+    (rounded_ms as f64 - MILLISECOND_ROUNDING).max(0.0) / 1000.0
 }
 
 fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
@@ -1401,9 +1434,8 @@ fn clamped_frame_time(at_seconds: f64, duration: f64, fps: u32) -> f64 {
 
 fn segment_with_audio(segment: &ConcatSegment, audio: ConcatAudio) -> ConcatSegment {
     ConcatSegment {
-        visual_path: segment.visual_path.clone(),
-        duration_ms: segment.duration_ms,
         audio,
+        ..segment.clone()
     }
 }
 
@@ -1638,7 +1670,91 @@ mod tests {
             visual_path: PathBuf::from(path),
             duration_ms,
             audio,
+            trim_start_ms: 0,
+            trim_end_ms: None,
         }
+    }
+
+    fn filter_graph(segments: &[ConcatSegment], profile: AssembledFilmProfile) -> String {
+        let args = build_assembled_film_ffmpeg_args(
+            segments,
+            1280,
+            720,
+            24,
+            Path::new("film.mp4"),
+            profile,
+        );
+        let index = args
+            .iter()
+            .position(|arg| arg == "-filter_complex")
+            .expect("filter argument");
+        args[index + 1].to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn trimmed_segments_cut_video_and_audio_at_the_same_source_times() {
+        let mut segment = video_segment("shot_01.mp4", 5000, ConcatAudio::Source);
+        segment.trim_start_ms = 1000;
+        segment.trim_end_ms = Some(3500);
+        for profile in [AssembledFilmProfile::Export, AssembledFilmProfile::Preview] {
+            let graph = filter_graph(std::slice::from_ref(&segment), profile);
+            assert!(
+                graph.contains("trim=start=0.9995:end=3.4995,tpad=stop_mode=clone:stop_duration=3.4995,setpts=PTS-STARTPTS,fps=24"),
+                "{graph}"
+            );
+            assert!(graph.contains("trim=end_frame=60"), "{graph}");
+            assert!(
+                graph.contains("[0:a]apad=whole_dur=3.4995,atrim=start=0.9995:end=3.4995,asetpts=PTS-STARTPTS"),
+                "{graph}"
+            );
+            assert!(
+                graph.contains("apad=whole_dur=2.500,atrim=duration=2.500"),
+                "{graph}"
+            );
+        }
+        segment.audio = ConcatAudio::Silence;
+        assert!(
+            filter_graph(&[segment], AssembledFilmProfile::Export)
+                .contains("aevalsrc=0|0:d=2.500:s=48000:c=stereo")
+        );
+    }
+
+    #[test]
+    fn one_frame_head_trim_keeps_the_second_source_frame() {
+        for fps in [24u32, 25, 30, 60] {
+            let second_frame = 1.0 / f64::from(fps);
+            let rounded_ms = (1000.0 * second_frame).round() as u64;
+            let start = trim_boundary_seconds(rounded_ms);
+            assert!(start > 0.0 && start <= second_frame, "{fps} fps");
+        }
+    }
+
+    #[test]
+    fn trims_past_the_last_picture_or_shorter_than_a_source_frame_keep_a_picture() {
+        let mut segment = video_segment("shot_01.mp4", 5000, ConcatAudio::Source);
+        segment.trim_start_ms = 4900;
+        segment.trim_end_ms = Some(4942);
+        let graph = filter_graph(&[segment], AssembledFilmProfile::Export);
+        assert!(
+            graph.starts_with(
+                "[0:v]tpad=stop_mode=clone:stop_duration=4.9995,trim=start=4.8995:end=4.9995,"
+            ),
+            "{graph}"
+        );
+        assert!(graph.contains("trim=end_frame=1,"), "{graph}");
+        assert!(
+            graph.contains("[0:a]apad=whole_dur=4.9415,atrim=start=4.8995:end=4.9415,"),
+            "{graph}"
+        );
+    }
+
+    #[test]
+    fn trim_end_never_extends_past_the_source() {
+        let mut segment = video_segment("shot_01.mp4", 2000, ConcatAudio::Source);
+        segment.trim_start_ms = 500;
+        segment.trim_end_ms = Some(9000);
+        assert_eq!(segment.end_ms(), 2000);
+        assert_eq!(segment.effective_duration_ms(), 1500);
     }
 
     #[test]
@@ -1664,7 +1780,7 @@ mod tests {
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
-                .is_some_and(|value| value.contains("[0:a]atrim=duration=3.000"))
+                .is_some_and(|value| value.contains("[0:a]apad=whole_dur=2.9995,atrim=start=0.0000:end=2.9995"))
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
@@ -1818,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    fn export_args_stay_unchanged() {
+    fn export_args_match_the_expected_command() {
         let args = build_assembled_film_ffmpeg_args(
             &[video_segment("shot_01.mp4", 1000, ConcatAudio::Silence)],
             1280,
@@ -1836,12 +1952,10 @@ mod tests {
             "-n",
             "-protocol_whitelist",
             "file",
-            "-t",
-            "1.000",
             "-i",
             "shot_01.mp4",
             "-filter_complex",
-            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,fps=24,tpad=stop_mode=clone:stop_duration=1.000,trim=duration=1.000,setpts=PTS-STARTPTS,setsar=1[v0];[v0]concat=n=1:v=1:a=0[vout];aevalsrc=0|0:d=1.000:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[aout]",
+            "[0:v]tpad=stop_mode=clone:stop_duration=0.9995,trim=start=0.0000:end=0.9995,tpad=stop_mode=clone:stop_duration=0.9995,setpts=PTS-STARTPTS,fps=24,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,trim=end_frame=24,setsar=1[v0];[v0]concat=n=1:v=1:a=0[vout];aevalsrc=0|0:d=1.000:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[aout]",
             "-map",
             "[vout]",
             "-map",
@@ -1877,11 +1991,11 @@ mod tests {
         );
         assert!(args.iter().any(|arg| {
             arg.to_str()
-                .is_some_and(|value| value.contains("[0:a]atrim=duration=2.000"))
+                .is_some_and(|value| value.contains("[0:a]apad=whole_dur=1.9995,atrim=start=0.0000:end=1.9995"))
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
-                .is_some_and(|value| value.contains("[1:a]atrim=duration=1.000"))
+                .is_some_and(|value| value.contains("[1:a]apad=whole_dur=0.9995,atrim=start=0.0000:end=0.9995"))
         }));
         assert_eq!(
             args.iter().filter(|arg| arg.to_str() == Some("-i")).count(),
@@ -1944,6 +2058,8 @@ mod tests {
                 visual_path: raw_visual.clone(),
                 duration_ms: 1000,
                 audio: ConcatAudio::Silence,
+                trim_start_ms: 0,
+                trim_end_ms: None,
             }],
             1280,
             720,

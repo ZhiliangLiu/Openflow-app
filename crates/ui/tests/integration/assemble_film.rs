@@ -123,6 +123,7 @@ fn preview_timeline() -> FilmTimeline {
                 title: "Shot A".to_owned(),
                 visual_path: "media/outputs/shot_a.mp4".to_owned(),
                 duration_ms: Some(3000),
+                ..Default::default()
             },
             FilmClip {
                 order: 1,
@@ -130,6 +131,7 @@ fn preview_timeline() -> FilmTimeline {
                 title: "Shot B".to_owned(),
                 visual_path: "media/outputs/shot_b.mp4".to_owned(),
                 duration_ms: Some(2000),
+                ..Default::default()
             },
             FilmClip {
                 order: 2,
@@ -137,6 +139,7 @@ fn preview_timeline() -> FilmTimeline {
                 title: "Shot C".to_owned(),
                 visual_path: "media/outputs/shot_c.mp4".to_owned(),
                 duration_ms: Some(3000),
+                ..Default::default()
             },
         ],
         missing_video: Vec::new(),
@@ -455,6 +458,100 @@ fn assemble_film_preview_selection_change_shows_stale_banner_and_keeps_preview(
         assert!(window.try_find("assemble-film-preview-caption").is_some());
     });
     assert!(preview_playback_active(&mut window));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn assemble_film_trim_controls_edit_suggest_and_reset_without_changing_the_source(
+    cx: &mut TestAppContext,
+) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
+    install_test_theme(cx);
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let mut timeline = preview_timeline();
+    timeline.clips[1].suggested_head_trim_frames = 1;
+    timeline.clips[2].freeze_pad_ms = 120;
+    let source = timeline.clone();
+    let (panel, mut window) =
+        open_preview_panel(cx, handle, timeline, ready_renderer(preview_file()));
+    let trims = |window: &mut VisualTestContext| {
+        window.update(|_, cx| {
+            panel
+                .read(cx)
+                .state()
+                .selected_timeline()
+                .expect("selected timeline")
+                .clips
+                .iter()
+                .map(|clip| (clip.trim_start_ms, clip.trim_end_ms))
+                .collect::<Vec<_>>()
+        })
+    };
+    window.update(|window, _| {
+        assert!(window.try_find("assemble-film-trim-suggestion-shot_a").is_none());
+        assert!(window.try_find("assemble-film-trim-suggestion-shot_b").is_some());
+        assert!(window.try_find("assemble-film-freeze-pad-shot_b").is_none());
+        assert!(window.try_find("assemble-film-freeze-pad-shot_c").is_some());
+        assert!(window.try_find("assemble-film-trim-reset-shot_b").is_none());
+    });
+    window.update(|window, cx| {
+        window.click("assemble-film-trim-suggestion-shot_b", cx);
+    });
+    draw_window(&mut window);
+    assert_eq!(trims(&mut window), vec![(0, None), (42, None), (0, None)]);
+    window.update(|window, _| {
+        assert!(window.try_find("assemble-film-trim-suggestion-shot_b").is_none());
+    });
+    window.update(|window, cx| {
+        window.click("assemble-film-trim-toggle-shot_b", cx);
+    });
+    draw_window(&mut window);
+    window.update(|window, cx| {
+        window.click("assemble-film-trim-end-back-100ms-shot_b", cx);
+    });
+    draw_window(&mut window);
+    assert_eq!(trims(&mut window)[1], (42, Some(1900)));
+    window.update(|window, cx| {
+        assert_eq!(panel.read(cx).state().timeline.as_ref(), Some(&source));
+        window.click("assemble-film-trim-reset-shot_b", cx);
+    });
+    draw_window(&mut window);
+    assert_eq!(trims(&mut window), vec![(0, None); 3]);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn assemble_film_trim_change_marks_the_ready_preview_stale(cx: &mut TestAppContext) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
+    install_test_theme(cx);
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let mut timeline = preview_timeline();
+    timeline.clips[1].suggested_head_trim_frames = 1;
+    let (_panel, mut window) =
+        open_preview_panel(cx, handle, timeline, ready_renderer(preview_file()));
+    window.update(|window, cx| {
+        window.click("assemble-film-trim-suggestion-shot_b", cx);
+    });
+    draw_window(&mut window);
+    window.update(|window, cx| {
+        window.click("assemble-film-preview", cx);
+    });
+    wait_until(&runtime, &mut window, "ready preview", |window| {
+        preview_playback_active(window)
+    });
+    draw_window(&mut window);
+    window.update(|window, cx| {
+        assert!(window.try_find("assemble-film-preview-stale").is_none());
+        window.click("assemble-film-trim-reset-shot_b", cx);
+    });
+    draw_window(&mut window);
+    window.update(|window, _| {
+        assert!(window.try_find("assemble-film-preview-stale").is_some());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

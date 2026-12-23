@@ -54,8 +54,8 @@ assemble_film.preview.preparing:
   en: 'Preparing preview %{percent}'
   zh-CN: '正在准备预览 %{percent}'
 assemble_film.preview.stale:
-  en: 'Selection changed'
-  zh-CN: '选择已更改'
+  en: 'Clips changed'
+  zh-CN: '片段已更改'
 assemble_film.preview.regenerate:
   en: 'Regenerate preview'
   zh-CN: '重新生成预览'
@@ -86,3 +86,51 @@ assemble_film.missing.not_rendered:
 assemble_film.insert_title_card.failed:
   en: 'Couldn’t insert a title card after this clip.'
   zh-CN: '无法在此片段后插入字幕卡。'
+assemble_film.trim.edit:
+  en: 'Trim'
+  zh-CN: '裁剪'
+assemble_film.trim.edit_clip:
+  en: 'Trim %{title}'
+  zh-CN: '裁剪 %{title}'
+assemble_film.trim.reset:
+  en: 'Reset'
+  zh-CN: '重置'
+assemble_film.trim.reset_clip:
+  en: 'Reset trim of %{title}'
+  zh-CN: '重置 %{title} 的裁剪'
+assemble_film.trim.start:
+  en: 'Start'
+  zh-CN: '起点'
+assemble_film.trim.end:
+  en: 'End'
+  zh-CN: '终点'
+assemble_film.trim.position:
+  en: '%{milliseconds} ms'
+  zh-CN: '%{milliseconds} ms'
+assemble_film.trim.back_100ms:
+  en: '−100 ms'
+  zh-CN: '−100 ms'
+assemble_film.trim.back_frame:
+  en: '−1 frame'
+  zh-CN: '−1 帧'
+assemble_film.trim.forward_frame:
+  en: '+1 frame'
+  zh-CN: '+1 帧'
+assemble_film.trim.forward_100ms:
+  en: '+100 ms'
+  zh-CN: '+100 ms'
+assemble_film.trim.limit:
+  en: 'Limit reached'
+  zh-CN: '已到极限'
+assemble_film.trim.unknown_duration:
+  en: 'Available once the clip duration is known'
+  zh-CN: '读取到片段时长后可用'
+assemble_film.trim.duplicate_frame:
+  en: 'Trim 1 duplicate frame'
+  zh-CN: '裁掉首部 1 帧重复'
+assemble_film.trim.duplicate_frame_hint:
+  en: 'This shot starts on the last frame of the previous clip, so that frame plays twice.'
+  zh-CN: '此镜头以上一片段的尾帧作为首帧，该画面会连续出现两次。'
+assemble_film.trim.freeze_padded:
+  en: 'Freeze-padded +%{milliseconds} ms'
+  zh-CN: '静帧补齐 +%{milliseconds} ms'

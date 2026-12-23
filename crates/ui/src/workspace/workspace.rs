@@ -2064,6 +2064,7 @@ impl WorkspaceShell {
                             title: "雨夜推门".to_owned(),
                             visual_path: "media/outputs/shot-a.mp4".to_owned(),
                             duration_ms: Some(4_200),
+                            ..Default::default()
                         },
                         FilmClip {
                             order: 1,
@@ -2071,6 +2072,7 @@ impl WorkspaceShell {
                             title: "客栈灯影".to_owned(),
                             visual_path: "media/outputs/shot-b.mp4".to_owned(),
                             duration_ms: Some(3_600),
+                            ..Default::default()
                         },
                     ],
                     missing_video: vec![MissingVideoShot {
