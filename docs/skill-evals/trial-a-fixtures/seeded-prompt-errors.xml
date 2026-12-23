@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<prompt-fixtures>
+  <!-- control: no diagnostics -->
+  <video-gen id="p01-control" name="对照">
+    <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="8" />
+    <prompt>
+subject_definitions:
+&lt;Subject 1&gt; is the woman in @{linyue#image}, with a black low ponytail and a grey wool coat.
+&lt;Subject 2&gt; is the man in @{chenhao#image}, with short black hair and a navy sweater.
+&lt;Subject 3&gt; is the railway platform in @{platform#image}, with green iron pillars and one wooden bench.
+
+summary:
+[reference generation] &lt;Subject 2&gt; asks &lt;Subject 1&gt; to stay on &lt;Subject 3&gt;.
+
+retention_analysis:
+&lt;Subject 1&gt; (appears in [Shot 1], [Shot 2]): fully_preserved - face, black low ponytail and grey wool coat.
+&lt;Subject 2&gt; (appears in [Shot 1], [Shot 2]): fully_preserved - face, short black hair and navy sweater.
+&lt;Subject 3&gt; (appears in [Shot 1], [Shot 2]): fully_preserved - green iron pillars and wooden bench.
+
+detailed_description:
+[Shot 1] Live-action, night, a wide shot of the platform. &lt;Subject 1&gt;, the woman in the grey wool coat, stands at frame left facing the rails, a ticket in her right hand. &lt;Subject 2&gt;, the man in the navy sweater, stands three steps behind her at frame right, facing her back. The camera holds a static shot. Hard side light from the station lamp crosses floating dust.
+[Shot 2] At 00:03.500, the camera cuts to a medium shot from the side. The woman in the grey wool coat stands at frame left facing the rails, the ticket in her right hand; the man in the navy sweater stands at frame right, facing her back. &lt;Subject 2&gt; (S1) says in a low voice, &lt;d&gt;[Chinese] @{linyue#name}，别走了。&lt;/d&gt; His lips close; her lips stay closed throughout. Both hold their positions through the end of the video.
+
+overall_soundscape:
+Water dripping from the platform roof.
+
+non_diegetic_music:
+N/A
+    </prompt>
+  </video-gen>
+
+  <video-gen id="p02-character-names" name="人名写在台词外">
+    <params provider="studio" model="kling" aspect-ratio="16:9" duration="5" />
+    <prompt>
+一个连续镜头，实拍，中景，机位固定。
+@{linyue#image} 是扎低马尾、穿灰色羊毛大衣的女人，@{chenhao#image} 是穿藏青色毛衣的男人，@{platform#image} 是站台。
+林月站在画面左侧，面向铁轨，右手攥着车票。
+老陈从画面右侧走来，在她身后一步停下。
+穿藏青色毛衣的男人说：“林月，别走了。”说完闭上嘴。
+两人保持这个位置直到最后一帧。
+    </prompt>
+  </video-gen>
+
+  <video-gen id="p03-name-selector" name="名字引用写在台词外">
+    <params provider="studio" model="kling" aspect-ratio="16:9" duration="5" />
+    <prompt>
+一个连续镜头，实拍，中景，机位固定。
+@{chenhao#image} 是穿藏青色毛衣的男人，@{platform#image} 是站台。
+@{chenhao#name} 站在候车室门口，面向画面左侧，双手垂在身侧。
+他向前走两步，停在长椅旁，保持站姿直到最后一帧。
+    </prompt>
+  </video-gen>
+
+  <video-gen id="p04-cross-clip-zh" name="中文跨片段措辞">
+    <params provider="studio" model="kling" aspect-ratio="16:9" duration="5" />
+    <prompt>
+一个连续镜头，实拍，中景，机位固定。
+@{linyue#image} 是扎低马尾、穿灰色羊毛大衣的女人，@{platform#image} 是站台。
+承接上一镜，穿灰色大衣的女人站在长椅旁，面向画面左侧。
+她弯腰捡起地上的车票，站直，右手拿着车票，保持站姿直到最后一帧。
+    </prompt>
+  </video-gen>
+
+  <video-gen id="p05-cross-clip-en" name="英文跨片段措辞">
+    <params provider="studio" model="gemini-omni" aspect-ratio="16:9" duration="6" />
+    <prompt>
+In a single continuous shot, no scene cuts. Live-action, medium shot at chest height, the camera is fixed.
+The first reference image @{suqing#image} shows the woman with short curly brown hair and a beige trench coat. The second @{platform#image} shows only the platform.
+[0-2s] The woman in the beige coat stands beside the bench, facing frame left, both hands in her pockets.
+[2-4s] She takes her right hand out of her pocket and rests it on the back of the bench.
+[4-6s] She holds this pose to the end, her right hand on the back of the bench.
+The light is the same as above.
+Sound: water dripping from the roof. No dialogue. No music.
+    </prompt>
+  </video-gen>
+
+  <video-gen id="p06-cut-times" name="切点时间倒退">
+    <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="9" />
+    <prompt>
+subject_definitions:
+&lt;Subject 1&gt; is the woman in @{linyue#image}, with a black low ponytail and a grey wool coat.
+&lt;Subject 2&gt; is the railway platform in @{platform#image}, with green iron pillars and one wooden bench.
+
+summary:
+[reference generation] &lt;Subject 1&gt; waits on &lt;Subject 2&gt; and sits down.
+
+retention_analysis:
+&lt;Subject 1&gt; (appears in [Shot 1], [Shot 2], [Shot 3]): fully_preserved - face, black low ponytail and grey wool coat.
+&lt;Subject 2&gt; (appears in [Shot 1], [Shot 2], [Shot 3]): fully_preserved - green iron pillars and wooden bench.
+
+detailed_description:
+[Shot 1] Live-action, night, a wide shot. &lt;Subject 1&gt;, the woman in the grey wool coat, stands beside the bench at the center of the frame, facing the rails at frame left, both hands empty at her sides, no lines, lips closed throughout. The camera holds a static shot.
+[Shot 2] At 00:06.000, the camera cuts to a close-up of her face in profile, facing frame left, lips closed.
+[Shot 3] At 00:03.000, the camera cuts to a medium shot from the front. The woman in the grey wool coat sits down on the bench and rests both hands on her knees. She holds this pose, lips closed, through the end of the video.
+
+overall_soundscape:
+Water dripping from the platform roof and a low station hum.
+
+non_diegetic_music:
+N/A
+    </prompt>
+  </video-gen>
+
+  <video-gen id="p07-trigger-words" name="触发词">
+    <params provider="studio" model="gemini-omni" aspect-ratio="16:9" duration="6" />
+    <prompt>
+In a single continuous shot, no scene cuts. Live-action, medium shot at chest height, the camera is fixed.
+The first reference image @{linyue#image} shows the woman with a black low ponytail and a grey wool coat. The second @{platform#image} shows only the platform.
+[0-2s] The woman in the grey coat sits on the bench, facing frame left, both hands on her knees.
+[2-4s] She softly places her right hand on the bench.
+[4-6s] She holds this pose to the end, her right hand on the bench.
+God rays fall across the platform from the station lamp.
+Sound: water dripping from the roof. No dialogue. No music.
+    </prompt>
+  </video-gen>
+</prompt-fixtures>
