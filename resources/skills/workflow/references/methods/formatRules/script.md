@@ -34,6 +34,8 @@ If notes are needed after the script body, start a new line with `<!-- end of sc
 
 Format: `scene number time · interior/exterior location`
 
+In a script document under `docs/`, write the header as a heading with an anchor, `## 1-1 Night · Exterior Base of the apartment block {#s01}`, because only an anchored heading can be referenced. Anchors stay unique in the document even when scene numbers restart.
+
 | Item | Value |
 |---|---|
 | Scene number | `episode number-scene number`, e.g. `1-1`; consecutive within an episode, no skips, no repeats; restart from 1 in each episode |

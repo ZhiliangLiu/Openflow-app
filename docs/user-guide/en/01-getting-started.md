@@ -67,7 +67,7 @@ At the top of `Home`, the composer (`Describe what you want to create and let th
 | Card | Purpose |
 | :--- | :--- |
 | `Blank canvas` | Shows the `New project` action label and opens the `New project` dialog to create a project that starts from an empty canvas (`Start from an empty canvas`). |
-| `Novel to storyboard` | Pre-fills a storyboard breakdown prompt (`Import chapters and let the Assistant split shots`) to turn a novel excerpt into per-shot framing, action, and dialogue. |
+| `Novel to storyboard` | Pre-fills a novel adaptation prompt (`Import chapters and let the Assistant split shots`). The Assistant first summarizes the story facts and character relationships, then proposes an adaptation direction with a 3-episode outline, and waits for your confirmation before it drafts the script and storyboard. For a short excerpt, it confirms the adaptation plan first, then writes a single-scene storyboard in the standard 11 columns. See [Novel Adaptation](06-ai-assistant-skills-and-templates.md#novel-adaptation). |
 | `Character sheet` | Pre-fills a character design prompt (`Keep looks and anchor images consistent`) to define appearance, outfit, personality, and front/side/back turnarounds. |
 | `Image to video` | Pre-fills a video motion prompt (`Turn first frames into video in batches`) to animate attached images with camera movement and scene motion. |
 
