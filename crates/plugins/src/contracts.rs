@@ -3581,6 +3581,15 @@ struct CallDeadlineState {
     extra: Duration,
 }
 
+impl CallDeadlineState {
+    fn suspended_duration(&self) -> Duration {
+        let ongoing = self
+            .paused_at
+            .map_or(Duration::ZERO, |paused_at| paused_at.elapsed());
+        self.extra.saturating_add(ongoing)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct CallDeadline {
     started: Instant,
@@ -3609,13 +3618,14 @@ impl CallDeadline {
 
     pub(crate) fn current(&self) -> Instant {
         let state = self.lock_state();
-        let elapsed = state.extra.saturating_add(match (state.paused, state.paused_at) {
-            (count, Some(started)) if count > 0 => {
-                Instant::now().saturating_duration_since(started)
-            }
-            _ => Duration::ZERO,
-        });
-        state.deadline.checked_add(elapsed).unwrap_or(state.deadline)
+        state
+            .deadline
+            .checked_add(state.suspended_duration())
+            .unwrap_or(state.deadline)
+    }
+
+    pub(crate) fn suspended_duration(&self) -> Duration {
+        self.lock_state().suspended_duration()
     }
 
     pub(crate) fn effective(&self) -> Option<Instant> {
