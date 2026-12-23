@@ -1757,8 +1757,8 @@ impl ComponentGalleryView {
                 let reasoning_full = SharedString::from(
                     t!("agent.reasoning.trigger", level = reasoning_label.as_str()).into_owned(),
                 );
-                let permission_label = SharedString::from(t!("agent.permission.ask").into_owned());
-                let permission_description = t!("agent.permission.ask_description").into_owned();
+                let permission_label = SharedString::from(t!("agent.permission.approve_for_me").into_owned());
+                let permission_description = t!("agent.permission.approve_for_me_description").into_owned();
                 let permission_tooltip = SharedString::from(
                     t!(
                         "agent.permission.tooltip",
@@ -1812,7 +1812,7 @@ impl ComponentGalleryView {
                 let permission_trigger = SelectTrigger::new("demo-composer-permission")
                     .variant(SelectTriggerVariant::Ghost)
                     .with_size(Size::Small)
-                    .icon(Icon::new(concept(Concept::PermissionAsk)))
+                    .icon(Icon::new(concept(Concept::PermissionAuto)))
                     .tooltip(permission_tooltip)
                     .accessibility_label(permission_accessibility)
                     .dropdown_menu(move |menu, _, _| {

@@ -128,9 +128,6 @@ agent.continue.prompt:
 agent.approval.unsandboxed:
   en: 'Runs outside sandbox'
   zh-CN: '沙箱外执行'
-agent.approval.allow_all:
-  en: 'Allow all this session'
-  zh-CN: '本会话全部允许'
 agent.approval.abort_hint:
   en: 'Stop the entire run'
   zh-CN: '停止整个运行'
@@ -152,24 +149,18 @@ agent.permission.trigger_label:
 agent.permission.tooltip:
   en: '%{name}: %{description}'
   zh-CN: '%{name}：%{description}'
-agent.permission.ask:
-  en: 'Ask for approval'
-  zh-CN: '需要批准'
-agent.permission.ask_description:
-  en: 'Ask before running commands outside the sandbox or that need approval.'
-  zh-CN: '运行沙箱外或需要确认的命令前先询问。'
 agent.permission.approve_for_me:
-  en: 'Approve for me'
-  zh-CN: '自动批准沙箱操作'
+  en: 'Auto in sandbox'
+  zh-CN: '沙箱内自动执行'
 agent.permission.approve_for_me_description:
-  en: 'Approve sandboxed workspace commands automatically; still ask outside the sandbox.'
-  zh-CN: '自动批准沙箱内的工作区命令，离开沙箱前仍会询问。'
+  en: 'Run sandboxed commands and project edits directly; ask before leaving the sandbox.'
+  zh-CN: '沙箱内的命令和项目文件修改直接执行，离开沙箱前先询问。'
 agent.permission.full_access:
   en: 'Full access'
   zh-CN: '完全访问'
 agent.permission.full_access_description:
-  en: 'Run commands without sandbox restrictions or approval prompts.'
-  zh-CN: '不受沙箱限制运行命令，且不再弹出批准提示。'
+  en: 'Run commands without the sandbox or approval prompts. Commands can read saved keys.'
+  zh-CN: '命令不受沙箱限制且不再询问，可以读取已保存的密钥。'
 agent.plan_review.title:
   en: 'Plan review'
   zh-CN: '计划评审'

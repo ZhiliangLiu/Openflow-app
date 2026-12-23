@@ -12,12 +12,12 @@ use serde_json::{Value, json};
 
 use crate::contracts::{
     AgentApprovalPolicy, AgentError, ApprovalDecision, ApprovalRequest, CommandApproval,
-    ExecutionHost, ExecutionRequest, PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition,
+    ExecutionHost, ExecutionRequest, Tool, ToolAccess, ToolContext, ToolDefinition,
     ToolError, ToolInvocation, ToolOutput, ToolScope,
 };
 use crate::execution::SandboxedFiles;
 use crate::patch;
-use crate::runtime::{RuntimeInner, SandboxedCommandAutoApprove, SessionKey, SessionState};
+use crate::runtime::{RuntimeInner, SessionApprovalPolicies, SessionKey, SessionState};
 use crate::sandbox::{self, SandboxPolicy};
 use crate::session::now_iso;
 
@@ -103,7 +103,7 @@ pub(crate) struct ExecCommandTool {
     run_id: types::RunId,
     scope: ToolScope,
     sessions: CommandSessions,
-    approval_policies: SandboxedCommandAutoApprove,
+    approval_policies: SessionApprovalPolicies,
     approval_session: Option<SessionKey>,
 }
 
@@ -113,12 +113,9 @@ pub(crate) struct WriteStdinTool {
 
 pub(crate) struct ApplyPatchTool {
     host: Arc<dyn ExecutionHost>,
-    questions: Arc<dyn crate::contracts::QuestionSink>,
     workspace: crate::contracts::WorkspaceId,
     run_id: types::RunId,
     scope: ToolScope,
-    approval_policies: SandboxedCommandAutoApprove,
-    approval_session: Option<SessionKey>,
 }
 
 pub(crate) struct ViewImageTool {
@@ -170,14 +167,14 @@ impl ExecCommandTool {
             run_id,
             scope,
             sessions,
-            approval_policies: SandboxedCommandAutoApprove::default(),
+            approval_policies: SessionApprovalPolicies::default(),
             approval_session: None,
         }
     }
 
     pub(crate) fn with_approval_policies(
         mut self,
-        approval_policies: SandboxedCommandAutoApprove,
+        approval_policies: SessionApprovalPolicies,
         session: SessionKey,
     ) -> Self {
         self.approval_policies = approval_policies;
@@ -202,37 +199,16 @@ impl WriteStdinTool {
 impl ApplyPatchTool {
     pub(crate) fn new(
         host: Arc<dyn ExecutionHost>,
-        questions: Arc<dyn crate::contracts::QuestionSink>,
         workspace: crate::contracts::WorkspaceId,
         run_id: types::RunId,
         scope: ToolScope,
     ) -> Self {
         Self {
             host,
-            questions,
             workspace,
             run_id,
             scope,
-            approval_policies: SandboxedCommandAutoApprove::default(),
-            approval_session: None,
         }
-    }
-
-    pub(crate) fn with_approval_policies(
-        mut self,
-        approval_policies: SandboxedCommandAutoApprove,
-        session: SessionKey,
-    ) -> Self {
-        self.approval_policies = approval_policies;
-        self.approval_session = Some(session);
-        self
-    }
-
-    fn approval_policy(&self) -> AgentApprovalPolicy {
-        self.approval_session
-            .as_ref()
-            .map(|session| self.approval_policies.policy(session))
-            .unwrap_or_default()
     }
 }
 
@@ -268,18 +244,19 @@ impl Tool for ExecCommandTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "exec_command",
-            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Commands that are not known-safe require user approval. Network access is denied. Do not leave temporary scripts in the workspace; use stdin or $TMPDIR for scratch files. cmd is required: pass a shell string (e.g. \"ls -la\") or a real argv string array (e.g. [\"ls\", \"-la\"]). Do not use a command field, a JSON-encoded array string, or nested arrays.",
+            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Sandboxed commands run without asking; network access and writes outside the workspace and $TMPDIR are denied. Set sandbox_permissions to require_escalated with a justification to ask the user to run a command outside the sandbox. cmd is a shell string (e.g. \"ls -la\") or an argv array (e.g. [\"ls\", \"-la\"]). stdin is closed unless interactive is true.",
             json!({
                 "type": "object",
                 "properties": {
                     "cmd": {
-                        "description": "Required. Shell command string, or argv string array with the program first. Do not pass a JSON-encoded array string or nested arrays.",
+                        "description": "Required. Shell command string, or argv string array with the program first.",
                         "oneOf": [
                             {"type": "string", "minLength": 1},
                             {"type": "array", "items": {"type": "string"}, "minItems": 1}
                         ]
                     },
                     "workdir": {"type": "string"},
+                    "interactive": {"type": "boolean", "description": "Keep stdin open so write_stdin can send input."},
                     "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000},
                     "max_output_chars": {"type": "integer", "minimum": 256, "maximum": 200000},
                     "sandbox_permissions": {
@@ -287,14 +264,12 @@ impl Tool for ExecCommandTool {
                         "enum": ["use_default", "require_escalated"]
                     },
                     "justification": {"type": "string"}
-                },
-                "required": ["cmd"],
-                "additionalProperties": false
+                }
             }),
         )
         .with_access(ToolAccess::Mutating)
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
-        .with_guideline("Do not create temporary scripts, one-off test helper files, or draft files in the project directory; prefer inline commands or stdin (for example, python3 - <<'EOF'). Write temporary scripts or intermediate files to $TMPDIR, which is writable and cleaned up after the run. If you created any temporary files in the workspace, remove them before finishing.")
+        .with_guideline("Keep scratch scripts and intermediate files in $TMPDIR, which is cleaned up after the run, not in the project directory.")
     }
 
     fn argument_error(&self, arguments: &Value) -> Option<String> {
@@ -338,14 +313,7 @@ impl Tool for ExecCommandTool {
             } else {
                 SandboxPolicy::WorkspaceWrite
             };
-            let needs_approval = command_needs_approval(
-                self.scope,
-                unsandboxed,
-                context.plan_active(),
-                &argv,
-                approval_policy,
-            );
-            if needs_approval {
+            if unsandboxed && approval_policy != AgentApprovalPolicy::FullAccess {
                 let approval = ApprovalRequest::Command(
                     CommandApproval::new(
                         call.call_id.clone(),
@@ -373,6 +341,16 @@ impl Tool for ExecCommandTool {
                     ApprovalDecision::Abort => return Err(ToolError::Cancelled),
                 }
             }
+            let stdin = if call
+                .arguments
+                .get("interactive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            };
             let timeout = call
                 .arguments
                 .get("yield_time_ms")
@@ -405,7 +383,7 @@ impl Tool for ExecCommandTool {
             }
             command
                 .current_dir(&working_directory)
-                .stdin(Stdio::piped())
+                .stdin(stdin)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             #[cfg(unix)]
@@ -570,7 +548,7 @@ impl Tool for WriteStdinTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "write_stdin",
-            "Write characters to a running exec_command session and return new output.",
+            "Return new output from a running exec_command session. chars are sent to its stdin when the command was started with interactive.",
             json!({
                 "type": "object",
                 "properties": {
@@ -626,10 +604,15 @@ impl Tool for WriteStdinTool {
                 if session.run_id != context.run_id {
                     return Ok(ToolOutput::failure("命令会话不存在"));
                 }
-                if !chars.is_empty() {
-                    session.child.stdin.take()
-                } else {
+                if chars.is_empty() {
                     None
+                } else {
+                    let Some(stdin) = session.child.stdin.take() else {
+                        return Ok(ToolOutput::failure(
+                            "命令启动时没有设置 interactive，无法写入输入",
+                        ));
+                    };
+                    Some(stdin)
                 }
             };
             if let Some(mut stdin) = stdin_to_write {
@@ -785,23 +768,6 @@ impl Tool for ApplyPatchTool {
                 .as_ref()
                 .map(|prepared| prepared.views.clone())
                 .unwrap_or_else(|| patch.views());
-            if patch_needs_approval(self.scope, context.plan_active(), self.approval_policy()) {
-                let approval = ApprovalRequest::Patch(
-                    PatchApproval::new(call.call_id.clone(), views.clone())
-                        .with_run_id(self.run_id.clone()),
-                );
-                match self
-                    .questions
-                    .approve(approval, context.cancel.clone())
-                    .await?
-                {
-                    ApprovalDecision::Approved => {}
-                    ApprovalDecision::Denied => {
-                        return Ok(ToolOutput::failure("补丁未获批准"));
-                    }
-                    ApprovalDecision::Abort => return Err(ToolError::Cancelled),
-                }
-            }
             if let Some(prepared) = prepared {
                 match self
                     .host
@@ -1157,36 +1123,25 @@ fn patch_failure_output(error: patch::PatchError) -> Result<ToolOutput, ToolErro
     Ok(ToolOutput::failure(message).with_details(details))
 }
 
-fn looks_like_json_argv(command: &str) -> bool {
-    let trimmed = command.trim();
-    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
-        return false;
-    }
-    match serde_json::from_str::<Value>(trimmed) {
-        Ok(Value::Array(items)) => items.iter().any(|item| item.is_string() || item.is_array()),
-        _ => false,
-    }
+fn json_argv(command: &str) -> Option<Value> {
+    let value = serde_json::from_str::<Value>(command.trim()).ok()?;
+    value
+        .as_array()
+        .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string))
+        .then_some(value)
 }
 
 fn command_argv(arguments: &Value) -> Result<Vec<String>, String> {
-    let Some(cmd) = arguments.get("cmd") else {
-        if arguments.get("command").is_some() {
-            return Err(format!(
-                "缺少参数 cmd（不支持 command）；{COMMAND_ARGUMENT_HINT}"
-            ));
-        }
+    let Some(cmd) = arguments.get("cmd").or_else(|| arguments.get("command")) else {
         return Err(format!("缺少参数 cmd；{COMMAND_ARGUMENT_HINT}"));
     };
     match cmd {
         Value::String(command) => {
-            let trimmed = command.trim();
-            if trimmed.is_empty() {
+            if command.trim().is_empty() {
                 return Err(format!("cmd 不能为空；{COMMAND_ARGUMENT_HINT}"));
             }
-            if looks_like_json_argv(trimmed) {
-                return Err(
-                    "cmd 是 JSON 数组字符串，不会按 shell 命令或 argv 静默解释执行。请直接传 argv 字符串数组（如 [\"ls\", \"-la\"]），或传普通 shell 字符串（如 \"ls -la\"）".to_owned(),
-                );
+            if let Some(argv) = json_argv(command) {
+                return command_argv(&json!({ "cmd": argv }));
             }
             Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command.clone()])
         }
@@ -1208,11 +1163,6 @@ fn command_argv(arguments: &Value) -> Result<Vec<String>, String> {
                 };
                 if index == 0 && argument.trim().is_empty() {
                     return Err(format!("cmd[0] 不能为空；{COMMAND_ARGUMENT_HINT}"));
-                }
-                if index == 0 && looks_like_json_argv(argument) {
-                    return Err(
-                        "cmd[0] 是 JSON 数组字符串，不会按 argv 静默解释执行。请直接传 argv 字符串数组（如 [\"ls\", \"-la\"]），或传普通 shell 字符串（如 \"ls -la\"）".to_owned(),
-                    );
                 }
                 argv.push(argument.to_owned());
             }
@@ -1245,18 +1195,6 @@ fn workdir(arguments: &Value, root: &Path) -> Result<PathBuf, ToolError> {
     Ok(canonical_path)
 }
 
-fn effective_approval_policy(
-    scope: ToolScope,
-    plan_active: bool,
-    policy: AgentApprovalPolicy,
-) -> AgentApprovalPolicy {
-    if scope == ToolScope::Scheduled || plan_active {
-        AgentApprovalPolicy::AskForApproval
-    } else {
-        policy
-    }
-}
-
 fn resolve_unsandboxed(
     scope: ToolScope,
     plan_active: bool,
@@ -1270,30 +1208,6 @@ fn resolve_unsandboxed(
         return Some(false);
     }
     Some(requested_unsandboxed || policy == AgentApprovalPolicy::FullAccess)
-}
-
-fn command_needs_approval(
-    scope: ToolScope,
-    unsandboxed: bool,
-    plan_active: bool,
-    argv: &[String],
-    policy: AgentApprovalPolicy,
-) -> bool {
-    if scope == ToolScope::Scheduled {
-        return false;
-    }
-    let effective = effective_approval_policy(scope, plan_active, policy);
-    let auto_approved = match effective {
-        AgentApprovalPolicy::AskForApproval => false,
-        AgentApprovalPolicy::ApproveForMe => !unsandboxed,
-        AgentApprovalPolicy::FullAccess => true,
-    };
-    !auto_approved && (unsandboxed || plan_active || !known_safe(argv))
-}
-
-fn patch_needs_approval(scope: ToolScope, plan_active: bool, policy: AgentApprovalPolicy) -> bool {
-    let effective = effective_approval_policy(scope, plan_active, policy);
-    scope != ToolScope::Scheduled && effective != AgentApprovalPolicy::FullAccess
 }
 
 pub(crate) enum PluginToolApprovalOutcome {
@@ -1314,363 +1228,6 @@ pub(crate) fn plugin_tool_approval(
         return PluginToolApprovalOutcome::ForegroundRequired;
     }
     PluginToolApprovalOutcome::Ask
-}
-
-fn known_safe(argv: &[String]) -> bool {
-    let argv = if argv.len() == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" {
-        let command = &argv[2];
-        if command.chars().any(|character| {
-            character.is_control()
-                || matches!(
-                    character,
-                    '|' | '&'
-                        | ';'
-                        | '<'
-                        | '>'
-                        | '('
-                        | ')'
-                        | '$'
-                        | '`'
-                        | '\n'
-                        | '\r'
-                        | '\''
-                        | '"'
-                        | '\\'
-                        | '#'
-                        | '*'
-                        | '?'
-                        | '['
-                        | ']'
-                        | '{'
-                        | '}'
-                )
-        }) {
-            return false;
-        }
-        command
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    } else {
-        argv.to_vec()
-    };
-    let Some(program) = argv.first().and_then(|value| allowed_program_name(value)) else {
-        return false;
-    };
-    match program {
-        "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "stat" | "file"
-        | "grep" | "diff" => true,
-        "rg" => safe_rg_args(&argv[1..]),
-        "git" => match argv.get(1).map(String::as_str) {
-            Some("status") => safe_git_readonly_args(&argv[2..]),
-            Some("log") => {
-                safe_git_readonly_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], false)
-            }
-            Some("show") => {
-                safe_git_readonly_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], true)
-            }
-            Some("diff") => {
-                safe_git_diff_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], true)
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn safe_rg_args(args: &[String]) -> bool {
-    let mut index = 0usize;
-    while index < args.len() {
-        let arg = args[index].as_str();
-        if arg == "--" {
-            return true;
-        }
-        if !arg.starts_with('-') || arg == "-" {
-            index += 1;
-            continue;
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            let (flag, has_value) = match long.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (long, false),
-            };
-            match flag {
-                "ignore-case"
-                | "case-sensitive"
-                | "smart-case"
-                | "line-number"
-                | "no-line-number"
-                | "with-filename"
-                | "no-filename"
-                | "files-with-matches"
-                | "files-without-match"
-                | "count"
-                | "count-matches"
-                | "invert-match"
-                | "word-regexp"
-                | "line-regexp"
-                | "fixed-strings"
-                | "only-matching"
-                | "quiet"
-                | "hidden"
-                | "no-ignore"
-                | "files"
-                | "heading"
-                | "no-heading"
-                | "vimgrep"
-                | "json"
-                | "stats"
-                | "multiline"
-                | "follow"
-                | "text"
-                | "null"
-                | "no-messages"
-                | "column"
-                | "no-column" => {
-                    if has_value {
-                        return false;
-                    }
-                    index += 1;
-                }
-                "after-context" | "before-context" | "context" | "max-count" | "glob" | "iglob"
-                | "type" | "type-not" | "regexp" | "file" | "max-depth" | "max-columns"
-                | "color" | "sort" | "sortr" | "threads" => {
-                    index += if has_value { 1 } else { 2 };
-                }
-                _ => return false,
-            }
-            continue;
-        }
-        let short = &arg[1..];
-        let mut chars = short.chars().peekable();
-        let mut consumes_next = false;
-        while let Some(ch) = chars.next() {
-            match ch {
-                'i' | 's' | 'S' | 'n' | 'N' | 'H' | 'I' | 'l' | 'c' | 'v' | 'w' | 'x' | 'F'
-                | 'o' | 'q' | 'u' | 'a' | 'L' | 'p' | 'z' | '0' | 'U' => {}
-                'A' | 'B' | 'C' | 'm' | 'g' | 't' | 'T' | 'e' | 'f' | 'd' | 'M' | 'j' => {
-                    if chars.peek().is_none() {
-                        consumes_next = true;
-                    }
-                    break;
-                }
-                _ => return false,
-            }
-        }
-        index += if consumes_next { 2 } else { 1 };
-    }
-    true
-}
-
-fn safe_git_readonly_args(args: &[String]) -> bool {
-    for arg in args {
-        if arg == "--" {
-            return true;
-        }
-        if !arg.starts_with('-') {
-            continue;
-        }
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        if matches!(
-            flag,
-            "--output"
-                | "--ext-diff"
-                | "--textconv"
-                | "--exec"
-                | "--exec-path"
-                | "-c"
-                | "--upload-pack"
-                | "--no-index"
-                | "--paginate"
-        ) {
-            return false;
-        }
-    }
-    true
-}
-
-fn safe_git_diff_args(args: &[String]) -> bool {
-    let mut index = 0usize;
-    while index < args.len() {
-        let arg = args[index].as_str();
-        if arg == "--" {
-            return true;
-        }
-        if !arg.starts_with('-') || arg == "-" {
-            index += 1;
-            continue;
-        }
-        let (flag, has_value) = match arg.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (arg, false),
-        };
-        match flag {
-            "--stat"
-            | "--numstat"
-            | "--shortstat"
-            | "--summary"
-            | "--name-only"
-            | "--name-status"
-            | "--cached"
-            | "--staged"
-            | "--patch"
-            | "-p"
-            | "-u"
-            | "--no-patch"
-            | "-s"
-            | "--raw"
-            | "--check"
-            | "--compact-summary"
-            | "--no-color"
-            | "--ignore-space-change"
-            | "-b"
-            | "--ignore-all-space"
-            | "-w"
-            | "--ignore-blank-lines"
-            | "--ignore-cr-at-eol"
-            | "--no-ext-diff"
-            | "--no-textconv"
-            | "--no-renames"
-            | "--relative"
-            | "--full-index"
-            | "--binary"
-            | "--histogram"
-            | "--patience"
-            | "--minimal"
-            | "--pickaxe-regex"
-            | "--no-prefix"
-            | "--ita-invisible-in-index"
-            | "--base"
-            | "--ours"
-            | "--theirs"
-            | "-0"
-            | "-1"
-            | "-2"
-            | "-3" => {
-                if has_value {
-                    return false;
-                }
-                index += 1;
-            }
-            "--color"
-            | "--word-diff"
-            | "--unified"
-            | "--diff-filter"
-            | "--find-renames"
-            | "--find-copies"
-            | "--abbrev"
-            | "--src-prefix"
-            | "--dst-prefix"
-            | "--inter-hunk-context"
-            | "--function-context"
-            | "-W"
-            | "-U"
-            | "-M"
-            | "-C" => {
-                index += 1;
-            }
-            "-S" | "-G" => {
-                index += if has_value { 1 } else { 2 };
-            }
-            _ if arg.starts_with("-U")
-                || arg.starts_with("-S")
-                || arg.starts_with("-G")
-                || arg.starts_with("-M")
-                || arg.starts_with("-C") =>
-            {
-                index += 1;
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn safe_git_diff_drivers(args: &[String], default_patch: bool) -> bool {
-    let mut emits_patch = default_patch;
-    let mut no_ext_diff = false;
-    let mut no_textconv = false;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = args[index].as_str();
-        if arg == "--" {
-            break;
-        }
-        let flag = arg.split_once('=').map_or(arg, |(name, _)| name);
-        match flag {
-            "--no-ext-diff" => no_ext_diff = true,
-            "--no-textconv" => no_textconv = true,
-            "-s" | "--no-patch" => emits_patch = false,
-            "-p" | "--patch" | "-u" | "--stat" | "--numstat" | "--shortstat" | "--summary"
-            | "--name-only" | "--name-status" | "--raw" | "--word-diff" | "--dirstat"
-            | "--color-words" => emits_patch = true,
-            _ => {}
-        }
-        index += if git_flag_takes_value(arg) { 2 } else { 1 };
-    }
-    !emits_patch || (no_ext_diff && no_textconv)
-}
-
-fn git_flag_takes_value(arg: &str) -> bool {
-    if arg.starts_with("--") {
-        let flag = arg.split_once('=').map_or(arg, |(name, _)| name);
-        return !arg.contains('=')
-            && matches!(
-                flag,
-                "--anchored"
-                    | "--decorate-refs"
-                    | "--decorate-refs-exclude"
-                    | "--diff-filter"
-                    | "--src-prefix"
-                    | "--dst-prefix"
-                    | "--encoding"
-                    | "--exclude"
-                    | "--ignore-matching-lines"
-                    | "--inter-hunk-context"
-                    | "--line-prefix"
-                    | "--date"
-                    | "--max-count"
-                    | "--rotate-to"
-                    | "--skip"
-                    | "--skip-to"
-                    | "--since"
-                    | "--after"
-                    | "--until"
-                    | "--before"
-                    | "--author"
-                    | "--committer"
-                    | "--grep"
-                    | "--glob"
-                    | "--word-diff-regex"
-            );
-    }
-    matches!(arg, "-n" | "-S" | "-G" | "-I" | "-L")
-}
-
-fn allowed_program_name(value: &str) -> Option<&str> {
-    if value.is_empty() {
-        return None;
-    }
-    if let Some(name) = value
-        .strip_prefix("/usr/bin/")
-        .or_else(|| value.strip_prefix("/bin/"))
-    {
-        return (!name.is_empty()
-            && !name.contains('/')
-            && !name.contains('\\')
-            && name != "."
-            && name != "..")
-            .then_some(name);
-    }
-    let mut components = Path::new(value).components();
-    match (components.next(), components.next()) {
-        (Some(std::path::Component::Normal(_)), None)
-            if !value.contains('/') && !value.contains('\\') =>
-        {
-            Some(value)
-        }
-        _ => None,
-    }
 }
 
 fn capture<T: std::io::Read + Send + 'static>(
@@ -1862,7 +1419,7 @@ mod tests {
     use crate::contracts::{
         AgentApprovalPolicy, AgentError, ChecklistStatus, ExecutionMode, ToolAccess,
     };
-    use crate::runtime::{SandboxedCommandAutoApprove, SessionKey};
+    use crate::runtime::SessionKey;
 
     struct DefinitionOnlyTool {
         definition: ToolDefinition,
@@ -1888,6 +1445,8 @@ mod tests {
         assert_eq!(argv, vec!["/bin/sh", "-c", "printf hi"]);
         let argv = command_argv(&json!({"cmd": ["printf", "hi"]})).expect("direct argv");
         assert_eq!(argv, vec!["printf", "hi"]);
+        let argv = command_argv(&json!({"command": "[\"ls\", \"-la\"]"})).expect("argv text");
+        assert_eq!(argv, vec!["ls", "-la"]);
         let error = command_argv(&json!({"cmd": ["ls", 1]})).expect_err("non-string element");
         assert!(
             error
@@ -1904,21 +1463,6 @@ mod tests {
                 .to_string()
                 .contains("cmd[0] 无效：数组元素不能是嵌套数组")
         );
-        let error = command_argv(&json!({"cmd": "[\"ls\", \"-la\"]"})).expect_err("json string");
-        assert!(
-            error
-                .to_string()
-                .contains("cmd 是 JSON 数组字符串，不会按 shell 命令或 argv 静默解释执行")
-        );
-        let error =
-            command_argv(&json!({"cmd": ["[\"ls\", \"-la\"]"]})).expect_err("json argv element");
-        assert!(
-            error
-                .to_string()
-                .contains("cmd[0] 是 JSON 数组字符串，不会按 argv 静默解释执行")
-        );
-        let error = command_argv(&json!({"command": "ls -la"})).expect_err("wrong key");
-        assert!(error.to_string().contains("缺少参数 cmd（不支持 command）"));
         let error = command_argv(&json!({})).expect_err("missing");
         assert!(error.to_string().contains("缺少参数 cmd"));
         let error = command_argv(&json!({"cmd": "  "})).expect_err("empty string");
@@ -1941,19 +1485,6 @@ mod tests {
             Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         );
         let definition = tool.definition();
-        assert!(definition.description.contains("[\"ls\", \"-la\"]"));
-        assert!(definition.description.contains("ls -la"));
-        let error = crate::runtime::validate_tool_arguments(
-            &tool,
-            &definition.parameters,
-            &json!({"command": "secret-token-xyz"}),
-        )
-        .expect_err("wrong key");
-        assert!(error.contains("缺少参数 cmd（不支持 command）"));
-        assert!(error.contains("cmd 必须是 shell 字符串"));
-        assert!(error.contains("[\"ls\", \"-la\"]"));
-        assert!(error.contains("ls -la"));
-        assert!(!error.contains("secret-token-xyz"));
         let error = crate::runtime::validate_tool_arguments(
             &tool,
             &definition.parameters,
@@ -1963,16 +1494,11 @@ mod tests {
         assert!(error.contains("cmd[0] 无效：数组元素不能是嵌套数组"));
         assert!(error.contains("[\"ls\", \"-la\"]"));
         assert!(!error.contains("secret-token-xyz"));
-        let error =
-            crate::runtime::validate_tool_arguments(&tool, &definition.parameters, &json!({}))
-                .expect_err("missing cmd");
-        assert!(error.contains("缺少参数 cmd"));
-        assert!(error.contains("ls -la"));
         assert!(
             crate::runtime::validate_tool_arguments(
                 &tool,
                 &definition.parameters,
-                &json!({"cmd": "ls -la"})
+                &json!({"command": "ls -la"})
             )
             .is_ok()
         );
@@ -2038,7 +1564,6 @@ mod tests {
                 root: PathBuf::new(),
                 files: Arc::new(MemoryFiles::default()),
             }),
-            Arc::new(ApprovingQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -2113,289 +1638,6 @@ mod tests {
     }
 
     #[test]
-    fn known_safe_rejects_unsafe_git_flags() {
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--output=/tmp/out".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "status".to_owned(),
-            "-c".to_owned(),
-            "core.pager=sh".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--ext-diff".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "show".to_owned(),
-            "--exec-path=/tmp".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "ls\nbreak".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "ls back\\slash".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "rg \"--pre=sh\" needle".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "git diff '--output=/tmp/out' --no-ext-diff --no-textconv".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--".to_owned(),
-            "--no-ext-diff".to_owned(),
-            "--no-textconv".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "show".to_owned(),
-            "--".to_owned(),
-            "--no-patch".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "rg *".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "rg {--pre=sh,needle}".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--color".to_owned(),
-            "-p".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--function-context".to_owned(),
-            "-p".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "-M".to_owned(),
-            "-p".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "-SfooM".to_owned(),
-            "-p".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--diff-filter".to_owned(),
-            "--no-textconv".to_owned(),
-            "-p".to_owned(),
-            "--no-ext-diff".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--date".to_owned(),
-            "--no-textconv".to_owned(),
-            "-p".to_owned(),
-            "--no-ext-diff".to_owned()
-        ]));
-        for flag in [
-            "--anchored",
-            "--decorate-refs",
-            "--decorate-refs-exclude",
-            "--encoding",
-            "--exclude",
-            "--ignore-matching-lines",
-            "--line-prefix",
-            "--rotate-to",
-            "--skip-to",
-            "--word-diff-regex",
-        ] {
-            assert!(
-                !known_safe(&[
-                    "git".to_owned(),
-                    "log".to_owned(),
-                    flag.to_owned(),
-                    "--no-textconv".to_owned(),
-                    "-p".to_owned(),
-                    "--no-ext-diff".to_owned()
-                ]),
-                "{flag}"
-            );
-        }
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "-I".to_owned(),
-            "--no-textconv".to_owned(),
-            "-p".to_owned(),
-            "--no-ext-diff".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--no-ext-diff".to_owned(),
-            "--no-textconv".to_owned(),
-            "-W".to_owned(),
-            "--output=/tmp/x".to_owned()
-        ]));
-    }
-
-    #[test]
-    fn known_safe_commands_skip_approval() {
-        assert!(known_safe(&["ls".to_owned(), "-la".to_owned()]));
-        assert!(known_safe(&[
-            "git".to_owned(),
-            "status".to_owned(),
-            "--short".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "ls | wc -l".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "sed".to_owned(),
-            "-i".to_owned(),
-            "s/a/b/".to_owned(),
-            "file".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "find".to_owned(),
-            ".".to_owned(),
-            "-delete".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "ls\ncat /etc/passwd".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "ls\rwhoami".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "rg".to_owned(),
-            "--pre".to_owned(),
-            "./hook".to_owned(),
-            "needle".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--output=outside".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--ext-diff".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "status".to_owned(),
-            "--output=outside".to_owned()
-        ]));
-        assert!(known_safe(&[
-            "rg".to_owned(),
-            "-n".to_owned(),
-            "needle".to_owned(),
-            "src".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--stat".to_owned()
-        ]));
-        assert!(known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--no-ext-diff".to_owned(),
-            "--no-textconv".to_owned(),
-            "--stat".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "-p".to_owned()
-        ]));
-        assert!(known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--oneline".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "show".to_owned(),
-            "--no-ext-diff".to_owned()
-        ]));
-        assert!(known_safe(&[
-            "git".to_owned(),
-            "show".to_owned(),
-            "--no-ext-diff".to_owned(),
-            "--no-textconv".to_owned()
-        ]));
-        assert!(known_safe(&[
-            "git".to_owned(),
-            "show".to_owned(),
-            "--no-patch".to_owned()
-        ]));
-        for command in [
-            "rg '--pre=sh' foo",
-            "git diff '--output=/tmp/x'",
-            r"rg \--pre=sh",
-            "git log -p --no-ext-diff # --no-textconv",
-        ] {
-            assert!(
-                !known_safe(&["/bin/sh".to_owned(), "-c".to_owned(), command.to_owned()]),
-                "{command}"
-            );
-        }
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "diff".to_owned(),
-            "--".to_owned(),
-            "--no-ext-diff".to_owned(),
-            "--no-textconv".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "-S".to_owned(),
-            "--no-textconv".to_owned(),
-            "-p".to_owned(),
-            "--no-ext-diff".to_owned()
-        ]));
-        assert!(!known_safe(&[
-            "git".to_owned(),
-            "log".to_owned(),
-            "--grep".to_owned(),
-            "--no-textconv".to_owned(),
-            "-p".to_owned(),
-            "--no-ext-diff".to_owned()
-        ]));
-    }
-
-    #[test]
     fn checklist_statuses_are_parsed() {
         let checklist = parse_checklist(&json!({
             "explanation": "working",
@@ -2425,14 +1667,12 @@ mod tests {
         );
         let definition = tool.definition();
         assert!(definition.description.contains("$TMPDIR"));
-        let guideline = definition
-            .prompt_guidelines
-            .iter()
-            .find(|guideline| guideline.contains("$TMPDIR"))
-            .expect("tmpdir guideline");
-        assert!(guideline.contains("stdin"));
-        assert!(guideline.contains("project directory"));
-        assert!(guideline.contains("remove"));
+        assert!(
+            definition
+                .prompt_guidelines
+                .iter()
+                .any(|guideline| guideline.contains("not in the project directory"))
+        );
     }
 
     #[test]
@@ -2440,7 +1680,6 @@ mod tests {
         let host = Arc::new(UnusedHost);
         let patch = ApplyPatchTool::new(
             host.clone(),
-            Arc::new(DeniedQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -2557,7 +1796,7 @@ mod tests {
             .expect("execute");
         assert!(!output.failed);
         assert!(output.text_content().contains("hi"));
-        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
     }
 
     #[cfg(target_os = "macos")]
@@ -2653,7 +1892,7 @@ mod tests {
                 ToolInvocation {
                     call_id: "call".to_owned(),
                     name: "exec_command".to_owned(),
-                    arguments: json!({"cmd": "cat", "yield_time_ms": 100}),
+                    arguments: json!({"cmd": "cat", "interactive": true, "yield_time_ms": 100}),
                 },
                 test_context_for_run(questions.clone(), run_id.clone()),
             )
@@ -2728,7 +1967,10 @@ mod tests {
                 ToolInvocation {
                     call_id: "call".to_owned(),
                     name: "exec_command".to_owned(),
-                    arguments: json!({"cmd": "printf hi"}),
+                    arguments: json!({
+                        "cmd": "printf hi",
+                        "sandbox_permissions": "require_escalated"
+                    }),
                 },
                 test_context(questions.clone()),
             )
@@ -2776,70 +2018,6 @@ mod tests {
         assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
     }
 
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn allow_all_sandboxed_runs_the_next_command_without_asking() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let host = Arc::new(TestHost {
-            environment: crate::contracts::ExecutionEnvironment::new(
-                root.path().to_path_buf(),
-                Vec::new(),
-                root.path().to_path_buf(),
-            ),
-        });
-        let questions = Arc::new(TestQuestions {
-            decision: crate::contracts::ApprovalDecision::Approved,
-            requests: AtomicUsize::new(0),
-        });
-        let policy = SandboxedCommandAutoApprove::default();
-        let workspace = crate::contracts::WorkspaceId::new();
-        let session = test_session_key(&workspace, "allowed.jsonl");
-        policy.set_policy(session.clone(), AgentApprovalPolicy::ApproveForMe);
-        let tool = ExecCommandTool::new(
-            host,
-            questions.clone(),
-            workspace.clone(),
-            types::RunId::new(),
-            ToolScope::Main,
-            command_sessions(),
-        )
-        .with_approval_policies(policy.clone(), session.clone());
-        let output = tool
-            .execute(
-                ToolInvocation {
-                    call_id: "call".to_owned(),
-                    name: "exec_command".to_owned(),
-                    arguments: json!({"cmd": "printf hi"}),
-                },
-                test_context(questions.clone()),
-            )
-            .await
-            .expect("execute");
-        assert!(!output.failed);
-        assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
-        let other = ExecCommandTool::new(
-            tool.host.clone(),
-            questions.clone(),
-            workspace.clone(),
-            types::RunId::new(),
-            ToolScope::Main,
-            command_sessions(),
-        )
-        .with_approval_policies(policy, test_session_key(&workspace, "other.jsonl"));
-        other
-            .execute(
-                ToolInvocation {
-                    call_id: "call".to_owned(),
-                    name: "exec_command".to_owned(),
-                    arguments: json!({"cmd": "printf hi"}),
-                },
-                test_context(questions.clone()),
-            )
-            .await
-            .expect("execute");
-        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
-    }
-
     fn test_session_key(workspace: &crate::contracts::WorkspaceId, file: &str) -> SessionKey {
         SessionKey::from_parts(
             workspace,
@@ -2848,131 +2026,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_policy_is_per_session_and_revocable() {
-        let policies = SandboxedCommandAutoApprove::default();
-        let workspace = crate::contracts::WorkspaceId::new();
-        let session = test_session_key(&workspace, "current.jsonl");
-        let other = test_session_key(&workspace, "other.jsonl");
-        let other_workspace =
-            test_session_key(&crate::contracts::WorkspaceId::new(), "current.jsonl");
-        let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
-        assert_eq!(
-            policies.policy(&session),
-            AgentApprovalPolicy::AskForApproval
-        );
-        assert!(!policies.allows(&session));
-        assert!(command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            policies.policy(&session)
-        ));
-        policies.set_policy(session.clone(), AgentApprovalPolicy::ApproveForMe);
-        assert_eq!(policies.policy(&session), AgentApprovalPolicy::ApproveForMe);
-        assert!(policies.allows(&session));
-        assert_eq!(policies.policy(&other), AgentApprovalPolicy::AskForApproval);
-        assert_eq!(
-            policies.policy(&other_workspace),
-            AgentApprovalPolicy::AskForApproval
-        );
-        assert!(!command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            policies.policy(&session)
-        ));
-        policies.set_policy(session.clone(), AgentApprovalPolicy::FullAccess);
-        assert_eq!(policies.policy(&session), AgentApprovalPolicy::FullAccess);
-        assert!(policies.allows(&session));
-        policies.revoke(&session);
-        assert_eq!(
-            policies.policy(&session),
-            AgentApprovalPolicy::AskForApproval
-        );
-        assert!(!policies.allows(&session));
-        assert!(command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            policies.policy(&session)
-        ));
-    }
-
-    #[test]
-    fn three_approval_tiers_govern_command_prompts() {
-        let safe = vec!["ls".to_owned()];
-        let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
-        assert!(!command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &safe,
-            AgentApprovalPolicy::AskForApproval
-        ));
-        assert!(command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            AgentApprovalPolicy::AskForApproval
-        ));
-        assert!(command_needs_approval(
-            ToolScope::Main,
-            true,
-            false,
-            &safe,
-            AgentApprovalPolicy::AskForApproval
-        ));
-        assert!(!command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            AgentApprovalPolicy::ApproveForMe
-        ));
-        assert!(command_needs_approval(
-            ToolScope::Main,
-            true,
-            false,
-            &unknown,
-            AgentApprovalPolicy::ApproveForMe
-        ));
-        assert!(!command_needs_approval(
-            ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            AgentApprovalPolicy::FullAccess
-        ));
-        assert!(!command_needs_approval(
-            ToolScope::Main,
-            true,
-            false,
-            &unknown,
-            AgentApprovalPolicy::FullAccess
-        ));
-        assert!(!command_needs_approval(
-            ToolScope::Scheduled,
-            false,
-            false,
-            &unknown,
-            AgentApprovalPolicy::FullAccess
-        ));
-    }
-
-    #[test]
-    fn full_access_never_weakens_plan_or_scheduled_boundaries() {
-        assert_eq!(
-            effective_approval_policy(ToolScope::Main, true, AgentApprovalPolicy::FullAccess),
-            AgentApprovalPolicy::AskForApproval
-        );
-        assert_eq!(
-            effective_approval_policy(ToolScope::Scheduled, false, AgentApprovalPolicy::FullAccess),
-            AgentApprovalPolicy::AskForApproval
-        );
+    fn full_access_skips_the_sandbox_except_in_plan_and_scheduled_runs() {
         assert_eq!(
             resolve_unsandboxed(
                 ToolScope::Main,
@@ -3022,139 +2076,6 @@ mod tests {
             ),
             None
         );
-        let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
-        assert!(command_needs_approval(
-            ToolScope::Main,
-            false,
-            true,
-            &unknown,
-            AgentApprovalPolicy::FullAccess
-        ));
-        assert!(patch_needs_approval(
-            ToolScope::Main,
-            true,
-            AgentApprovalPolicy::FullAccess
-        ));
-        assert!(!patch_needs_approval(
-            ToolScope::Main,
-            false,
-            AgentApprovalPolicy::FullAccess
-        ));
-        assert!(patch_needs_approval(
-            ToolScope::Main,
-            false,
-            AgentApprovalPolicy::ApproveForMe
-        ));
-        assert!(!patch_needs_approval(
-            ToolScope::Scheduled,
-            false,
-            AgentApprovalPolicy::FullAccess
-        ));
-    }
-
-    #[tokio::test]
-    async fn patch_approval_is_still_asked_when_sandboxed_commands_are_auto_approved() {
-        let questions = Arc::new(TestQuestions {
-            decision: crate::contracts::ApprovalDecision::Approved,
-            requests: AtomicUsize::new(0),
-        });
-        let workspace = crate::contracts::WorkspaceId::new();
-        let policies = SandboxedCommandAutoApprove::default();
-        let session = test_session_key(&workspace, "patch.jsonl");
-        policies.set_policy(session.clone(), AgentApprovalPolicy::ApproveForMe);
-        let tool = ApplyPatchTool::new(
-            Arc::new(UnusedHost),
-            questions.clone(),
-            workspace,
-            types::RunId::new(),
-            ToolScope::Main,
-        )
-        .with_approval_policies(policies, session);
-        assert!(
-            tool.execute(
-                ToolInvocation {
-                    call_id: "patch".to_owned(),
-                    name: "apply_patch".to_owned(),
-                    arguments: json!({
-                        "patch": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"
-                    }),
-                },
-                test_context(questions.clone()),
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn full_access_skips_patch_approval_in_interactive_runs() {
-        let questions = Arc::new(TestQuestions {
-            decision: crate::contracts::ApprovalDecision::Approved,
-            requests: AtomicUsize::new(0),
-        });
-        let workspace = crate::contracts::WorkspaceId::new();
-        let policies = SandboxedCommandAutoApprove::default();
-        let session = test_session_key(&workspace, "full-patch.jsonl");
-        policies.set_policy(session.clone(), AgentApprovalPolicy::FullAccess);
-        let tool = ApplyPatchTool::new(
-            Arc::new(UnusedHost),
-            questions.clone(),
-            workspace,
-            types::RunId::new(),
-            ToolScope::Main,
-        )
-        .with_approval_policies(policies, session);
-        assert!(
-            tool.execute(
-                ToolInvocation {
-                    call_id: "patch".to_owned(),
-                    name: "apply_patch".to_owned(),
-                    arguments: json!({
-                        "patch": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"
-                    }),
-                },
-                test_context(questions.clone()),
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn full_access_still_asks_for_patch_approval_in_plan_mode() {
-        let questions = Arc::new(TestQuestions {
-            decision: crate::contracts::ApprovalDecision::Approved,
-            requests: AtomicUsize::new(0),
-        });
-        let workspace = crate::contracts::WorkspaceId::new();
-        let policies = SandboxedCommandAutoApprove::default();
-        let session = test_session_key(&workspace, "full-plan-patch.jsonl");
-        policies.set_policy(session.clone(), AgentApprovalPolicy::FullAccess);
-        let tool = ApplyPatchTool::new(
-            Arc::new(UnusedHost),
-            questions.clone(),
-            workspace,
-            types::RunId::new(),
-            ToolScope::Main,
-        )
-        .with_approval_policies(policies, session);
-        assert!(
-            tool.execute(
-                ToolInvocation {
-                    call_id: "patch".to_owned(),
-                    name: "apply_patch".to_owned(),
-                    arguments: json!({
-                        "patch": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"
-                    }),
-                },
-                test_context(questions.clone()).with_plan_active(true),
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
     }
 
     struct UnusedHost;
@@ -3393,7 +2314,6 @@ mod tests {
         });
         let tool = ApplyPatchTool::new(
             host,
-            Arc::new(ApprovingQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -3450,7 +2370,6 @@ mod tests {
         });
         let tool = ApplyPatchTool::new(
             host,
-            Arc::new(ApprovingQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -3542,7 +2461,6 @@ mod tests {
         let host = Arc::new(RefusingManagedHost);
         let tool = ApplyPatchTool::new(
             host,
-            Arc::new(ApprovingQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -3568,7 +2486,6 @@ mod tests {
     ) -> Result<ToolOutput, ToolError> {
         let tool = ApplyPatchTool::new(
             host,
-            Arc::new(ApprovingQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -3679,7 +2596,6 @@ mod tests {
         });
         let tool = ApplyPatchTool::new(
             host,
-            Arc::new(ApprovingQuestions),
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
@@ -3711,7 +2627,6 @@ mod tests {
     fn plugin_tool_approval_follows_policy_and_access_matrix() {
         use super::{PluginToolApprovalOutcome, plugin_tool_approval};
         let policies = [
-            AgentApprovalPolicy::AskForApproval,
             AgentApprovalPolicy::ApproveForMe,
             AgentApprovalPolicy::FullAccess,
         ];
@@ -3721,7 +2636,7 @@ mod tests {
                 PluginToolApprovalOutcome::Execute
             ));
             match policy {
-                AgentApprovalPolicy::AskForApproval | AgentApprovalPolicy::ApproveForMe => {
+                AgentApprovalPolicy::ApproveForMe => {
                     assert!(matches!(
                         plugin_tool_approval(ToolAccess::Mutating, policy, ToolScope::Main),
                         PluginToolApprovalOutcome::Ask
@@ -3743,14 +2658,6 @@ mod tests {
         assert!(matches!(
             plugin_tool_approval(
                 ToolAccess::Mutating,
-                AgentApprovalPolicy::AskForApproval,
-                ToolScope::Scheduled
-            ),
-            PluginToolApprovalOutcome::ForegroundRequired
-        ));
-        assert!(matches!(
-            plugin_tool_approval(
-                ToolAccess::Mutating,
                 AgentApprovalPolicy::ApproveForMe,
                 ToolScope::Scheduled
             ),
@@ -3759,7 +2666,7 @@ mod tests {
         assert!(matches!(
             plugin_tool_approval(
                 ToolAccess::ReadOnly,
-                AgentApprovalPolicy::AskForApproval,
+                AgentApprovalPolicy::ApproveForMe,
                 ToolScope::Scheduled
             ),
             PluginToolApprovalOutcome::Execute

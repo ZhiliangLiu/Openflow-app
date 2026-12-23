@@ -880,6 +880,10 @@ impl ProjectExecutionHost {
             .data_root()
             .await
             .map_err(|_| AgentError::SandboxUnavailable)?;
+        let unreadable_paths = unreadable_paths(
+            data_root.path(),
+            std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        );
         let temp_root = PrivateTemporaryRoot::open(&data_root)
             .await
             .map_err(|_| AgentError::SandboxUnavailable)?;
@@ -893,7 +897,8 @@ impl ProjectExecutionHost {
             root.path().to_path_buf(),
             protected_paths,
             temp_path,
-        ))
+        )
+        .with_unreadable_paths(unreadable_paths))
     }
 
     async fn workspace_files(
@@ -932,6 +937,19 @@ impl ProjectExecutionHost {
     ) -> Result<Arc<dyn WorkspaceFiles>, AgentError> {
         Err(AgentError::SandboxUnavailable)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn unreadable_paths(data_root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let secrets = [".ssh", ".aws", ".gnupg", ".netrc", ".config/gh"];
+    ["credentials.json", "media-connections"]
+        .into_iter()
+        .map(|name| data_root.join(name))
+        .chain(
+            home.into_iter()
+                .flat_map(|home| secrets.into_iter().map(|name| home.join(name))),
+        )
+        .collect()
 }
 
 pub(crate) async fn collect_canvas_paths(

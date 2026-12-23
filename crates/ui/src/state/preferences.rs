@@ -244,7 +244,7 @@ impl UiPreferences {
             projects_view: "grid".to_owned(),
             agent_model: None,
             agent_thinking_levels: BTreeMap::new(),
-            agent_approval_policy: AgentApprovalPolicy::AskForApproval,
+            agent_approval_policy: AgentApprovalPolicy::default(),
             pending: BTreeMap::new(),
             in_flight: BTreeMap::new(),
             reduce_motion_modified: false,
@@ -1312,7 +1312,6 @@ mod tests {
             );
         });
         for policy in [
-            AgentApprovalPolicy::AskForApproval,
             AgentApprovalPolicy::ApproveForMe,
             AgentApprovalPolicy::FullAccess,
         ] {
@@ -1357,10 +1356,10 @@ mod tests {
                     prefs.agent_approval_policy(),
                     AgentApprovalPolicy::FullAccess
                 );
-                prefs.set_agent_approval_policy(AgentApprovalPolicy::AskForApproval, cx);
+                prefs.set_agent_approval_policy(AgentApprovalPolicy::ApproveForMe, cx);
                 assert_eq!(
                     prefs.agent_approval_policy(),
-                    AgentApprovalPolicy::AskForApproval
+                    AgentApprovalPolicy::ApproveForMe
                 );
                 assert_eq!(
                     prefs
@@ -1372,7 +1371,7 @@ mod tests {
                             "approval_policy".to_owned(),
                         ])
                         .and_then(serde_json::Value::as_str),
-                    Some("ask_for_approval")
+                    Some("approve_for_me")
                 );
                 prefs.pending.clear();
             });
@@ -1487,17 +1486,20 @@ mod tests {
     }
 
     #[test]
-    fn agent_approval_policy_unknown_values_fall_back_to_ask() {
+    fn agent_approval_policy_maps_the_removed_ask_tier_and_unknown_values_to_the_default() {
         assert_eq!(
             parse_agent_approval_policy(None),
-            AgentApprovalPolicy::AskForApproval
+            AgentApprovalPolicy::ApproveForMe
         );
         assert_eq!(
             parse_agent_approval_policy(Some(&json!("nonsense"))),
-            AgentApprovalPolicy::AskForApproval
+            AgentApprovalPolicy::ApproveForMe
+        );
+        assert_eq!(
+            parse_agent_approval_policy(Some(&json!("ask_for_approval"))),
+            AgentApprovalPolicy::ApproveForMe
         );
         for (value, policy) in [
-            ("ask_for_approval", AgentApprovalPolicy::AskForApproval),
             ("approve_for_me", AgentApprovalPolicy::ApproveForMe),
             ("full_access", AgentApprovalPolicy::FullAccess),
         ] {

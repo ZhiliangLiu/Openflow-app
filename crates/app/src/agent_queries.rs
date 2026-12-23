@@ -1217,16 +1217,6 @@ impl AppHandle {
         .await
     }
 
-    pub fn session_auto_approves_sandboxed(&self, session: &SessionHandle) -> bool {
-        AgentManager::for_handle(self)
-            .is_ok_and(|manager| manager.runtime().sandboxed_commands_allowed(session))
-    }
-
-    pub fn revoke_sandboxed_auto_approval(&self, session: &SessionHandle) -> Result<(), AppError> {
-        let manager = AgentManager::for_handle(self)?;
-        manager.runtime().revoke_sandboxed_commands(session);
-        Ok(())
-    }
 }
 
 fn message_text(message: &SessionMessage) -> String {
@@ -1703,7 +1693,6 @@ mod tests {
         AuditInsertedMessage, AuditOverlayEdit, AuditTokenUsage, PluginAuditEvent, PluginAuditStore,
     };
 
-    use super::*;
     use crate::test_support::TestAppHarness;
 
     #[tokio::test]

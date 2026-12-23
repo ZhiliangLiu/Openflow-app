@@ -1602,6 +1602,7 @@ mod tests {
         let environment = ExecutionEnvironment {
             root: root.path().to_path_buf(),
             protected_paths: vec![root.path().join(".agent")],
+            unreadable_paths: Vec::new(),
             temporary_directory: root.path().join("tmp"),
         };
         (

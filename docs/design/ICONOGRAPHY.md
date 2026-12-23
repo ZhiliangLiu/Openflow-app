@@ -96,7 +96,6 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Snap to grid | `Magnet` | — |
 | AI assistant | `Bot` | — |
 | Model (text model, model selector, LLM node) | `Cpu` | The settings "文本模型" (Text models) section (`shell/root.rs:85`) and LLM nodes (`canvas/nodes.rs:28`) use `Bot`, confusing them with the AI assistant |
-| Permission: ask for approval | `Hand` | — |
 | Permission: approve for me | `ShieldCheck` | — |
 | Permission: full access | `ShieldAlert` | — |
 | Generate | `Sparkles` | — |

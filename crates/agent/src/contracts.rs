@@ -1183,7 +1183,7 @@ pub enum ExecutionMode {
 #[serde(rename_all = "snake_case")]
 pub enum AgentApprovalPolicy {
     #[default]
-    AskForApproval,
+    #[serde(alias = "ask_for_approval")]
     ApproveForMe,
     FullAccess,
 }
@@ -1959,6 +1959,7 @@ impl ExecutionRequest {
 pub struct ExecutionEnvironment {
     pub root: PathBuf,
     pub protected_paths: Vec<PathBuf>,
+    pub unreadable_paths: Vec<PathBuf>,
     pub temporary_directory: PathBuf,
 }
 
@@ -1967,8 +1968,14 @@ impl ExecutionEnvironment {
         Self {
             root,
             protected_paths,
+            unreadable_paths: Vec::new(),
             temporary_directory,
         }
+    }
+
+    pub fn with_unreadable_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.unreadable_paths = paths;
+        self
     }
 }
 

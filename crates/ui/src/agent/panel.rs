@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::{AgentApprovalPolicy, AppHandle, AssetType, ContextUsage, WorkspacePath};
+use app::{AppHandle, AssetType, ContextUsage, WorkspacePath};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{
@@ -306,12 +306,6 @@ impl ApprovalAnswers {
         self.expired
             .retain(|id| approvals.iter().any(|approval| approval.id() == id));
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ApprovalChoice {
-    Decide(app::ApprovalDecision),
-    AllowAllSandboxed,
 }
 
 #[derive(Default)]
@@ -4804,7 +4798,7 @@ impl AgentPanel {
     fn answer(
         &mut self,
         approval: app::PendingApproval,
-        choice: ApprovalChoice,
+        decision: app::ApprovalDecision,
         cx: &mut Context<Self>,
     ) {
         let id = approval.id().clone();
@@ -4814,15 +4808,10 @@ impl AgentPanel {
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            let result = match choice {
-                ApprovalChoice::Decide(decision) => handle.answer_approval(id.clone(), decision),
-                ApprovalChoice::AllowAllSandboxed => {
-                    handle.approve_all_sandboxed_for_session(id.clone())
-                }
-            };
+            let result = handle.answer_approval(id.clone(), decision);
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    panel.finish_approval_answer(&id, choice, result, cx);
+                    panel.finish_approval_answer(&id, result, cx);
                 });
             }
         })
@@ -4832,35 +4821,11 @@ impl AgentPanel {
     fn finish_approval_answer(
         &mut self,
         id: &app::ApprovalId,
-        choice: ApprovalChoice,
         result: Result<(), app::AppError>,
         cx: &mut Context<Self>,
     ) {
-        let succeeded = result.is_ok();
         if let Some(error) = self.approval_answers.finish(id, result) {
             self.report_error(error, cx);
-        }
-        if succeeded {
-            match choice {
-                ApprovalChoice::Decide(_) => {}
-                ApprovalChoice::AllowAllSandboxed => {
-                    if let Some(session) = self.session.clone() {
-                        let policy = self
-                            .app_state
-                            .read(cx)
-                            .handle()
-                            .agent_session_approval_policy(&session);
-                        if policy == AgentApprovalPolicy::ApproveForMe {
-                            self.prefs.update(cx, |prefs, cx| {
-                                prefs.set_agent_approval_policy(policy, cx);
-                            });
-                            self.composer.update(cx, |composer, cx| {
-                                composer.set_approval_policy(policy, cx);
-                            });
-                        }
-                    }
-                }
-            }
         }
         cx.notify();
     }
@@ -6808,15 +6773,7 @@ impl AgentPanel {
                     window,
                     cx,
                     Some(card_max_height),
-                    move |action, _, cx| {
-                        let choice = match action {
-                            cards::ApprovalAction::Decide(decision) => {
-                                ApprovalChoice::Decide(decision)
-                            }
-                            cards::ApprovalAction::AllowAllSandboxed => {
-                                ApprovalChoice::AllowAllSandboxed
-                            }
-                        };
+                    move |decision, _, cx| {
                         if let Err(error) = panel.update(cx, |panel, cx| {
                             let Some(approval) = panel
                                 .approvals
@@ -6826,7 +6783,7 @@ impl AgentPanel {
                             else {
                                 return;
                             };
-                            panel.answer(approval, choice, cx);
+                            panel.answer(approval, decision, cx);
                         }) {
                             logging::warn!(
                                 reason = ?error,
@@ -11474,7 +11431,7 @@ mod tests {
     use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD,
+        AgentPanel, ApprovalAnswers, QUESTION_FREE_TEXT_FIELD,
         QUESTION_GRID_MIN_WIDTH, QuestionAnswers, QuestionDraft, QueueAction, QueueTarget,
         RewindRequest, RunActivity, TranscriptRow, error_tone, header_title, option_grid_columns,
         retry_reason_label, retry_seconds, single_line_queue_preview, suggestion_affordance,
@@ -11854,12 +11811,12 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval.clone(),
-                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    app::ApprovalDecision::Approve,
                     cx,
                 );
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    app::ApprovalDecision::Approve,
                     cx,
                 );
             });
@@ -11901,7 +11858,7 @@ mod tests {
                 assert!(panel.has_pending_approval());
                 panel.answer(
                     approval.clone(),
-                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    app::ApprovalDecision::Approve,
                     cx,
                 );
                 assert_eq!(panel.visible_approvals().count(), 0);
@@ -11937,7 +11894,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    app::ApprovalDecision::Approve,
                     cx,
                 );
             });
@@ -12982,7 +12939,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    app::ApprovalDecision::Deny,
                     cx,
                 );
             });
@@ -13097,7 +13054,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    app::ApprovalDecision::Deny,
                     cx,
                 );
             });
@@ -13160,7 +13117,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    app::ApprovalDecision::Deny,
                     cx,
                 );
             });
@@ -13282,7 +13239,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    app::ApprovalDecision::Deny,
                     cx,
                 );
             });
@@ -13346,7 +13303,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    app::ApprovalDecision::Deny,
                     cx,
                 );
             });
@@ -14683,7 +14640,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.answer(
                     approval,
-                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    app::ApprovalDecision::Deny,
                     cx,
                 );
             });

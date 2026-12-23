@@ -182,21 +182,16 @@ impl SessionKey {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct SandboxedCommandAutoApprove {
+pub(crate) struct SessionApprovalPolicies {
     sessions: Arc<Mutex<HashMap<SessionKey, AgentApprovalPolicy>>>,
 }
 
-impl SandboxedCommandAutoApprove {
+impl SessionApprovalPolicies {
     pub(crate) fn set_policy(&self, session: SessionKey, policy: AgentApprovalPolicy) {
-        let mut sessions = self
-            .sessions
+        self.sessions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if policy == AgentApprovalPolicy::AskForApproval {
-            sessions.remove(&session);
-        } else {
-            sessions.insert(session, policy);
-        }
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session, policy);
     }
 
     pub(crate) fn policy(&self, session: &SessionKey) -> AgentApprovalPolicy {
@@ -215,12 +210,6 @@ impl SandboxedCommandAutoApprove {
             .remove(session);
     }
 
-    pub(crate) fn allows(&self, session: &SessionKey) -> bool {
-        matches!(
-            self.policy(session),
-            AgentApprovalPolicy::ApproveForMe | AgentApprovalPolicy::FullAccess
-        )
-    }
 }
 
 pub(crate) struct LoadedSession {
@@ -1061,7 +1050,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) runs: Mutex<HashMap<types::RunId, RunSlot>>,
     pub(crate) automation: Mutex<crate::automation::AutomationManager>,
     pub(crate) command_sessions: crate::codex_tools::CommandSessions,
-    pub(crate) sandboxed_auto_approve: SandboxedCommandAutoApprove,
+    pub(crate) approval_policies: SessionApprovalPolicies,
     pub(crate) finalizing_subagents: Mutex<HashSet<SessionKey>>,
 }
 
@@ -1074,7 +1063,7 @@ impl AgentRuntime {
                 runs: Mutex::new(HashMap::new()),
                 automation: Mutex::new(crate::automation::AutomationManager::default()),
                 command_sessions: crate::codex_tools::command_sessions(),
-                sandboxed_auto_approve: SandboxedCommandAutoApprove::default(),
+                approval_policies: SessionApprovalPolicies::default(),
                 finalizing_subagents: Mutex::new(HashSet::new()),
             }),
             temporary: Default::default(),
@@ -1128,29 +1117,13 @@ impl AgentRuntime {
             return;
         }
         drop(sessions);
-        self.inner.sandboxed_auto_approve.set_policy(key, policy);
+        self.inner.approval_policies.set_policy(key, policy);
     }
 
     pub fn session_approval_policy(&self, session: &SessionHandle) -> AgentApprovalPolicy {
         self.inner
-            .sandboxed_auto_approve
+            .approval_policies
             .policy(&SessionKey::new(session))
-    }
-
-    pub fn allow_sandboxed_commands(&self, session: &SessionHandle) {
-        self.set_session_approval_policy(session, AgentApprovalPolicy::ApproveForMe);
-    }
-
-    pub fn revoke_sandboxed_commands(&self, session: &SessionHandle) {
-        self.inner
-            .sandboxed_auto_approve
-            .revoke(&SessionKey::new(session));
-    }
-
-    pub fn sandboxed_commands_allowed(&self, session: &SessionHandle) -> bool {
-        self.inner
-            .sandboxed_auto_approve
-            .allows(&SessionKey::new(session))
     }
 
     pub async fn fork_session(
@@ -1286,7 +1259,7 @@ impl AgentRuntime {
     pub async fn close_session(&self, session: &SessionHandle) -> Result<(), AgentError> {
         let started = Instant::now();
         let key = SessionKey::new(session);
-        self.inner.sandboxed_auto_approve.revoke(&key);
+        self.inner.approval_policies.revoke(&key);
         let state = {
             let sessions = self
                 .inner
@@ -1317,7 +1290,7 @@ impl AgentRuntime {
             }
         };
         if removed {
-            self.inner.sandboxed_auto_approve.revoke(&key);
+            self.inner.approval_policies.revoke(&key);
         }
         let released = self.inner.release_runs(&state);
         logging::info!(
@@ -1368,7 +1341,7 @@ impl AgentRuntime {
             }
         };
         if removed {
-            self.inner.sandboxed_auto_approve.revoke(&key);
+            self.inner.approval_policies.revoke(&key);
         }
         self.inner.release_runs(&state);
         Ok(removed)
@@ -2655,7 +2628,7 @@ impl RuntimeInner {
                 }
             };
             if removed {
-                self.sandboxed_auto_approve.revoke(&key);
+                self.approval_policies.revoke(&key);
             }
             self.release_runs(&state);
         }
@@ -4899,7 +4872,7 @@ impl RuntimeInner {
         };
         if let Some(plugin) = &definition.plugin {
             let approval_policy = self
-                .sandboxed_auto_approve
+                .approval_policies
                 .policy(&SessionKey::new(&state.handle));
             let scope = {
                 let source = state
@@ -5346,7 +5319,7 @@ fn builtin_tool(
                     inner.command_sessions.clone(),
                 )
                 .with_approval_policies(
-                    inner.sandboxed_auto_approve.clone(),
+                    inner.approval_policies.clone(),
                     SessionKey::new(&state.handle),
                 ),
             ) as Arc<dyn crate::contracts::Tool>
@@ -5361,19 +5334,12 @@ fn builtin_tool(
                     .is_some_and(|host| host.supports_managed_patch()) =>
         {
             host.map(|host| {
-                Arc::new(
-                    ApplyPatchTool::new(
-                        host,
-                        timed_questions(inner.dependencies.questions.clone(), state),
-                        state.handle.workspace().clone(),
-                        run_id.clone(),
-                        scope,
-                    )
-                    .with_approval_policies(
-                        inner.sandboxed_auto_approve.clone(),
-                        SessionKey::new(&state.handle),
-                    ),
-                ) as Arc<dyn crate::contracts::Tool>
+                Arc::new(ApplyPatchTool::new(
+                    host,
+                    state.handle.workspace().clone(),
+                    run_id.clone(),
+                    scope,
+                )) as Arc<dyn crate::contracts::Tool>
             })
         }
         "view_image" if cfg!(target_os = "macos") => host.map(|host| {

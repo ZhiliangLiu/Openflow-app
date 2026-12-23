@@ -20,7 +20,7 @@ use crate::contracts::{
 };
 use crate::execution::SandboxedFiles;
 use crate::runtime::{RunAdmissionMode, RunKind, RuntimeInner, SessionOpenRequest};
-use crate::sandbox::{CommandRequest, SandboxPolicy};
+use crate::sandbox::SandboxPolicy;
 use crate::session::SubAgentRecord;
 
 pub fn session_snapshot(messages: Vec<SessionMessage>) -> SessionSnapshot {
@@ -82,14 +82,6 @@ pub async fn apply_patch(
     Ok(views)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommandOutput {
-    pub exit_code: Option<i32>,
-    pub stdout: String,
-    pub stderr: String,
-    pub timed_out: bool,
-}
-
 pub fn compaction_replacement() -> Result<Vec<Value>, AgentError> {
     let mut document = crate::session::new_session_document(
         "compaction-session".to_owned(),
@@ -120,30 +112,13 @@ pub fn reasoning_replay(
     crate::model_client::reasoning_replay(part, selection)
 }
 
-pub async fn run_command(
-    environment: ExecutionEnvironment,
-    argv: Vec<String>,
-    cancel: types::CancellationToken,
-) -> Result<CommandOutput, AgentError> {
-    let result = crate::sandbox::run(
-        CommandRequest {
-            argv,
-            working_directory: environment.root.clone(),
-            environment: Vec::new(),
-            timeout: Some(Duration::from_secs(10)),
-            unsandboxed: false,
-            policy: SandboxPolicy::WorkspaceWrite,
-        },
-        &environment,
-        &cancel,
-    )
-    .await?;
-    Ok(CommandOutput {
-        exit_code: result.exit_code,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        timed_out: result.timed_out,
-    })
+pub fn sandbox_profile(environment: &ExecutionEnvironment, read_only: bool) -> String {
+    let policy = if read_only {
+        SandboxPolicy::ReadOnly
+    } else {
+        SandboxPolicy::WorkspaceWrite
+    };
+    crate::sandbox::build_profile(policy, environment)
 }
 
 struct PromptNoModel;
@@ -542,7 +517,7 @@ pub async fn build_prompt_request_with_teams(
         runs: Mutex::new(HashMap::new()),
         automation: Mutex::new(crate::automation::AutomationManager::default()),
         command_sessions: crate::codex_tools::command_sessions(),
-        sandboxed_auto_approve: Default::default(),
+        approval_policies: Default::default(),
         finalizing_subagents: Mutex::new(HashSet::new()),
     });
     let workspace = WorkspaceId::parse("/tmp/agent-prompt-test")?;

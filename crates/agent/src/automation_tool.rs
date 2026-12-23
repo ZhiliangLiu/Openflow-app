@@ -959,7 +959,7 @@ mod tests {
             runs: Mutex::new(HashMap::new()),
             automation: Mutex::new(Default::default()),
             command_sessions: crate::codex_tools::command_sessions(),
-            sandboxed_auto_approve: Default::default(),
+            approval_policies: Default::default(),
             finalizing_subagents: Mutex::new(std::collections::HashSet::new()),
         });
         (inner, automations, sessions)

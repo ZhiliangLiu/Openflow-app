@@ -1589,7 +1589,7 @@ pub fn render_approval(
     selection: Option<&ChatTextSelectionHandle>,
     window: &mut Window,
     cx: &mut App,
-    on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
+    on_action: impl Fn(app::ApprovalDecision, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     render_approval_with_max_height(
         approval,
@@ -1615,7 +1615,7 @@ pub fn render_approval_with_max_height(
     window: &mut Window,
     cx: &mut App,
     max_height: Option<Pixels>,
-    on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
+    on_action: impl Fn(app::ApprovalDecision, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let on_action = Rc::new(on_action);
     let theme = cx.global::<AppTheme>().clone();
@@ -1797,22 +1797,20 @@ pub fn render_approval_with_max_height(
     };
     let action = {
         let on_action = on_action.clone();
-        move |action: ApprovalAction| {
+        move |action: app::ApprovalDecision| {
             let on_action = on_action.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 on_action(action, window, cx);
             }
         }
     };
-    let deny = action(ApprovalAction::Decide(app::ApprovalDecision::Deny));
-    let abort = action(ApprovalAction::Decide(app::ApprovalDecision::Abort));
-    let approve = action(ApprovalAction::Decide(app::ApprovalDecision::Approve));
-    let allow_all = action(ApprovalAction::AllowAllSandboxed);
+    let deny = action(app::ApprovalDecision::Deny);
+    let abort = action(app::ApprovalDecision::Abort);
+    let approve = action(app::ApprovalDecision::Approve);
     let unsandboxed = matches!(
         approval.request(),
         app::ApprovalRequest::AgentCommand { approval } if approval.unsandboxed
     );
-    let allow_all_available = allow_all_sandboxed_available(approval.request()) && !expired;
     let id = &approval_id;
     let header = h_flex()
         .flex_shrink_0()
@@ -1878,17 +1876,6 @@ pub fn render_approval_with_max_height(
                             .label(t!("agent.approval.deny").into_owned())
                             .on_click(deny),
                         )
-                        .when(allow_all_available, |row| {
-                            row.child(
-                                action_button(
-                                    format!("agent-approval-allow-all-{id}"),
-                                    true,
-                                    cx,
-                                )
-                                .label(t!("agent.approval.allow_all").into_owned())
-                                .on_click(allow_all),
-                            )
-                        })
                         .child(
                             action_button(
                                 format!("agent-approval-approve-{id}"),
@@ -2423,19 +2410,6 @@ fn render_patch_file_row(
         .into_any_element()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApprovalAction {
-    Decide(app::ApprovalDecision),
-    AllowAllSandboxed,
-}
-
-fn allow_all_sandboxed_available(request: &app::ApprovalRequest) -> bool {
-    match request {
-        app::ApprovalRequest::AgentCommand { approval } => !approval.unsandboxed,
-        _ => false,
-    }
-}
-
 fn command_text_view_style(cx: &App) -> TextViewStyle {
     let theme = cx.global::<AppTheme>();
     TextViewStyle::default().code_block(
@@ -2568,7 +2542,7 @@ mod tests {
 
     use super::{
         APPROVAL_PATH_MAX_CHARS, COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT,
-        MESSAGE_IMAGE_MAX_WIDTH, allow_all_sandboxed_available, approval_diff_lines,
+        MESSAGE_IMAGE_MAX_WIDTH, approval_diff_lines,
         attachment_asset_type, fenced_markdown, fitted_frame, patch_content_line_count,
         plugin_context_is_long, plugin_tool_approval_summary, shortened_path, skill_summary,
         truncated_patch_path, user_message_copy_payload, visible_tail,
@@ -2700,23 +2674,6 @@ mod tests {
             shown.last().map(|line| line.to_string()),
             Some("line 249".to_string())
         );
-    }
-
-    #[test]
-    fn allow_all_appears_only_for_sandboxed_commands() {
-        let sandboxed = app::ApprovalRequest::AgentCommand {
-            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project"),
-        };
-        let unsandboxed = app::ApprovalRequest::AgentCommand {
-            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project")
-                .with_unsandboxed(true),
-        };
-        let patch = app::ApprovalRequest::AgentPatch {
-            approval: app::PatchApproval::new("call", Vec::new()),
-        };
-        assert!(allow_all_sandboxed_available(&sandboxed));
-        assert!(!allow_all_sandboxed_available(&unsandboxed));
-        assert!(!allow_all_sandboxed_available(&patch));
     }
 
     #[test]

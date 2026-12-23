@@ -4122,7 +4122,7 @@ mod tests {
         assert_eq!(value["members"].as_array().map(Vec::len), Some(2));
     }
 
-    fn view_reference_snapshot() -> (project_model::SemanticSnapshot, SymbolScope, String) {
+    fn view_reference_snapshot() -> (project_model::SemanticSnapshot, SymbolScope) {
         let entity = "<entity id=\"alice\" kind=\"character\" name=\"Alice\"><variant id=\"default\" name=\"Base\"><desc>Base</desc></variant><variant id=\"winter\" name=\"Winter\"><desc>Winter</desc><media id=\"portrait\" src=\"media/imports/alice-winter.png\" name=\"Portrait\" /></variant></entity>";
         let entity_revision = FileRevision::from_bytes(entity.as_bytes())
             .as_str()

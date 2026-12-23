@@ -1336,7 +1336,7 @@ impl Composer {
             models: Vec::new(),
             selected_model: None,
             default_thinking_level: None,
-            approval_policy: app::AgentApprovalPolicy::AskForApproval,
+            approval_policy: app::AgentApprovalPolicy::default(),
             context_usage: None,
             session_context_limit: app::ContextLimit::Auto,
             input_height: None,
@@ -2846,10 +2846,9 @@ impl Composer {
             .when(show_label, |button| button.label(label))
             .accessibility_label(accessibility_label)
             .tooltip(tooltip)
-            .selected(policy != app::AgentApprovalPolicy::AskForApproval)
+            .selected(policy != app::AgentApprovalPolicy::default())
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 [
-                    app::AgentApprovalPolicy::AskForApproval,
                     app::AgentApprovalPolicy::ApproveForMe,
                     app::AgentApprovalPolicy::FullAccess,
                 ]
@@ -3806,7 +3805,6 @@ fn open_custom_context_limit_dialog(
 
 fn permission_icon_concept(policy: app::AgentApprovalPolicy) -> Concept {
     match policy {
-        app::AgentApprovalPolicy::AskForApproval => Concept::PermissionAsk,
         app::AgentApprovalPolicy::ApproveForMe => Concept::PermissionAuto,
         app::AgentApprovalPolicy::FullAccess => Concept::PermissionFull,
     }
@@ -3814,7 +3812,6 @@ fn permission_icon_concept(policy: app::AgentApprovalPolicy) -> Concept {
 
 fn permission_label(policy: app::AgentApprovalPolicy) -> SharedString {
     SharedString::from(match policy {
-        app::AgentApprovalPolicy::AskForApproval => t!("agent.permission.ask").into_owned(),
         app::AgentApprovalPolicy::ApproveForMe => {
             t!("agent.permission.approve_for_me").into_owned()
         }
@@ -3824,9 +3821,6 @@ fn permission_label(policy: app::AgentApprovalPolicy) -> SharedString {
 
 fn permission_description(policy: app::AgentApprovalPolicy) -> SharedString {
     SharedString::from(match policy {
-        app::AgentApprovalPolicy::AskForApproval => {
-            t!("agent.permission.ask_description").into_owned()
-        }
         app::AgentApprovalPolicy::ApproveForMe => {
             t!("agent.permission.approve_for_me_description").into_owned()
         }
@@ -3838,8 +3832,7 @@ fn permission_description(policy: app::AgentApprovalPolicy) -> SharedString {
 
 fn permission_color(policy: app::AgentApprovalPolicy, theme: &AppTheme) -> Hsla {
     match policy {
-        app::AgentApprovalPolicy::AskForApproval => theme.colors.text.muted,
-        app::AgentApprovalPolicy::ApproveForMe => theme.colors.text.secondary,
+        app::AgentApprovalPolicy::ApproveForMe => theme.colors.text.muted,
         app::AgentApprovalPolicy::FullAccess => theme.colors.status.warning,
     }
 }
@@ -4457,10 +4450,6 @@ mod tests {
     #[test]
     fn permission_policies_map_to_lucide_concepts() {
         assert_eq!(
-            permission_icon_concept(app::AgentApprovalPolicy::AskForApproval),
-            crate::design::icons::Concept::PermissionAsk
-        );
-        assert_eq!(
             permission_icon_concept(app::AgentApprovalPolicy::ApproveForMe),
             crate::design::icons::Concept::PermissionAuto
         );
@@ -4481,12 +4470,8 @@ mod tests {
         window.update(|_, cx| {
             let theme = cx.global::<AppTheme>();
             assert_eq!(
-                permission_color(app::AgentApprovalPolicy::AskForApproval, theme),
-                theme.colors.text.muted
-            );
-            assert_eq!(
                 permission_color(app::AgentApprovalPolicy::ApproveForMe, theme),
-                theme.colors.text.secondary
+                theme.colors.text.muted
             );
             assert_eq!(
                 permission_color(app::AgentApprovalPolicy::FullAccess, theme),
@@ -4529,11 +4514,11 @@ mod tests {
         });
         let composer = host.read_with(window, |host, _| host.composer.clone());
         composer.update_in(window, |composer, _, cx| {
-            composer.select_approval_policy(app::AgentApprovalPolicy::ApproveForMe, cx);
+            composer.select_approval_policy(app::AgentApprovalPolicy::FullAccess, cx);
         });
         assert_eq!(
             changes.borrow().as_slice(),
-            &[app::AgentApprovalPolicy::ApproveForMe]
+            &[app::AgentApprovalPolicy::FullAccess]
         );
     }
 
