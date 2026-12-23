@@ -947,7 +947,7 @@ fn source_kind(source: &MediaSource) -> u64 {
 fn decode_latency(presentation: &ThumbnailPresentation) -> Option<Duration> {
     let visible_since = presentation.visible_since()?;
     let ready_at = presentation.ready_at()?;
-    Some(ready_at.saturating_duration_since(visible_since))
+    ready_at.checked_duration_since(visible_since)
 }
 
 fn state_code(state: &MediaState) -> u64 {
@@ -1176,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn thumbnail_latency_needs_both_presentation_times() {
+    fn thumbnail_latency_needs_a_decode_finished_after_visibility() {
         let visible = Instant::now();
         let ready = visible + Duration::from_millis(40);
         let latency = |visible, ready| decode_latency(&thumbnail_presentation(visible, ready));
@@ -1184,7 +1184,8 @@ mod tests {
             latency(Some(visible), Some(ready)),
             Some(Duration::from_millis(40))
         );
-        assert_eq!(latency(Some(ready), Some(visible)), Some(Duration::ZERO));
+        assert_eq!(latency(Some(visible), Some(visible)), Some(Duration::ZERO));
+        assert_eq!(latency(Some(ready), Some(visible)), None);
         assert_eq!(latency(Some(visible), None), None);
         assert_eq!(latency(None, Some(ready)), None);
     }
