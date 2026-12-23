@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::WindowExt as _;
@@ -1269,6 +1270,124 @@ pub fn show_plugin_contribution_confirmation(
     });
 }
 
+fn policy_key_slug(key: app::PolicyKey) -> &'static str {
+    match key {
+        app::PolicyKey::ToolOutputBytes => "tool_output_bytes",
+        app::PolicyKey::FileReadBytes => "file_read_bytes",
+        app::PolicyKey::RequestContextChars => "request_context_chars",
+    }
+}
+
+fn policy_key_label(key: app::PolicyKey) -> SharedString {
+    let label = match key {
+        app::PolicyKey::ToolOutputBytes => t!("plugins.policy_confirm.key.tool_output_bytes"),
+        app::PolicyKey::FileReadBytes => t!("plugins.policy_confirm.key.file_read_bytes"),
+        app::PolicyKey::RequestContextChars => {
+            t!("plugins.policy_confirm.key.request_context_chars")
+        }
+    };
+    label.into_owned().into()
+}
+
+fn policy_change_value(value: u64) -> String {
+    crate::format::integer(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+fn policy_change_row(change: &app::PluginPolicyConfirmChange, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let text = t!(
+        "plugins.policy_confirm.change_row",
+        key = policy_key_label(change.key()),
+        old = policy_change_value(change.old_value()),
+        new = policy_change_value(change.new_value()),
+        hard = policy_change_value(change.hard_limit()),
+    );
+    typography(
+        div()
+            .id(ElementId::Name(
+                format!(
+                    "plugin-policy-confirm-change-{}",
+                    policy_key_slug(change.key())
+                )
+                .into(),
+            ))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal(),
+        TypographyRole::Body,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.primary)
+    .child(SharedString::from(text.into_owned()))
+    .into_any_element()
+}
+
+fn answer_policy_confirmation(handle: &app::AppHandle, confirmation_id: &str, approved: bool) {
+    if let Err(error) = handle.answer_plugin_policy_confirmation(confirmation_id, approved) {
+        logging::debug!(
+            error.code = %error.code(),
+            "plugin policy confirmation expired"
+        );
+    }
+}
+
+pub fn show_plugin_policy_confirmation(
+    window: &mut Window,
+    cx: &mut App,
+    handle: app::AppHandle,
+    confirmation_id: String,
+    plugin_name: String,
+    changes: Vec<app::PluginPolicyConfirmChange>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let answered = Arc::new(AtomicBool::new(false));
+    window.open_app_dialog(cx, move |_, cx| {
+        let row_gap = cx.global::<AppTheme>().style.space.control_gap;
+        let body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(row_gap)
+            .children(changes.iter().map(|change| policy_change_row(change, cx)));
+        let title_name = plugin_name.clone();
+        let confirm_answered = answered.clone();
+        let confirm_handle = handle.clone();
+        let confirm_id = confirmation_id.clone();
+        let close_answered = answered.clone();
+        let close_handle = handle.clone();
+        let close_id = confirmation_id.clone();
+        AppDialog::new("plugin-policy-confirm")
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Medium)
+            .title(t!("plugins.policy_confirm.title"))
+            .subtitle(t!(
+                "plugins.policy_confirm.body",
+                plugin_name = title_name
+            ))
+            .child(body)
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("plugins.policy_confirm.cancel"))
+                    .primary(t!("plugins.policy_confirm.confirm")),
+            )
+            .on_confirm(move |_, window, cx| {
+                if !confirm_answered.swap(true, Ordering::AcqRel) {
+                    answer_policy_confirmation(&confirm_handle, &confirm_id, true);
+                }
+                window.close_dialog(cx);
+                false
+            })
+            .on_close(move |_, _| {
+                if !close_answered.swap(true, Ordering::AcqRel) {
+                    answer_policy_confirmation(&close_handle, &close_id, false);
+                }
+            })
+    });
+}
+
 fn plugin_status_element_id(status: &app::PluginNodeStatus) -> ElementId {
     ElementId::NamedChild(
         Arc::new(ElementId::NamedChild(
@@ -2311,6 +2430,7 @@ mod tests {
     use app::test_support::TestAppHarness;
     use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::component::dialog::Cancel;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext,
@@ -2321,7 +2441,8 @@ mod tests {
     use super::{
         assistant_contribution_permission_text, permission_has_origin,
         permission_reads_conversation, permission_text, permission_uses_runtime_hooks,
-        show_delete_data_confirmation, show_uninstall_confirmation,
+        policy_change_value, policy_key_label, show_delete_data_confirmation,
+        show_plugin_policy_confirmation, show_uninstall_confirmation,
     };
     use crate::i18n::{LocalePreference, scope_locale};
     use crate::state::AppState;
@@ -2678,6 +2799,137 @@ mod tests {
                 .plugins()
                 .is_empty()
         );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn policy_confirmation_copy_uses_published_labels_and_number_format() {
+        {
+            let _locale = scope_locale(LocalePreference::En, None);
+            assert_eq!(
+                policy_key_label(app::PolicyKey::ToolOutputBytes).to_string(),
+                "Tool output size limit"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::FileReadBytes).to_string(),
+                "Project file read size limit"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::RequestContextChars).to_string(),
+                "Per-request plugin context limit"
+            );
+            let row = rust_i18n::t!(
+                "plugins.policy_confirm.change_row",
+                key = policy_key_label(app::PolicyKey::ToolOutputBytes),
+                old = policy_change_value(65_536),
+                new = policy_change_value(131_072),
+                hard = policy_change_value(524_288),
+            );
+            assert_eq!(
+                row.to_string(),
+                "Tool output size limit: 65,536 -> 131,072 (max 524,288)"
+            );
+        }
+        {
+            let _locale = scope_locale(LocalePreference::ZhCn, None);
+            assert_eq!(
+                policy_key_label(app::PolicyKey::ToolOutputBytes).to_string(),
+                "工具输出字节上限"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::FileReadBytes).to_string(),
+                "项目文件读取字节上限"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::RequestContextChars).to_string(),
+                "单请求插件上下文上限"
+            );
+            let row = rust_i18n::t!(
+                "plugins.policy_confirm.change_row",
+                key = policy_key_label(app::PolicyKey::RequestContextChars),
+                old = policy_change_value(8_192),
+                new = policy_change_value(16_384),
+                hard = policy_change_value(32_768),
+            );
+            assert_eq!(
+                row.to_string(),
+                "单请求插件上下文上限：8,192 -> 16,384（硬上限 32,768）"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn policy_confirmation_lists_changes_and_answers_on_confirm_and_cancel(
+        cx: &mut TestAppContext,
+    ) {
+        install_theme(cx);
+        let _locale = scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let mut window = window.clone();
+        let changes = vec![
+            app::PluginPolicyConfirmChange {
+                key: app::PolicyKey::ToolOutputBytes,
+                old_value: 65_536,
+                new_value: 131_072,
+                hard_limit: 524_288,
+            },
+            app::PluginPolicyConfirmChange {
+                key: app::PolicyKey::RequestContextChars,
+                old_value: 8_192,
+                new_value: 16_384,
+                hard_limit: 32_768,
+            },
+        ];
+        window.update(|window, cx| {
+            show_plugin_policy_confirmation(
+                window,
+                cx,
+                handle.clone(),
+                "missing-confirmation".to_owned(),
+                "Prompt Kit".to_owned(),
+                changes.clone(),
+            );
+        });
+        assert!(wait_for_dialog_primary(
+            &runtime,
+            &mut window,
+            "plugin-policy-confirm"
+        ));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window
+                .try_find("plugin-policy-confirm-change-tool_output_bytes")
+                .is_some());
+            assert!(window
+                .try_find("plugin-policy-confirm-change-request_context_chars")
+                .is_some());
+            window.click("plugin-policy-confirm-primary", cx);
+        });
+        wait_for_dialog_result(&runtime, &mut window, "plugin-policy-confirm-error");
+        window.update(|window, cx| {
+            show_plugin_policy_confirmation(
+                window,
+                cx,
+                handle.clone(),
+                "missing-confirmation".to_owned(),
+                "Prompt Kit".to_owned(),
+                changes,
+            );
+        });
+        assert!(wait_for_dialog_primary(
+            &runtime,
+            &mut window,
+            "plugin-policy-confirm"
+        ));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("plugin-policy-confirm-cancel").is_some());
+            window.dispatch_action(Box::new(Cancel), cx);
+        });
+        wait_for_dialog_result(&runtime, &mut window, "plugin-policy-confirm-error");
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

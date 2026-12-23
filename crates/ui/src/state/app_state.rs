@@ -113,6 +113,42 @@ fn deny_contribution_confirmation(handle: &AppHandle, request_id: &str) {
 }
 
 #[derive(Clone, Debug)]
+struct PolicyConfirmRequest {
+    confirmation_id: String,
+    plugin_name: String,
+    changes: Vec<app::PluginPolicyConfirmChange>,
+}
+
+#[derive(Default)]
+struct PolicyConfirmQueue {
+    pending: VecDeque<PolicyConfirmRequest>,
+    waiting_for_modal: bool,
+}
+
+impl PolicyConfirmQueue {
+    fn enqueue(&mut self, request: PolicyConfirmRequest) {
+        self.pending.push_back(request);
+    }
+
+    fn take_next(&mut self) -> Option<PolicyConfirmRequest> {
+        self.pending.pop_front()
+    }
+
+    fn requeue(&mut self, request: PolicyConfirmRequest) {
+        self.pending.push_front(request);
+    }
+}
+
+fn deny_policy_confirmation(handle: &AppHandle, confirmation_id: &str) {
+    if let Err(error) = handle.answer_plugin_policy_confirmation(confirmation_id, false) {
+        logging::debug!(
+            error.code = %error.code(),
+            "plugin policy confirmation expired"
+        );
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct PendingGenerationNode {
     directory: Option<PathBuf>,
     node: app::NodeId,
@@ -162,6 +198,7 @@ pub struct AppState {
     plugin_captures: Vec<app::PluginCaptureConfirmation>,
     plugin_locale: String,
     contribution_confirms: ContributionConfirmQueue,
+    policy_confirms: PolicyConfirmQueue,
     can_undo: bool,
     can_redo: bool,
 }
@@ -214,6 +251,7 @@ impl AppState {
             plugin_captures: Vec::new(),
             plugin_locale: String::new(),
             contribution_confirms: ContributionConfirmQueue::default(),
+            policy_confirms: PolicyConfirmQueue::default(),
             can_undo,
             can_redo,
         };
@@ -471,6 +509,20 @@ impl AppState {
                     kinds,
                 });
                 self.schedule_contribution_confirmation(cx);
+                false
+            }
+            AppEvent::PluginPolicyConfirmRequested {
+                confirmation_id,
+                plugin_name,
+                changes,
+                ..
+            } => {
+                self.policy_confirms.enqueue(PolicyConfirmRequest {
+                    confirmation_id,
+                    plugin_name,
+                    changes,
+                });
+                self.schedule_policy_confirmation(cx);
                 false
             }
             AppEvent::PluginNodeStatusChanged { canvas, .. } => {
@@ -1107,6 +1159,110 @@ impl AppState {
         }
     }
 
+    fn schedule_policy_confirmation(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if self.policy_confirms.waiting_for_modal {
+            return;
+        }
+        let Some(next) = self.policy_confirms.take_next() else {
+            return;
+        };
+        self.policy_confirms.waiting_for_modal = true;
+        let weak = cx.weak_entity();
+        let handle = self.handle.clone();
+        cx.defer(move |cx| {
+            let confirmation_id = next.confirmation_id.clone();
+            let Some(window_handle) =
+                cx.active_window().or_else(|| cx.windows().first().copied())
+            else {
+                deny_policy_confirmation(&handle, &confirmation_id);
+                if let Some(state) = weak.upgrade() {
+                    state.update(cx, |state, cx| {
+                        state.policy_confirms.waiting_for_modal = false;
+                        state.schedule_policy_confirmation(cx);
+                    });
+                }
+                return;
+            };
+            let plugin_name = next.plugin_name.clone();
+            let changes = next.changes.clone();
+            let show_handle = handle.clone();
+            let show_confirmation_id = confirmation_id.clone();
+            let shown = window_handle.update(cx, move |_, window, cx| {
+                if window.has_active_dialog(cx) {
+                    return false;
+                }
+                crate::plugin_ui::show_plugin_policy_confirmation(
+                    window,
+                    cx,
+                    show_handle,
+                    show_confirmation_id,
+                    plugin_name,
+                    changes,
+                );
+                true
+            });
+            match shown {
+                Ok(true) => {
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.watch_policy_dialog_close(window_handle, cx);
+                        });
+                    }
+                }
+                Ok(false) => {
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.policy_confirms.requeue(next);
+                            state.watch_policy_dialog_close(window_handle, cx);
+                        });
+                    } else {
+                        deny_policy_confirmation(&handle, &confirmation_id);
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(reason = ?error, "plugin policy confirmation window unavailable");
+                    deny_policy_confirmation(&handle, &confirmation_id);
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.policy_confirms.waiting_for_modal = false;
+                            state.schedule_policy_confirmation(cx);
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    fn watch_policy_dialog_close(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let delay = MotionTokens::default().fast;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(delay).await;
+                let Some(state) = this.upgrade() else {
+                    break;
+                };
+                let ready = cx
+                    .update_window(window_handle, |_, window, cx| {
+                        !window.has_active_dialog(cx)
+                    })
+                    .unwrap_or(true);
+                if !ready {
+                    continue;
+                }
+                state.update(cx, |state, cx| {
+                    state.policy_confirms.waiting_for_modal = false;
+                    state.schedule_policy_confirmation(cx);
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
     pub fn resync(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.generation = self.generation.saturating_add(1);
         self.resync_count = self.resync_count.saturating_add(1);
@@ -1376,10 +1532,10 @@ mod tests {
 
     use super::{
         ContributionConfirmQueue, ContributionConfirmRequest, MAX_QUEUED_GENERATIONS,
-        clear_queued_generation_entry, enqueue_queued_generation, is_finished, is_template_path,
-        prune_active_generation_tasks, prune_oldest_finished, queued_generation_count,
-        reset_project_generation_state, take_queued_generation_entry, track_generation_task,
-        untrack_generation_task,
+        PolicyConfirmQueue, PolicyConfirmRequest, clear_queued_generation_entry,
+        enqueue_queued_generation, is_finished, is_template_path, prune_active_generation_tasks,
+        prune_oldest_finished, queued_generation_count, reset_project_generation_state,
+        take_queued_generation_entry, track_generation_task, untrack_generation_task,
     };
     use app::{AppError, ErrorCode, SymbolId, TaskId, TaskState, WorkspacePath};
 
@@ -1586,6 +1742,29 @@ mod tests {
         let second = queue.take_next().expect("second request");
         assert_eq!(second.request_id, "second");
         assert!(queue.finish("second"));
+        assert!(queue.take_next().is_none());
+    }
+
+    #[test]
+    fn policy_confirmations_queue_in_order_and_requeue() {
+        let mut queue = PolicyConfirmQueue::default();
+        queue.enqueue(PolicyConfirmRequest {
+            confirmation_id: "first".to_owned(),
+            plugin_name: "First Plugin".to_owned(),
+            changes: Vec::new(),
+        });
+        queue.enqueue(PolicyConfirmRequest {
+            confirmation_id: "second".to_owned(),
+            plugin_name: "Second Plugin".to_owned(),
+            changes: Vec::new(),
+        });
+        let first = queue.take_next().expect("first request");
+        assert_eq!(first.confirmation_id, "first");
+        queue.requeue(first);
+        let first = queue.take_next().expect("requeued first request");
+        assert_eq!(first.confirmation_id, "first");
+        let second = queue.take_next().expect("second request");
+        assert_eq!(second.confirmation_id, "second");
         assert!(queue.take_next().is_none());
     }
 }

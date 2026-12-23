@@ -476,3 +476,78 @@ settings.plugins.assistant_order.move_up:
 settings.plugins.assistant_order.move_down:
   en: 'Move %{name} down'
   zh-CN: '下移 %{name}'
+plugins.policy_confirm.title:
+  en: 'Allow runtime limit change?'
+  zh-CN: '允许调整运行上限？'
+plugins.policy_confirm.body:
+  en: '%{plugin_name} requested wider runtime limits. Review each change below before confirming.'
+  zh-CN: '%{plugin_name} 请求放宽运行上限。请确认以下逐项变更。'
+plugins.policy_confirm.confirm:
+  en: 'Allow changes'
+  zh-CN: '允许调整'
+plugins.policy_confirm.cancel:
+  en: 'Keep current limits'
+  zh-CN: '保持当前上限'
+plugins.policy_confirm.change_row:
+  en: '%{key}: %{old} -> %{new} (max %{hard})'
+  zh-CN: '%{key}：%{old} -> %{new}（硬上限 %{hard}）'
+plugins.policy_confirm.key.tool_output_bytes:
+  en: 'Tool output size limit'
+  zh-CN: '工具输出字节上限'
+plugins.policy_confirm.key.file_read_bytes:
+  en: 'Project file read size limit'
+  zh-CN: '项目文件读取字节上限'
+plugins.policy_confirm.key.request_context_chars:
+  en: 'Per-request plugin context limit'
+  zh-CN: '单请求插件上下文上限'
+plugins.assistant.runtime.label:
+  en: 'Assistant runtime'
+  zh-CN: '助手运行时实例'
+plugins.assistant.runtime.active:
+  en: 'Active'
+  zh-CN: '运行中'
+plugins.assistant.runtime.inactive:
+  en: 'Inactive'
+  zh-CN: '未启动'
+plugins.assistant.runtime.faulted:
+  en: 'Paused after repeated errors'
+  zh-CN: '多次失败后已暂停'
+plugins.assistant.runtime.resource_limited:
+  en: 'Unavailable due to plugin instance limit'
+  zh-CN: '受插件实例配额限制暂不可用'
+plugins.assistant.retry_toggle.label:
+  en: 'Allow automatic model retries'
+  zh-CN: '允许自动重试模型请求'
+plugins.assistant.retry_toggle.description:
+  en: 'Lets this plugin retry a model request within the same turn when stream gating requests a retry (may increase token usage). Off by default.'
+  zh-CN: '允许该插件在流门控触发时于同一回合内自动重试模型请求（可能增加用量）。默认关闭。'
+plugins.assistant.policy_toggle.label:
+  en: 'Allow runtime limit requests'
+  zh-CN: '允许请求调整运行上限'
+plugins.assistant.policy_toggle.description:
+  en: 'Lets this plugin ask you to confirm wider soft runtime limits. Approval mode and sandbox policies can never be changed by plugins. Off by default.'
+  zh-CN: '允许该插件向你发起软运行上限调整确认请求。审批策略与沙箱永远不可由插件修改。默认关闭。'
+plugins.assistant.policy_limits.heading:
+  en: 'Effective runtime limits'
+  zh-CN: '当前生效运行上限'
+plugins.assistant.policy_limits.reset:
+  en: 'Reset to defaults'
+  zh-CN: '恢复默认上限'
+plugins.assistant.policy_limits.default_note:
+  en: 'Using host defaults.'
+  zh-CN: '当前使用宿主默认值。'
+plugins.assistant.prompt_budget.heading:
+  en: 'System prompt character limit'
+  zh-CN: '系统提示字符上限'
+plugins.assistant.prompt_budget.description:
+  en: 'Upper bound for WIT 1.5.0 dynamic system prompt budgets (8,000–100,000 characters, default 100,000).'
+  zh-CN: 'WIT 1.5.0 动态系统提示预算上限（可配置 8,000–100,000 字符，默认 100,000）。'
+plugins.assistant.prompt_budget.apply:
+  en: 'Save limit'
+  zh-CN: '保存上限'
+plugins.assistant.workspace_denylist.heading:
+  en: 'Protected workspace files'
+  zh-CN: '受保护的工作区敏感文件'
+plugins.assistant.workspace_denylist.description:
+  en: 'Plugins with project text read access can never read .openflow, .agent, .git, symlinks, protected project files, or these default sensitive patterns:'
+  zh-CN: '拥有项目文本读取权限的插件永远无法读取 .openflow、.agent、.git、符号链接、受保护项目文件以及以下默认敏感文件模式：'
