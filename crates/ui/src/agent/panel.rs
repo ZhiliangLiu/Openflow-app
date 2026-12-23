@@ -11731,28 +11731,44 @@ mod tests {
         }
     }
 
-    fn patch_approval_provider() -> Arc<ScriptedTextProvider> {
-        let patch = "*** Begin Patch\n*** Update File: notes.txt\n@@\n-initial line\n+patched line\n*** End Patch";
+    const SAVED_MEMORY: &str = ".openflow/memories/hero.md";
+
+    fn deletion_approval_provider() -> Arc<ScriptedTextProvider> {
         let provider = Arc::new(ScriptedTextProvider::new());
-        provider.push_step(ScriptedTextStep::events(vec![
-            TextEvent::ToolCallStarted {
-                block_id: "call-1".to_owned(),
-                call_id: "call-1".to_owned(),
-                name: "apply_patch".to_owned(),
-            },
-            TextEvent::ToolCallArguments {
-                block_id: "call-1".to_owned(),
-                delta: serde_json::json!({ "patch": patch }).to_string(),
-            },
-            TextEvent::ToolCallFinished {
-                block_id: "call-1".to_owned(),
-                call_id: "call-1".to_owned(),
-                arguments: serde_json::json!({ "patch": patch }),
-            },
-            TextEvent::Finished {
-                reason: FinishReason::ToolCalls,
-            },
-        ]));
+        let mut events = Vec::new();
+        for (call_id, name, arguments) in [
+            (
+                "call-save",
+                "memory_save",
+                serde_json::json!({
+                    "scope": "project",
+                    "id": "hero",
+                    "title": "Hero",
+                    "summary": "Bronze pendant",
+                    "content": "The hero wears a bronze pendant."
+                }),
+            ),
+            (
+                "call-delete",
+                "memory_delete",
+                serde_json::json!({ "scope": "project", "id": "hero" }),
+            ),
+        ] {
+            events.push(TextEvent::ToolCallStarted {
+                block_id: call_id.to_owned(),
+                call_id: call_id.to_owned(),
+                name: name.to_owned(),
+            });
+            events.push(TextEvent::ToolCallFinished {
+                block_id: call_id.to_owned(),
+                call_id: call_id.to_owned(),
+                arguments,
+            });
+        }
+        events.push(TextEvent::Finished {
+            reason: FinishReason::ToolCalls,
+        });
+        provider.push_step(ScriptedTextStep::events(events));
         provider.push_step(ScriptedTextStep::events(vec![
             TextEvent::TextDelta {
                 block_id: "block-2".to_owned(),
@@ -11765,20 +11781,19 @@ mod tests {
         provider
     }
 
-    fn wait_for_patch_approval(
+    fn wait_for_deletion_approval(
         runtime: &tokio::runtime::Runtime,
         window: &mut VisualTestContext,
         panel: &gpui_kit::Entity<AgentPanel>,
         directory: &tempfile::TempDir,
     ) -> app::PendingApproval {
-        std::fs::write(directory.path().join("notes.txt"), "initial line\n").expect("notes");
         wait_until(runtime, window, "the initial session", |window| {
             window.update(|_, cx| panel.read(cx).session.is_some())
         });
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.send(
-                    "patch notes".to_owned(),
+                    "forget the hero".to_owned(),
                     Vec::new(),
                     Some(test_selection()),
                     cx,
@@ -11788,6 +11803,7 @@ mod tests {
         wait_until(runtime, window, "the approval card", |window| {
             window.update(|_, cx| !panel.read(cx).approvals.is_empty())
         });
+        assert!(directory.path().join(SAVED_MEMORY).exists());
         window
             .update(|_, cx| panel.read(cx).approvals.first().cloned())
             .expect("pending approval")
@@ -11802,9 +11818,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let approval_id = approval.id().clone();
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -11828,9 +11844,8 @@ mod tests {
             !window.update(|_, cx| panel.read(cx).approval_answers.expired(&approval_id)),
             "an answered approval is not expired"
         );
-        wait_until(&runtime, window, "the patched file", |_| {
-            std::fs::read_to_string(directory.path().join("notes.txt"))
-                .is_ok_and(|text| text.contains("patched line"))
+        wait_until(&runtime, window, "the deleted memory", |_| {
+            !directory.path().join(SAVED_MEMORY).exists()
         });
         pump(&runtime);
         window.run_until_parked();
@@ -11848,9 +11863,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 assert_eq!(panel.visible_approvals().count(), 1);
@@ -11865,9 +11880,8 @@ mod tests {
                 assert!(panel.approval_answers.answered(approval.id()));
             });
         });
-        wait_until(&runtime, window, "the patched file", |_| {
-            std::fs::read_to_string(directory.path().join("notes.txt"))
-                .is_ok_and(|text| text.contains("patched line"))
+        wait_until(&runtime, window, "the deleted memory", |_| {
+            !directory.path().join(SAVED_MEMORY).exists()
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
@@ -11881,9 +11895,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let approval_id = approval.id().clone();
         window.update(|_, cx| panel.update(cx, |panel, cx| panel.stop(cx)));
         wait_until(&runtime, window, "the cancelled approval", |window| {
@@ -12767,9 +12781,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let _approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let _approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let before = current_session_file(window, &panel);
         open_history(&runtime, window, &panel);
         let running_index = window.update(|_, cx| {
@@ -12906,9 +12920,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let running_file = current_session_file(window, &panel);
 
         window.update(|window, cx| {
@@ -13024,9 +13038,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let session = window
             .update(|_, cx| panel.read(cx).session.clone())
             .expect("the running session");
@@ -13070,9 +13084,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let session = window
             .update(|_, cx| panel.read(cx).session.clone())
             .expect("the running session");
@@ -13133,9 +13147,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let session = window
             .update(|_, cx| panel.read(cx).session.clone())
             .expect("the running session");
@@ -13255,10 +13269,10 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        let provider = patch_approval_provider();
+        let provider = deletion_approval_provider();
         harness.install_text_provider(provider.clone());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let session = window
             .update(|_, cx| panel.read(cx).session.clone())
             .expect("the running session");
@@ -13320,10 +13334,10 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        let provider = patch_approval_provider();
+        let provider = deletion_approval_provider();
         harness.install_text_provider(provider.clone());
         let (panel, window) = start_panel(cx, &handle);
-        let _approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let _approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.stop(cx);
@@ -14584,9 +14598,9 @@ mod tests {
             runtime, harness, ..
         } = environment;
         let handle = harness.handle();
-        harness.install_text_provider(patch_approval_provider());
+        harness.install_text_provider(deletion_approval_provider());
         let (panel, window) = start_panel(cx, &handle);
-        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval = wait_for_deletion_approval(&runtime, window, &panel, &directory);
         let session = window
             .update(|_, cx| panel.read(cx).session.clone())
             .expect("the running session");
