@@ -73,7 +73,7 @@ pub use semantic::{
 pub use semantic_canvas::{SEAM_PREVIEW, SeamEdge, SeamFrame, SeamJoin, SeamShot, VideoSeam};
 pub use semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
-    SemanticProviderRequest, SemanticRunScope,
+    SemanticProviderRequest, SemanticRunScope, reject_automatic_cascade_for_agent,
 };
 pub use startup::App;
 pub use template_catalog::{TemplateDocument, TemplateEntry, TemplateKind, TemplateScope};

@@ -12,7 +12,9 @@ pub mod storyboard;
 pub mod syntax;
 
 pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
-pub use batch_recipe::compute_batch_recipe_fingerprint;
+pub use batch_recipe::{
+    batch_recipe_media_paths, compute_batch_recipe_fingerprint, inherited_generation_model,
+};
 pub use compiler::{
     AudioMode, BoundSlot, CandidateSlot, CompileMode, CompilePlan, CompileResult, Consumer,
     EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,

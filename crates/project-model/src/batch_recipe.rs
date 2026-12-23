@@ -1,8 +1,9 @@
 use crate::compiler::{RawUsage, ResolvedMedia, ResolvedTarget, resolve_internal_in_scope};
 use crate::contracts::{
-    NodeKey, SemanticSnapshot, SymbolCategory, SymbolScope, Target, UsageOrigin, selector_text,
+    ModelDefaults, ModelSelection, ModelTask, NodeKey, SemanticSnapshot, SymbolCategory,
+    SymbolScope, Target, UsageOrigin, selector_text,
 };
-use crate::schema::MarkerTime;
+use crate::schema::{GenerationKind, MarkerTime};
 use std::collections::BTreeSet;
 
 pub fn compute_batch_recipe_fingerprint(
@@ -39,6 +40,50 @@ pub fn compute_batch_recipe_fingerprint(
     Some(hasher.finalize().to_hex().to_string())
 }
 
+pub fn batch_recipe_media_paths(
+    snapshot: &SemanticSnapshot,
+    node: &NodeKey,
+    in_batch: &BTreeSet<NodeKey>,
+) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    let Some(row) = snapshot.row_by_key(node) else {
+        return paths;
+    };
+    for usage in snapshot.raw_usages.get(row.file()).into_iter().flatten() {
+        if in_batch_upstream(snapshot, node.scope(), &usage.target, in_batch).is_some() {
+            continue;
+        }
+        if let Ok(resolved) = resolve_internal_in_scope(snapshot, node.scope(), &usage.target) {
+            paths.extend(
+                [resolved.media(), resolved.audio_media()]
+                    .into_iter()
+                    .flatten()
+                    .map(|media| media.path().to_owned()),
+            );
+        }
+    }
+    paths
+}
+
+pub fn inherited_generation_model<'a>(
+    snapshot: &SemanticSnapshot,
+    node: &NodeKey,
+    defaults: &'a ModelDefaults,
+) -> Option<&'a ModelSelection> {
+    let row = snapshot.row_by_key(node)?;
+    let parameters = row.generation_params()?;
+    if parameters.provider().is_some() || parameters.model().is_some() {
+        return None;
+    }
+    let task = match row.generation_kind()? {
+        GenerationKind::Text => ModelTask::Text,
+        GenerationKind::Image => ModelTask::Image,
+        GenerationKind::Video => ModelTask::Video,
+        GenerationKind::Audio => ModelTask::Audio,
+    };
+    defaults.get(task)
+}
+
 fn update_reference(
     hasher: &mut blake3::Hasher,
     snapshot: &SemanticSnapshot,
@@ -47,9 +92,7 @@ fn update_reference(
     in_batch: &BTreeSet<NodeKey>,
 ) {
     update_optional_text(hasher, usage.role.as_deref());
-    if let Some(upstream) = root_key(snapshot, scope, &usage.target)
-        && in_batch.contains(&upstream)
-    {
+    if let Some(upstream) = in_batch_upstream(snapshot, scope, &usage.target, in_batch) {
         hasher.update(b"reference:in-batch");
         update_node_key(hasher, &upstream);
         update_text(hasher, &usage.target.address_text());
@@ -72,14 +115,20 @@ fn update_reference(
     }
 }
 
-fn root_key(snapshot: &SemanticSnapshot, scope: &SymbolScope, target: &Target) -> Option<NodeKey> {
+fn in_batch_upstream(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    target: &Target,
+    in_batch: &BTreeSet<NodeKey>,
+) -> Option<NodeKey> {
     let root = target.root()?;
     let local = NodeKey::new(scope.clone(), root.clone());
-    if snapshot.row_by_key(&local).is_some() {
-        Some(local)
+    let upstream = if snapshot.row_by_key(&local).is_some() {
+        local
     } else {
-        Some(NodeKey::global(root.clone()))
-    }
+        NodeKey::global(root.clone())
+    };
+    in_batch.contains(&upstream).then_some(upstream)
 }
 
 fn update_resolved_target(
@@ -207,13 +256,13 @@ fn update_count(hasher: &mut blake3::Hasher, count: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_batch_recipe_fingerprint;
-    use crate::compiler::{
-        MediaFactEntry, MediaFactResult, parse_source, update_snapshot,
+    use super::{
+        batch_recipe_media_paths, compute_batch_recipe_fingerprint, inherited_generation_model,
     };
+    use crate::compiler::{MediaFactEntry, MediaFactResult, parse_source, update_snapshot};
     use crate::contracts::{
-        MarkdownField, MarkdownFrontMatter, MarkdownSourceView, NodeKey, SemanticSnapshot,
-        SemanticUpdate, SourceFile, SymbolId, SymbolScope,
+        MarkdownField, MarkdownFrontMatter, MarkdownSourceView, ModelDefaults, ModelTask, NodeKey,
+        SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId, SymbolScope,
     };
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -367,13 +416,49 @@ mod tests {
     }
 
     #[test]
+    fn media_paths_cover_only_out_of_batch_references() {
+        let snapshot = write_result(&project(), "upstream", "first");
+        let hero = "media/imports/hero.png".to_owned();
+        let output = "media/outputs/upstream-first.png".to_owned();
+        assert_eq!(
+            batch_recipe_media_paths(
+                &snapshot,
+                &key("downstream"),
+                &batch(&["upstream", "downstream"]),
+            ),
+            BTreeSet::from([hero.clone()])
+        );
+        assert_eq!(
+            batch_recipe_media_paths(&snapshot, &key("downstream"), &batch(&["downstream"])),
+            BTreeSet::from([hero, output])
+        );
+    }
+
+    #[test]
+    fn only_nodes_without_an_explicit_model_inherit_the_project_default() {
+        let mut defaults = ModelDefaults::new();
+        defaults
+            .insert(ModelTask::Video, "studio", "video-default")
+            .expect("video default");
+        let snapshot = project();
+        assert!(inherited_generation_model(&snapshot, &key("downstream"), &defaults).is_none());
+        let inheriting = write(
+            &snapshot,
+            DOWNSTREAM_PATH,
+            &DOWNSTREAM.replace(r#"provider="studio" model="video-preview" "#, ""),
+        );
+        assert_eq!(
+            inherited_generation_model(&inheriting, &key("downstream"), &defaults),
+            defaults.get(ModelTask::Video)
+        );
+    }
+
+    #[test]
     fn missing_or_invalid_nodes_have_no_fingerprint() {
         let snapshot = project();
         let nodes = batch(&["downstream"]);
         assert!(compute_batch_recipe_fingerprint(&snapshot, &key("absent"), &nodes).is_none());
         let invalid = write(&snapshot, DOWNSTREAM_PATH, "<video-gen");
-        assert!(
-            compute_batch_recipe_fingerprint(&invalid, &key("downstream"), &nodes).is_none()
-        );
+        assert!(compute_batch_recipe_fingerprint(&invalid, &key("downstream"), &nodes).is_none());
     }
 }

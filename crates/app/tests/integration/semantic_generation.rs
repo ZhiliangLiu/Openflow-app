@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use app::{
     App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CascadeMode, CreativeDefaults,
-    EntityImageSource, EntityMediaPlacement, EntityMediaTarget, FileRevision, NewSemanticProject,
-    PlatformPorts, ProjectPatch, ProjectSummary, ProjectTransaction, RenameSubject, RunDisposition,
-    RunQuote, RunQuoteReason, RunQuoteState, SaveEntityImageRequest, SkipReason, SymbolId,
-    Target,
+    EntityImageSource, EntityMediaPlacement, EntityMediaTarget, FileRevision, ManifestEdit,
+    ManifestField, ManifestValue, ModelTask, NewSemanticProject, PlatformPorts, ProjectPatch,
+    ProjectSummary, ProjectTransaction, RenameSubject, RunDisposition, RunQuote, RunQuoteReason,
+    RunQuoteState, SaveEntityImageRequest, SkipReason, SymbolId, Target,
 };
 use futures::future::BoxFuture;
 use media::contracts::{
@@ -1016,6 +1016,111 @@ async fn editing_a_planned_prompt_stops_the_run_before_submission() {
         .expect_err("a quote is admitted once");
     assert_eq!(error.code().as_str(), "project_model.stale_plan");
     assert_eq!(provider.generate_calls(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn replacing_a_referenced_asset_file_stops_the_run_before_submission() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("edited-asset");
+    create_node_project(&handle, &directory, "solo", "@{hero#image} NODE_SOLO").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_SOLO", b"solo-bytes");
+    let asset = directory.join("media/imports/hero.png");
+    std::fs::create_dir_all(directory.join("media/imports")).expect("imports directory");
+    std::fs::write(&asset, b"hero-first").expect("first asset");
+    write_text(
+        &handle,
+        "entities/hero.xml",
+        r#"<entity id="hero" kind="character" name="Hero"><variant id="default" name="Base"><desc>brave hero</desc><media id="front" src="media/imports/hero.png" /></variant></entity>"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh asset entity");
+    let quote = plan(&handle, vec![node_key("solo")]).await.expect("plan");
+    std::fs::write(&asset, b"hero-second").expect("second asset");
+    let error = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect_err("the referenced asset changed");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(provider.generate_calls(), 0);
+
+    let quote = plan(&handle, vec![node_key("solo")]).await.expect("replan");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("an unchanged asset runs");
+    assert_eq!(summary.outcomes()[0].disposition(), RunDisposition::Ready);
+    assert_eq!(provider.generate_calls(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+async fn set_default_image_model(handle: &AppHandle, model: &str) {
+    let path = app::WorkspacePath::parse("openflow.toml").expect("manifest path");
+    let revision = handle
+        .semantic_source_revision(&path)
+        .expect("manifest revision")
+        .expect("tracked manifest");
+    let edits = vec![
+        ManifestEdit::new(
+            ManifestField::Provider(ModelTask::Image),
+            ManifestValue::Text("studio".to_owned()),
+        ),
+        ManifestEdit::new(
+            ManifestField::Model(ModelTask::Image),
+            ManifestValue::Text(model.to_owned()),
+        ),
+    ];
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::manifest(revision, edits)),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("set default image model");
+}
+
+#[tokio::test]
+async fn changing_an_inherited_default_model_stops_the_run_before_submission() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("edited-default");
+    create_node_project(&handle, &directory, "solo", "solo NODE_SOLO").await;
+    provider.set_project_directory(directory);
+    edit_file(
+        &handle,
+        "canvases/main/nodes/solo.xml",
+        r#"<image-gen id="solo" name="solo">
+  <params />
+  <prompt>solo NODE_SOLO</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    set_default_image_model(&handle, "image-preview").await;
+    let quote = plan(&handle, vec![node_key("solo")]).await.expect("plan");
+    set_default_image_model(&handle, "image-final").await;
+    let error = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect_err("the inherited model changed");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(provider.generate_calls(), 0);
     app.shutdown().await.expect("shutdown");
 }
 
