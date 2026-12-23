@@ -78,6 +78,54 @@ Above each scene's table, the template has a short scene header: visual strategy
 
 Write the node ID as plain text: documents cannot reference generation nodes. A table with other columns still opens and can be edited; ask the Assistant to convert it when you want the new layout.
 
+## Continuity State Ledger
+
+The Assistant can record how characters, props, and places change across scenes in `continuity/events.jsonl` and use that record to answer continuity questions. Ask in the chat, for example "record the state changes in scene 1-3", "what does Lin Xiao know on day 3?", "what is affected if I change her costume?", or "check continuity".
+
+### Append-Only Events
+
+Each line of the ledger is one event. The Assistant records events with a tool that only adds lines, and its file editing tools and sandboxed shell commands cannot change, move, or delete the ledger. To correct a wrong value, the Assistant adds a `clear` event for the same point of the same scene and then the right event; the old line stays. Undoing an Assistant turn does not remove recorded events. An event belongs to a script scene, not to a shot, and records one of five attributes:
+
+| Attribute | What it records |
+| :--- | :--- |
+| `appearance_variant` | The variant a character or prop appears in |
+| `injury` | An injury and the body part it affects |
+| `held_item` | An item someone gains, holds, or loses |
+| `knowledge` | A fact a character learns |
+| `location_state` | The state of a place, such as damage or lighting |
+
+- **Story time and broadcast order** are separate fields. States are replayed in story time, so a flashback shown in episode 7 does not overwrite the present-day state. Write story times so that they sort as text, for example `day03-20:00`.
+- **Status** is `proposal`, `confirmed`, or `realized` (visible in adopted footage). Proposals are left out of answers and checks unless you ask to include them.
+- **Confirming coverage**: when a scene was inspected and nothing changed, the Assistant records a `confirm_coverage` event, so the scene counts as checked.
+
+### State and Information Gaps
+
+For any story time, the Assistant replays the ledger into a read-only view of each entity's appearance, injuries, held items, knowledge, and location state. From the `knowledge` events it also derives who knows each fact and who does not, among the entities in the record; places, props, and styles are not listed as unaware. The view is calculated from the ledger for every answer and is never saved, so it cannot drift from the record. It also lists the script scenes that have no record up to that time.
+
+### Impact of a Change
+
+Before you change an entity, generation node, or document, ask what the change reaches. The Assistant follows references through generation nodes, scripts, and storyboard rows, and groups the result by what each place reads:
+
+| Group | Affected by |
+| :--- | :--- |
+| `desc_or_anchor` | A change of text, read through selectors such as `#desc` or `#anchor` |
+| `media_image` | A change of image or generated output, read through selectors such as `#image` or `#last` |
+| `name_only` | A change of name only, including names written as plain text |
+
+Naming the change narrows the list: a new image for `hero#image` does not list places that only read the description. The analysis changes nothing and starts no generation.
+
+### Continuity Check
+
+A continuity check compares the ledger with every scene in your `script` documents. Scenes are recognized by a numbered heading such as `## 1-3 Night, platform`, or by a heading `{#anchor}` when the script has no numbered headings.
+
+| Result | Meaning |
+| :--- | :--- |
+| `confirmed_conflict` | Recorded events contradict each other, for example a character uses an item after losing it |
+| `indeterminate` | Some scenes have no record, so a conflict can be neither confirmed nor ruled out. The uncovered scenes and any suspected conflicts are listed |
+| `no_confirmed_conflict` | Every scene is recorded and no contradiction was found |
+
+While scenes are missing from the ledger, only two different values at the same point of the same scene, without a `clear` event between them, count as a confirmed conflict; anything a missing scene could explain stays `indeterminate`. The check cites the events and sources it used and never changes your scripts, storyboards, or the ledger.
+
 ## The `@` Reference Picker and Inline Pills
 
 Type `@` to open `Insert reference` at the caret.

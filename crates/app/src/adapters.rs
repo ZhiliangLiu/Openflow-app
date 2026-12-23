@@ -8,6 +8,7 @@ pub(crate) mod clock;
 pub(crate) mod connector_approvals;
 pub(crate) mod connector_settings;
 pub(crate) mod connector_tools;
+pub(crate) mod continuity_tools;
 pub(crate) mod creative_lint_tool;
 pub(crate) mod dialogs;
 pub(crate) mod execution_host;

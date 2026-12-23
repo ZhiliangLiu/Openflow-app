@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
+use project_model::CONTINUITY_LEDGER_PATH;
 use project_model::Diagnostic;
 use project_model::ManifestEdit;
 use project_model::parse_manifest;
@@ -38,6 +39,7 @@ pub(crate) fn is_reserved_agent_path(path: &WorkspacePath) -> bool {
         names.iter().any(|name| segment.eq_ignore_ascii_case(name))
     };
     path.as_str().is_empty()
+        || path.as_str().eq_ignore_ascii_case(CONTINUITY_LEDGER_PATH)
         || matches_any(segments[0], &RESERVED_ROOT_SEGMENTS)
         || segments
             .iter()
@@ -3310,6 +3312,60 @@ mod tests {
         stack.append_agent_step(&turn, vec![file(5)]);
         let step = stack.peek_undo().expect("step");
         assert_eq!(step.segments.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn agent_patches_cannot_replace_delete_or_move_the_continuity_ledger() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = workspace::WorkspaceRoot::open(directory.path())
+            .await
+            .expect("open root");
+        let workspace = Workspace::new(root);
+        let ledger = WorkspacePath::parse(CONTINUITY_LEDGER_PATH).expect("ledger path");
+        let notes = WorkspacePath::parse("docs/notes.md").expect("notes path");
+        let recased = WorkspacePath::parse("Continuity/Events.JSONL").expect("recased path");
+        assert!(is_reserved_agent_path(&recased));
+        assert!(!is_reserved_agent_path(&notes));
+        let observed: Arc<[u8]> = Arc::from(b"{}\n".as_slice());
+        let revision = FileRevision::from_bytes(&observed);
+        let emptied: Arc<[u8]> = Arc::from(b"".as_slice());
+        for patch in [
+            ProjectPatch::AgentCreate {
+                path: ledger.clone(),
+                bytes: Arc::clone(&emptied),
+            },
+            ProjectPatch::AgentReplace {
+                path: ledger.clone(),
+                observed: Arc::clone(&observed),
+                revision: revision.clone(),
+                entry: None,
+                bytes: Arc::clone(&emptied),
+            },
+            ProjectPatch::AgentDelete {
+                path: ledger.clone(),
+                observed: Arc::clone(&observed),
+                revision: revision.clone(),
+                entry: None,
+            },
+            ProjectPatch::AgentMove {
+                from: ledger.clone(),
+                to: notes.clone(),
+                observed: Arc::clone(&observed),
+                revision: revision.clone(),
+                entry: None,
+                bytes: Arc::clone(&observed),
+            },
+        ] {
+            match WorkingSet::new(workspace.clone())
+                .apply(&patch, &CancellationToken::new())
+                .await
+            {
+                Err(ApplyFailure::Error(error)) => {
+                    assert_eq!(error.code().as_str(), "project_model.protected_path");
+                }
+                other => panic!("{patch:?}: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
