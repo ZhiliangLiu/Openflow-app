@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::iter;
+use std::mem;
 
 use crate::contracts::SymbolId;
 
@@ -21,6 +23,19 @@ const COLUMN_NAMES: [&[&str]; 11] = [
     &["台词/声音", "dialogue/sound", "dialogue/audio"],
     &["关联资产", "assets", "linkedassets", "relatedassets"],
 ];
+const COLUMN_PREFIXES: [(usize, &[&str]); 5] = [
+    (SHOT_COLUMN, &["镜号", "shot"]),
+    (CLIP_COLUMN, &["片段", "clip", "segment"]),
+    (JOIN_COLUMN, &["接上一镜", "join"]),
+    (OPENING_COLUMN, &["开始状态", "openingstate", "startstate"]),
+    (ENDING_COLUMN, &["结束状态", "endingstate", "endstate"]),
+];
+const SHOT_COLUMN: usize = 0;
+const CLIP_COLUMN: usize = 1;
+const JOIN_COLUMN: usize = 3;
+const OPENING_COLUMN: usize = 6;
+const ENDING_COLUMN: usize = 8;
+const MINIMUM_RECOGNIZED_COLUMNS: usize = 6;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -40,13 +55,11 @@ pub struct StoryboardRow {
 }
 
 impl StoryboardRow {
-    fn from_cells(cells: &[String], columns: &[usize]) -> Option<Self> {
+    fn from_cells(cells: &[String], columns: &[Option<usize>]) -> Option<Self> {
         if cells.iter().all(String::is_empty) {
             return None;
         }
-        let mut values = columns
-            .iter()
-            .map(|column| cells.get(*column).cloned().unwrap_or_default());
+        let mut values = columns.iter().map(|column| column_cell(cells, *column));
         let mut next = || values.next().unwrap_or_default();
         let shot_id = next();
         let (clip_node_id, input_mode) = parse_clip_cell(&next());
@@ -65,6 +78,80 @@ impl StoryboardRow {
             assets: next(),
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoryboardRowJoin {
+    Opening,
+    Continue,
+    Cut,
+    Skip,
+}
+
+impl StoryboardRowJoin {
+    pub fn parse(cell: &str) -> Option<Self> {
+        if cell.starts_with('{') {
+            return None;
+        }
+        let cell = cell.to_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|needle| cell.contains(needle));
+        if has(&["跳时间", "skip"]) {
+            Some(Self::Skip)
+        } else if has(&["接着演", "继续", "continue"]) {
+            Some(Self::Continue)
+        } else if has(&["切镜头", "cut"]) {
+            Some(Self::Cut)
+        } else if has(&["开场", "open"]) {
+            Some(Self::Opening)
+        } else {
+            None
+        }
+    }
+
+    pub fn keeps_time(self) -> bool {
+        match self {
+            Self::Continue | Self::Cut => true,
+            Self::Opening | Self::Skip => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParsedStoryboardRow {
+    pub line: usize,
+    pub aligned: bool,
+    pub row: StoryboardRow,
+    pub raw_clip: String,
+    pub duration_ms: Option<u64>,
+    pub join_kind: Option<StoryboardRowJoin>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParsedStoryboardTable {
+    pub header_line: usize,
+    pub missing_columns: Vec<&'static str>,
+    pub rows: Vec<ParsedStoryboardRow>,
+    has_standard_header: bool,
+}
+
+impl ParsedStoryboardTable {
+    pub fn has_column(&self, name: &str) -> bool {
+        !self.missing_columns.contains(&name)
+    }
+
+    pub fn has_states(&self) -> bool {
+        self.has_column("开始状态") && self.has_column("结束状态")
+    }
+}
+
+fn column_cell(cells: &[String], column: Option<usize>) -> String {
+    column
+        .and_then(|column| cells.get(column))
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn parse_clip_cell(cell: &str) -> (Option<SymbolId>, String) {
@@ -117,15 +204,32 @@ fn column_name(cell: &str) -> String {
         .collect()
 }
 
-fn storyboard_columns(header: &[String]) -> Option<Vec<usize>> {
-    let header = header
-        .iter()
-        .map(|cell| column_name(cell))
-        .collect::<Vec<_>>();
+fn exact_column(header: &[String], names: &[&str]) -> Option<usize> {
+    header.iter().position(|cell| names.contains(&cell.as_str()))
+}
+
+fn storyboard_columns(header: &[String]) -> Vec<Option<usize>> {
     COLUMN_NAMES
         .iter()
-        .map(|names| header.iter().position(|cell| names.contains(&cell.as_str())))
+        .enumerate()
+        .map(|(column, names)| {
+            exact_column(header, names).or_else(|| {
+                let (_, prefixes) = COLUMN_PREFIXES
+                    .iter()
+                    .find(|(prefixed, _)| *prefixed == column)?;
+                header
+                    .iter()
+                    .position(|cell| prefixes.iter().any(|prefix| cell.starts_with(prefix)))
+            })
+        })
         .collect()
+}
+
+fn is_storyboard_header(columns: &[Option<usize>]) -> bool {
+    let has = |column: usize| columns.get(column).is_some_and(Option::is_some);
+    has(SHOT_COLUMN)
+        && ((has(OPENING_COLUMN) && has(ENDING_COLUMN))
+            || columns.iter().flatten().count() >= MINIMUM_RECOGNIZED_COLUMNS)
 }
 
 fn code_fence(line: &str) -> Option<(char, usize)> {
@@ -140,35 +244,195 @@ fn code_fence(line: &str) -> Option<(char, usize)> {
     (length >= 3).then_some((marker, length))
 }
 
-pub fn parse_storyboard_rows(markdown: &str) -> Vec<StoryboardRow> {
-    let mut rows = Vec::new();
-    let mut open_fence: Option<(char, usize)> = None;
-    let mut columns: Option<Vec<usize>> = None;
-    let mut lines = markdown.lines().map(str::trim).peekable();
-    while let Some(line) = lines.next() {
+#[derive(Default)]
+pub(crate) struct CodeFence(Option<(char, usize)>);
+
+impl CodeFence {
+    pub(crate) fn hides(&mut self, line: &str) -> bool {
         let fence = code_fence(line);
-        if let Some((marker, length)) = open_fence {
-            if fence.is_some_and(|(other, count)| other == marker && count >= length) {
-                open_fence = None;
-            }
+        let Some((marker, length)) = self.0 else {
+            self.0 = fence;
+            return fence.is_some();
+        };
+        if fence.is_some_and(|(other, count)| other == marker && count >= length) {
+            self.0 = None;
+        }
+        true
+    }
+}
+
+pub fn parse_storyboard_tables(markdown: &str) -> Vec<ParsedStoryboardTable> {
+    let mut tables: Vec<ParsedStoryboardTable> = Vec::new();
+    let mut fence = CodeFence::default();
+    let mut layout: Option<(usize, Vec<Option<usize>>)> = None;
+    let mut lines = (1usize..)
+        .zip(markdown.lines().map(str::trim))
+        .peekable();
+    while let Some((line_number, line)) = lines.next() {
+        if fence.hides(line) || !line.contains('|') {
+            layout = None;
             continue;
         }
-        open_fence = fence;
-        if fence.is_some() || !line.contains('|') {
-            columns = None;
+        if is_delimiter_row(line) {
             continue;
         }
         let cells = table_cells(line);
-        if let Some(columns) = &columns {
-            rows.extend(StoryboardRow::from_cells(&cells, columns));
-        } else if lines.peek().is_some_and(|next| is_delimiter_row(next)) {
-            columns = storyboard_columns(&cells);
-            if columns.is_some() {
-                lines.next();
+        if let Some((width, columns)) = &layout {
+            if let Some(table) = tables.last_mut()
+                && let Some(row) = StoryboardRow::from_cells(&cells, columns)
+            {
+                table.rows.push(ParsedStoryboardRow {
+                    line: line_number,
+                    aligned: cells.len() == *width,
+                    raw_clip: column_cell(&cells, columns.get(CLIP_COLUMN).copied().flatten()),
+                    duration_ms: parse_duration_ms(&row.duration),
+                    join_kind: StoryboardRowJoin::parse(&row.join),
+                    row,
+                });
             }
+            continue;
         }
+        let header = cells
+            .iter()
+            .map(|cell| column_name(cell))
+            .collect::<Vec<_>>();
+        let columns = storyboard_columns(&header);
+        if !is_storyboard_header(&columns) {
+            continue;
+        }
+        tables.push(ParsedStoryboardTable {
+            header_line: line_number,
+            missing_columns: COLUMN_NAMES
+                .iter()
+                .zip(&columns)
+                .filter(|(_, column)| column.is_none())
+                .filter_map(|(names, _)| names.first().copied())
+                .collect(),
+            rows: Vec::new(),
+            has_standard_header: COLUMN_NAMES
+                .iter()
+                .all(|names| exact_column(&header, names).is_some())
+                && lines
+                    .peek()
+                    .is_some_and(|(_, next)| is_delimiter_row(next)),
+        });
+        layout = Some((cells.len(), columns));
     }
-    rows
+    tables
+}
+
+pub fn parse_storyboard_rows(markdown: &str) -> Vec<StoryboardRow> {
+    parse_storyboard_tables(markdown)
+        .into_iter()
+        .filter(|table| table.has_standard_header)
+        .flat_map(|table| table.rows)
+        .map(|row| row.row)
+        .collect()
+}
+
+pub(crate) fn parse_duration_ms(text: &str) -> Option<u64> {
+    let text = text.split(['(', '（']).next()?.to_lowercase();
+    let mut rest = text.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '*' | '`' | '约' | '~' | '～' | '≈')
+    });
+    let mut total = 0.0_f64;
+    while !rest.is_empty() {
+        let number_end = rest
+            .find(|character: char| !character.is_ascii_digit() && character != '.')
+            .unwrap_or(rest.len());
+        let (number, tail) = rest.split_at(number_end);
+        let tail = tail.trim_start();
+        let unit_end = tail
+            .find(|character: char| character.is_ascii_digit() || character.is_whitespace())
+            .unwrap_or(tail.len());
+        let (unit, next) = tail.split_at(unit_end);
+        let unit_ms: f64 = match unit {
+            "" if next.is_empty() => 1000.0,
+            "ms" | "毫秒" => 1.0,
+            "s" | "sec" | "secs" | "second" | "seconds" | "秒" | "秒钟" => 1000.0,
+            "m" | "min" | "mins" | "minute" | "minutes" | "分" | "分钟" => 60_000.0,
+            _ => return None,
+        };
+        total += number.parse::<f64>().ok()? * unit_ms;
+        rest = next.trim_start();
+    }
+    let milliseconds = total.round();
+    (milliseconds.is_finite() && milliseconds >= 1.0).then_some(milliseconds as u64)
+}
+
+pub(crate) fn is_han(character: char) -> bool {
+    matches!(character, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')
+}
+
+fn state_words(state: &str) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    let mut previous = None;
+    let mut word = String::new();
+    for character in state.to_lowercase().chars().chain(iter::once(' ')) {
+        if character.is_alphanumeric() && !is_han(character) {
+            word.push(character);
+        } else if word.chars().count() > 2 {
+            words.insert(mem::take(&mut word));
+        } else {
+            word.clear();
+        }
+        let han = Some(character).filter(|character| is_han(*character));
+        if let (Some(left), Some(right)) = (previous, han) {
+            words.insert(format!("{left}{right}"));
+        }
+        previous = han;
+    }
+    words
+}
+
+pub fn states_match(ending: &str, opening: &str) -> bool {
+    const CONTRASTS: [&[&[&str]]; 2] = [
+        &[
+            &["站在", "站着", "站立", "stands", "standing"],
+            &["坐", "sits", "sitting", "seated"],
+            &["躺", "lies", "lying"],
+            &["跪", "kneels", "kneeling"],
+            &["蹲", "crouches", "crouching"],
+        ],
+        &[&["左", "left"], &["右", "right"]],
+    ];
+    const SHARED_WORDS_PERCENT: usize = 20;
+    let is_reference = |state: &str| {
+        let state = state.to_lowercase();
+        !state.chars().any(char::is_alphanumeric)
+            || ["同上", "接上一镜", "承接上一镜", "same as"]
+                .iter()
+                .any(|prefix| state.starts_with(prefix))
+    };
+    if is_reference(ending) || is_reference(opening) {
+        return true;
+    }
+    let ending_words = state_words(ending);
+    let opening_words = state_words(opening);
+    let options = |state: &str, words: &BTreeSet<String>, group: &[&[&str]]| {
+        group
+            .iter()
+            .enumerate()
+            .filter(|(_, names)| {
+                names.iter().any(|name| {
+                    if name.is_ascii() {
+                        words.contains(*name)
+                    } else {
+                        state.contains(name)
+                    }
+                })
+            })
+            .map(|(index, _)| index)
+            .collect::<BTreeSet<_>>()
+    };
+    let contradicts = CONTRASTS.iter().any(|group| {
+        let left = options(ending, &ending_words, group);
+        let right = options(opening, &opening_words, group);
+        !left.is_empty() && !right.is_empty() && left.is_disjoint(&right)
+    });
+    let shorter = ending_words.len().min(opening_words.len());
+    let shared = ending_words.intersection(&opening_words).count();
+    !contradicts && shared * 100 >= shorter * SHARED_WORDS_PERCENT
 }
 
 pub fn storyboard_clip_rows(markdown: &str, clip_node_id: &SymbolId) -> Vec<StoryboardRow> {
@@ -286,5 +550,76 @@ A closing note.
         let original = digest(STORYBOARD);
         assert_eq!(original, digest(&STORYBOARD.replace("雨落下", "雨停了")));
         assert_ne!(original, digest(&STORYBOARD.replace("他走近", "他离开")));
+    }
+
+    #[test]
+    fn states_match_unless_they_contradict_or_share_nothing() {
+        assert!(states_match("林晓站在门口左侧", "林晓站在门口，左侧，手握信封"));
+        assert!(states_match("林晓站在左侧", "同上"));
+        assert!(states_match("—", "林晓站在左侧"));
+        assert!(!states_match("林晓站在窗边", "林晓坐在窗边"));
+        assert!(!states_match("林晓在画面左侧", "林晓在画面右侧"));
+        assert!(!states_match("车灯熄灭", "人群举起雨伞"));
+        assert!(states_match(
+            "The woman stands frame left, letter in hand",
+            "The woman is standing frame left holding the letter"
+        ));
+        assert!(!states_match(
+            "The woman stands at the door",
+            "The woman sits at the door"
+        ));
+    }
+
+    #[test]
+    fn incomplete_tables_name_their_missing_columns_once() {
+        let table = "| 镜号 | 片段/生成方式 | 时长 | 接上一镜 | 镜头 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| S01 | shot01 / 首帧 | 4.5s | 接着演 | 中景 | 站着 | 走 | 坐下 | 无 | 无 |\n| S02 | shot02 | 4秒 | cut |\n";
+        let markdown = format!("# Board\n\n```\n{table}```\n\n{table}\n| 镜号 | 备注 |\n| --- | --- |\n| S01 | x |\n");
+        let tables = parse_storyboard_tables(&markdown);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].header_line, 10);
+        assert_eq!(tables[0].missing_columns, ["画面任务"]);
+        assert_eq!(
+            tables[0]
+                .rows
+                .iter()
+                .map(|row| (row.line, row.aligned, row.duration_ms, row.join_kind))
+                .collect::<Vec<_>>(),
+            [
+                (12, true, Some(4500), Some(StoryboardRowJoin::Continue)),
+                (13, false, Some(4000), Some(StoryboardRowJoin::Cut)),
+            ]
+        );
+        assert_eq!(tables[0].rows[0].raw_clip, "shot01 / 首帧");
+        assert_eq!(tables[0].rows[0].row.opening_state, "站着");
+        assert!(parse_storyboard_rows(&markdown).is_empty());
+    }
+
+    #[test]
+    fn durations_and_joins_accept_both_languages() {
+        for (cell, expected) in [
+            ("4s", Some(4000)),
+            ("4.5 s", Some(4500)),
+            ("50 秒", Some(50_000)),
+            ("约 6秒（含停顿）", Some(6000)),
+            ("1分30秒", Some(90_000)),
+            ("5", Some(5000)),
+            ("{秒}s", None),
+            ("4-5s", None),
+            ("0s", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_duration_ms(cell), expected, "{cell}");
+        }
+        for (cell, expected) in [
+            ("继续", Some(StoryboardRowJoin::Continue)),
+            ("Continue", Some(StoryboardRowJoin::Continue)),
+            ("切镜头", Some(StoryboardRowJoin::Cut)),
+            ("跳时间", Some(StoryboardRowJoin::Skip)),
+            ("open", Some(StoryboardRowJoin::Opening)),
+            ("{开场；接着演}", None),
+            ("", None),
+        ] {
+            assert_eq!(StoryboardRowJoin::parse(cell), expected, "{cell}");
+        }
     }
 }

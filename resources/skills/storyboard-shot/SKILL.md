@@ -13,7 +13,7 @@ Use for converting confirmed scripts into structured shot tables as global Libra
 
 ## Rules
 
-1. Read `protocol/doc`, `protocol/gen-node` and `protocol/mentions` before writing files. Run `semantic_query` to verify referenced entity/document IDs; pass `canvas` when checking nodes on a production-unit canvas.
+1. Read `protocol/doc`, `protocol/gen-node` and `protocol/mentions` before writing files. Find entity and document IDs with `semantic_query`; pass `canvas` when checking nodes on a production-unit canvas.
 2. **Scene before rows.** Open each scene with a heading and a short header, then its table: **visual strategy** (what picture lets viewers see the change); **space** (landmarks and their relations, the key light's direction from a landmark, the side of the axis the camera keeps); **consistency group** (the entities and exact variants every row shares, such as `@{linxiao/state02-torn-sleeve}`). Rows then differ only in what changes. The app reads rows, not headers, so repeat the needed space and light in each clip's prompt.
    **Rhythm before pictures**: settle dramatic beats, then audio duration, then shot durations, and only then write the pictures and states of the 11 columns (`workflow` reference `references/methods/segmentationAndAssembly.md` section 2).
 3. Write the shot table as Markdown under `docs/` with front matter required by `protocol/doc`. The table has these 11 columns, in this order; other files refer to them and do not redefine them:
@@ -29,7 +29,8 @@ Use for converting confirmed scripts into structured shot tables as global Libra
 4. Follow `protocol/mentions` scope rules: write the shot's opening state, action, ending state, dialogue and continuity notes directly into `<prompt>`, and never write a shot reference into a document. A prompt-only edit or prompt-help proposal changes only prompt text — it never rewrites the approved storyboard, creates a node, generates or retries.
 5. Keep camera position, focal length and cut points in the storyboard and shot nodes, not in the base script. Reference confirmed Library entities instead of duplicating appearance paragraphs; see `protocol/mentions` and `protocol/gen-node` for selectors and input roles.
 6. Materialize each approved clip as one generation node XML under `canvases/<canvas>/nodes/<id>.xml` on its production-unit canvas, with the ID from `片段/生成方式`; all rows with that ID go into its one prompt, and their durations add up to the node duration; keep prompt and `<inputs>` self-contained and never copy node IDs to another canvas (promote results into an entity variant instead).
-7. Wait for user confirmation of the shot table before generating keyframe or video batches; generation and extra retries need explicit compute authorization, and check results with `visual-review` in three tiers: single shot, seam, full episode.
+7. After writing or changing a shot table, run `check_creative_document` on it, with `script` when the document does not reference its script and `clipLimitSeconds` from the chosen model. It checks the 11 columns, durations, clip length, total length against a `目标时长：` line, `@{...}` references, the opening of each *Continue* row, and scripted lines left out or repeated, so do not add up seconds or compare lines by hand. Whether a cut works and a state is complete stays your judgement.
+8. Wait for user confirmation of the shot table before generating keyframe or video batches; generation and extra retries need explicit compute authorization, and check results with `visual-review` in three tiers: single shot, seam, full episode.
 
 ## Routing
 

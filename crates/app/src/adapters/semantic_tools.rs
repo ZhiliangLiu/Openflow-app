@@ -27,6 +27,7 @@ use workspace::{
     EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
 };
 
+use crate::adapters::creative_lint_tool::CheckCreativeDocumentTool;
 use crate::adapters::execution_host::collect_agent_diagnostics;
 use crate::platform_entry::{
     LANGUAGE_MODEL_FRAME_EDGE, ReferenceCrop, crop_reference_image,
@@ -128,7 +129,11 @@ impl SemanticToolRun {
             .ok_or_else(|| ToolError::Failed("app.shutdown_in_progress".to_owned()))
     }
 
-    fn verify_active(&self, context: &ToolContext, mutating: bool) -> Result<(), ToolError> {
+    pub(crate) fn verify_active(
+        &self,
+        context: &ToolContext,
+        mutating: bool,
+    ) -> Result<(), ToolError> {
         if context.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
@@ -159,7 +164,7 @@ impl SemanticToolRun {
         Ok(())
     }
 
-    fn snapshot(&self) -> Result<Arc<SemanticSnapshot>, ToolError> {
+    pub(crate) fn snapshot(&self) -> Result<Arc<SemanticSnapshot>, ToolError> {
         let handle = self.app_handle()?;
         let semantic = handle
             .semantic_project()
@@ -205,11 +210,37 @@ impl SemanticToolRun {
     }
 
     fn required_path(&self, arguments: &Value) -> Result<WorkspacePath, ToolError> {
+        self.path_argument(arguments, "path")
+    }
+
+    pub(crate) fn path_argument(
+        &self,
+        arguments: &Value,
+        field: &str,
+    ) -> Result<WorkspacePath, ToolError> {
         let text = arguments
-            .get("path")
+            .get(field)
             .and_then(Value::as_str)
             .ok_or_else(agent_path_error)?;
         normalize_agent_path(text, &self.project_root()?).map_err(|_| agent_path_error())
+    }
+
+    pub(crate) async fn read_text(
+        &self,
+        path: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<String, ToolError> {
+        deny_private_read(path)?;
+        let (workspace, read_path, _) = self.resolve_read(path)?;
+        let content = workspace
+            .read_limited(&read_path, MAX_CACHED_BASE_BYTES as u64, cancel)
+            .await
+            .map_err(|error| match error {
+                WorkspaceError::FileTooLarge => ToolError::Failed("app.file_too_large".to_owned()),
+                other => workspace_tool_error(other),
+            })?;
+        String::from_utf8(content.into_parts().0)
+            .map_err(|_| ToolError::Failed("app.invalid_utf8".to_owned()))
     }
 
     async fn observe(
@@ -315,6 +346,7 @@ pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Too
         Arc::new(SemanticQueryTool::new(Arc::clone(&run))),
         Arc::new(SemanticCanvasQueryTool::new(Arc::clone(&run))),
         Arc::new(ViewReferenceTool::new(Arc::clone(&run))),
+        Arc::new(CheckCreativeDocumentTool::new(Arc::clone(&run))),
     ];
     if !run.read_only {
         tools.extend([

@@ -2,6 +2,7 @@ pub mod assemble_film;
 pub mod batch_recipe;
 pub mod compiler;
 pub mod contracts;
+pub mod creative_lint;
 pub mod creative_ops;
 pub mod entity_media_edit;
 pub mod graph;
@@ -25,6 +26,10 @@ pub use compiler::{
     compile_with_mode, parse_source, parse_source_in_scope, reference_effect, resolve, resolve_in_scope, update_snapshot,
 };
 pub use contracts::*;
+pub use creative_lint::{
+    CreativeLintCategory, CreativeLintFinding, CreativeLintReport, CreativeLintSeverity,
+    PromptLintOptions, StoryboardLintOptions, lint_prompt, lint_script, lint_storyboard,
+};
 pub use creative_ops::CanvasSelectionPrompt;
 pub use graph::{DependencyGraph, NodeState, RunLayers, SkipReason, SkippedNode, plan_run, plan_run_in};
 pub use language::{
@@ -55,7 +60,9 @@ pub use entity_media_edit::{
     reorder_entity_variant_media_span,
 };
 pub use storyboard::{
-    StoryboardRow, parse_storyboard_rows, storyboard_clip_rows, storyboard_rows_digest,
+    ParsedStoryboardRow, ParsedStoryboardTable, StoryboardRow, StoryboardRowJoin,
+    parse_storyboard_rows, parse_storyboard_tables, states_match, storyboard_clip_rows,
+    storyboard_rows_digest,
 };
 pub use syntax::{
     Address, ExpectedToken, FrameIndex, Identifier, IdentifierRole, MAX_IDENTIFIER_BYTES,

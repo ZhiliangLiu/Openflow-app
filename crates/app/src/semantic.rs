@@ -22,6 +22,7 @@ use project_model::MarkdownFrontMatter;
 use project_model::MarkdownHeading;
 use project_model::MarkdownSourceView;
 use project_model::NodeKey;
+use project_model::ParsedStoryboardRow;
 use project_model::ProjectManifest;
 use project_model::RelatedLocation;
 use project_model::RenameSubject;
@@ -36,6 +37,8 @@ use project_model::Target;
 use project_model::Usage;
 use project_model::parse_manifest;
 use project_model::parse_source;
+use project_model::parse_storyboard_tables;
+use project_model::states_match;
 use project_model::update_snapshot;
 use serde_json::Value;
 use serde_json::json;
@@ -61,6 +64,8 @@ use crate::project_trash::remove_trash_entry_directory;
 use crate::project_trash::stage_entity_media_trash;
 use crate::semantic_canvas::film_ordered_shots;
 use crate::*;
+
+pub use project_model::StoryboardRowJoin as StoryboardJoin;
 
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
 pub(crate) const INITIAL_CANVAS_PATH: &str = "canvases/main/canvas.json";
@@ -5044,40 +5049,6 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StoryboardJoin {
-    Opening,
-    Continue,
-    Cut,
-    Skip,
-}
-
-impl StoryboardJoin {
-    fn parse(cell: &str) -> Option<Self> {
-        let cell = cell.to_lowercase();
-        let has = |needles: &[&str]| needles.iter().any(|needle| cell.contains(needle));
-        if has(&["跳时间", "skip"]) {
-            Some(Self::Skip)
-        } else if has(&["接着演", "continue"]) {
-            Some(Self::Continue)
-        } else if has(&["切镜头", "cut"]) {
-            Some(Self::Cut)
-        } else if has(&["开场", "opening"]) {
-            Some(Self::Opening)
-        } else {
-            None
-        }
-    }
-
-    fn keeps_time(self) -> bool {
-        match self {
-            Self::Continue | Self::Cut => true,
-            Self::Opening | Self::Skip => false,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContinuityVariant {
@@ -5223,7 +5194,7 @@ impl ContinuityView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct StoryboardRow {
+struct ContinuityRow {
     shot: String,
     clip: Option<String>,
     join: Option<StoryboardJoin>,
@@ -5231,45 +5202,14 @@ struct StoryboardRow {
     ending: Option<String>,
 }
 
-struct StoryboardColumns {
-    count: usize,
-    shot: usize,
-    clip: Option<usize>,
-    join: Option<usize>,
-    opening: usize,
-    ending: usize,
-}
-
-impl StoryboardColumns {
-    fn parse(header: &[String]) -> Option<Self> {
-        let find = |names: &[&str]| {
-            header.iter().position(|cell| {
-                let cell = cell.trim_matches('*').trim().to_lowercase();
-                names.iter().any(|name| cell.starts_with(name))
-            })
-        };
-        Some(Self {
-            count: header.len(),
-            shot: find(&["镜号", "shot"])?,
-            clip: find(&["片段", "clip", "segment"]),
-            join: find(&["接上一镜", "join"]),
-            opening: find(&["开始状态", "opening state", "start state"])?,
-            ending: find(&["结束状态", "ending state", "end state"])?,
-        })
-    }
-
-    fn row(&self, cells: &[String]) -> StoryboardRow {
-        let aligned = cells.len() == self.count;
-        let cell = |index: usize| {
-            cells
-                .get(index)
-                .filter(|_| aligned)
-                .filter(|cell| !cell.is_empty() && !cell.starts_with('{'))
-                .cloned()
-        };
-        StoryboardRow {
-            shot: cells.get(self.shot).cloned().unwrap_or_default(),
-            clip: self.clip.and_then(cell).map(|clip| {
+impl ContinuityRow {
+    fn new(parsed: ParsedStoryboardRow) -> Self {
+        let aligned = parsed.aligned;
+        let cell =
+            |text: String| (aligned && !text.is_empty() && !text.starts_with('{')).then_some(text);
+        Self {
+            shot: parsed.row.shot_id,
+            clip: cell(parsed.raw_clip).map(|clip| {
                 clip.split('/')
                     .next()
                     .unwrap_or_default()
@@ -5278,138 +5218,19 @@ impl StoryboardColumns {
                     })
                     .to_owned()
             }),
-            join: self
-                .join
-                .and_then(cell)
-                .and_then(|join| StoryboardJoin::parse(&join)),
-            opening: cell(self.opening),
-            ending: cell(self.ending),
+            join: parsed.join_kind.filter(|_| aligned),
+            opening: cell(parsed.row.opening_state),
+            ending: cell(parsed.row.ending_state),
         }
     }
 }
 
-fn table_cells(line: &str) -> Option<Vec<String>> {
-    let line = line.trim().strip_prefix('|')?;
-    let mut cells = Vec::new();
-    let mut cell = String::new();
-    let mut characters = line.chars().peekable();
-    while let Some(character) = characters.next() {
-        match character {
-            '\\' if characters.peek() == Some(&'|') => {
-                characters.next();
-                cell.push('|');
-            }
-            '|' => cells.push(std::mem::take(&mut cell).trim().to_owned()),
-            _ => cell.push(character),
-        }
-    }
-    if !cell.trim().is_empty() {
-        cells.push(cell.trim().to_owned());
-    }
-    Some(cells)
-}
-
-fn storyboard_tables(markdown: &str) -> Vec<Vec<StoryboardRow>> {
-    let mut tables = Vec::new();
-    let mut columns: Option<StoryboardColumns> = None;
-    let mut rows = Vec::new();
-    let mut fenced = false;
-    for line in markdown.lines().chain(std::iter::once("")) {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
-        }
-        let cells = if fenced { None } else { table_cells(line) };
-        let Some(cells) = cells else {
-            columns = None;
-            if !rows.is_empty() {
-                tables.push(std::mem::take(&mut rows));
-            }
-            continue;
-        };
-        let Some(layout) = &columns else {
-            columns = StoryboardColumns::parse(&cells);
-            continue;
-        };
-        let separator = cells.iter().all(|cell| {
-            cell.contains('-') && cell.chars().all(|character| "-: ".contains(character))
-        });
-        if !separator {
-            rows.push(layout.row(&cells));
-        }
-    }
-    tables
-}
-
-fn state_words(state: &str) -> BTreeSet<String> {
-    let is_han = |character: char| matches!(character, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}');
-    let mut words = BTreeSet::new();
-    let mut previous = None;
-    let mut word = String::new();
-    for character in state.to_lowercase().chars().chain(std::iter::once(' ')) {
-        if character.is_alphanumeric() && !is_han(character) {
-            word.push(character);
-        } else if word.chars().count() > 2 {
-            words.insert(std::mem::take(&mut word));
-        } else {
-            word.clear();
-        }
-        let han = Some(character).filter(|character| is_han(*character));
-        if let (Some(left), Some(right)) = (previous, han) {
-            words.insert(format!("{left}{right}"));
-        }
-        previous = han;
-    }
-    words
-}
-
-fn states_match(ending: &str, opening: &str) -> bool {
-    const CONTRASTS: [&[&[&str]]; 2] = [
-        &[
-            &["站在", "站着", "站立", "stands", "standing"],
-            &["坐", "sits", "sitting", "seated"],
-            &["躺", "lies", "lying"],
-            &["跪", "kneels", "kneeling"],
-            &["蹲", "crouches", "crouching"],
-        ],
-        &[&["左", "left"], &["右", "right"]],
-    ];
-    const SHARED_WORDS_PERCENT: usize = 20;
-    let is_reference = |state: &str| {
-        let state = state.to_lowercase();
-        !state.chars().any(char::is_alphanumeric)
-            || ["同上", "接上一镜", "承接上一镜", "same as"]
-                .iter()
-                .any(|prefix| state.starts_with(prefix))
-    };
-    if is_reference(ending) || is_reference(opening) {
-        return true;
-    }
-    let ending_words = state_words(ending);
-    let opening_words = state_words(opening);
-    let options = |state: &str, words: &BTreeSet<String>, group: &[&[&str]]| {
-        group
-            .iter()
-            .enumerate()
-            .filter(|(_, names)| {
-                names.iter().any(|name| {
-                    if name.is_ascii() {
-                        words.contains(*name)
-                    } else {
-                        state.contains(name)
-                    }
-                })
-            })
-            .map(|(index, _)| index)
-            .collect::<BTreeSet<_>>()
-    };
-    let contradicts = CONTRASTS.iter().any(|group| {
-        let left = options(ending, &ending_words, group);
-        let right = options(opening, &opening_words, group);
-        !left.is_empty() && !right.is_empty() && left.is_disjoint(&right)
-    });
-    let shorter = ending_words.len().min(opening_words.len());
-    let shared = ending_words.intersection(&opening_words).count();
-    !contradicts && shared * 100 >= shorter * SHARED_WORDS_PERCENT
+fn continuity_tables(markdown: &str) -> Vec<Vec<ContinuityRow>> {
+    parse_storyboard_tables(markdown)
+        .into_iter()
+        .filter(|table| table.has_states() && !table.rows.is_empty())
+        .map(|table| table.rows.into_iter().map(ContinuityRow::new).collect())
+        .collect()
 }
 
 fn continuity_variants(
@@ -5478,7 +5299,7 @@ fn continuity_variants(
 }
 
 fn row_node<'a>(
-    row: &StoryboardRow,
+    row: &ContinuityRow,
     shots: &[&'a project_model::SymbolRow],
 ) -> Option<&'a SymbolId> {
     let find = |name: &str| {
@@ -5506,7 +5327,7 @@ fn derive_continuity(
         .global_rows()
         .filter(|row| row.category() == project_model::SymbolCategory::Document)
         .filter_map(|row| core.text(row.file()))
-        .flat_map(storyboard_tables)
+        .flat_map(continuity_tables)
         .map(|rows| {
             rows.into_iter()
                 .map(|row| (row_node(&row, shot_rows), row))
@@ -6011,19 +5832,19 @@ mod continuity_tests {
         let markdown = format!(
             "# Notes\n\n| Name | Note |\n| --- | --- |\n| a | b |\n\n```\n{SHORT_HEADER}| S9 | 3s | 开场 | 中景 | 固定 | 站着 | 走 | 坐下 | 无 | 无 |\n```\n\n{LONG_HEADER}| S01 | shot01 / 首帧 | 4s | 开场 | 任务 | 中景 | 林晓站在左侧 | 走 | 林晓坐在\\|右侧 | 无 | @{{lin}} |\n| S02 | {{视频节点 ID}} | 4s | 跳时间 | 任务 | 中景 | {{状态}} | 走 | 站着 | 无 | 无 |\n\n{SHORT_HEADER}| shot03 | 3s | 接着演 | 中景 | 固定 | 站着 | 走 | 坐下 | 无 | 无 |\n"
         );
-        let tables = storyboard_tables(&markdown);
+        let tables = continuity_tables(&markdown);
         assert_eq!(tables.len(), 2);
         assert_eq!(
             tables[0],
             [
-                StoryboardRow {
+                ContinuityRow {
                     shot: "S01".to_owned(),
                     clip: Some("shot01".to_owned()),
                     join: Some(StoryboardJoin::Opening),
                     opening: Some("林晓站在左侧".to_owned()),
                     ending: Some("林晓坐在|右侧".to_owned()),
                 },
-                StoryboardRow {
+                ContinuityRow {
                     shot: "S02".to_owned(),
                     clip: None,
                     join: Some(StoryboardJoin::Skip),
@@ -6036,24 +5857,6 @@ mod continuity_tests {
         assert_eq!(tables[1][0].join, Some(StoryboardJoin::Continue));
         assert_eq!(tables[1][0].opening.as_deref(), Some("站着"));
         assert_eq!(tables[1][0].ending.as_deref(), Some("坐下"));
-    }
-
-    #[test]
-    fn states_match_unless_they_contradict_or_share_nothing() {
-        assert!(states_match("林晓站在门口左侧", "林晓站在门口，左侧，手握信封"));
-        assert!(states_match("林晓站在左侧", "同上"));
-        assert!(states_match("—", "林晓站在左侧"));
-        assert!(!states_match("林晓站在窗边", "林晓坐在窗边"));
-        assert!(!states_match("林晓在画面左侧", "林晓在画面右侧"));
-        assert!(!states_match("车灯熄灭", "人群举起雨伞"));
-        assert!(states_match(
-            "The woman stands frame left, letter in hand",
-            "The woman is standing frame left holding the letter"
-        ));
-        assert!(!states_match(
-            "The woman stands at the door",
-            "The woman sits at the door"
-        ));
     }
 
     #[test]
