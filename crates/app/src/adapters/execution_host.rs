@@ -98,11 +98,11 @@ impl AppHandle {
         }
         let project_root = self.agent_project_root()?;
         let patches = agent_file_patches(edits, &project_root)?;
+        let before = self
+            .semantic_snapshot()
+            .map_err(|error| agent_tool_error(&error))?;
         if patches.is_empty() {
-            let snapshot = self
-                .semantic_snapshot()
-                .map_err(|error| agent_tool_error(&error))?;
-            return Ok(agent_unchanged_output(&snapshot));
+            return Ok(agent_unchanged_output(&before));
         }
         let workspace = self
             .semantic_workspace()
@@ -111,7 +111,7 @@ impl AppHandle {
         let transaction = ProjectTransaction::new(epoch).with_patches(patches);
         match self.commit_agent_edit(turn, transaction, cancel).await {
             Ok((receipt, snapshot)) => {
-                self.agent_batch_output(&workspace, &receipt, &snapshot)
+                self.agent_batch_output(&workspace, &receipt, &before, &snapshot)
                     .await
             }
             Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
@@ -130,17 +130,13 @@ impl AppHandle {
         &self,
         workspace: &Workspace,
         receipt: &crate::project_transaction::TransactionReceipt,
-        snapshot: &Arc<crate::semantic::SemanticSnapshot>,
+        before: &crate::semantic::SemanticSnapshot,
+        snapshot: &crate::semantic::SemanticSnapshot,
     ) -> Result<ToolOutput, ToolError> {
         if receipt.paths().is_empty() {
             return Ok(agent_unchanged_output(snapshot));
         }
         let cancel = CancellationToken::new();
-        let changed: BTreeSet<String> = receipt
-            .paths()
-            .iter()
-            .map(|path| path.as_str().to_owned())
-            .collect();
         let mut files = Vec::with_capacity(receipt.paths().len());
         let mut text = Vec::new();
         for path in receipt.paths() {
@@ -170,18 +166,16 @@ impl AppHandle {
                 }
             }
         }
-        let entries = collect_agent_diagnostics(snapshot, &changed);
-        let omitted = entries.len().saturating_sub(MAXIMUM_AGENT_DIAGNOSTICS);
-        let selected = &entries[..entries.len().min(MAXIMUM_AGENT_DIAGNOSTICS)];
+        let (entries, omitted) = collect_agent_diagnostics(before, snapshot, receipt.paths());
         let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
-        for entry in selected {
+        for entry in &entries {
             if !diagnostic_bytes.contains_key(&entry.path) {
                 let bytes = read_agent_file(workspace, &entry.path, &cancel).await?;
                 diagnostic_bytes.insert(entry.path.clone(), bytes);
             }
         }
-        let mut diagnostics = Vec::with_capacity(selected.len());
-        for entry in selected {
+        let mut diagnostics = Vec::with_capacity(entries.len());
+        for entry in &entries {
             let bytes = diagnostic_bytes.get(&entry.path).and_then(Option::as_deref);
             diagnostics.push(agent_diagnostic_value(
                 &entry.path,
@@ -438,20 +432,25 @@ fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
     }))
 }
 
-struct AgentDiagnosticEntry {
-    path: String,
-    diagnostic: Diagnostic,
+pub(crate) struct AgentDiagnosticEntry {
+    pub(crate) path: String,
+    pub(crate) diagnostic: Diagnostic,
 }
 
-fn collect_agent_diagnostics(
+pub(crate) fn collect_agent_diagnostics(
+    before: &crate::semantic::SemanticSnapshot,
     snapshot: &crate::semantic::SemanticSnapshot,
-    changed: &BTreeSet<String>,
-) -> Vec<AgentDiagnosticEntry> {
-    let mut candidates: BTreeSet<String> = changed.clone();
+    written: &[WorkspacePath],
+) -> (Vec<AgentDiagnosticEntry>, usize) {
+    let written: BTreeSet<String> = written
+        .iter()
+        .map(|path| path.as_str().to_owned())
+        .collect();
+    let mut candidates = written.clone();
     for row in snapshot.symbols() {
         candidates.insert(row.file().to_owned());
     }
-    for path in changed {
+    for path in &written {
         for diagnostic in snapshot.diagnostics(path) {
             for related in diagnostic.related() {
                 if let Some(related_path) = related.path() {
@@ -463,6 +462,15 @@ fn collect_agent_diagnostics(
     let mut entries = Vec::new();
     for path in candidates {
         for diagnostic in snapshot.diagnostics(&path) {
+            if !written.contains(&path)
+                && before.diagnostics(&path).iter().any(|known| {
+                    known.code() == diagnostic.code()
+                        && known.range() == diagnostic.range()
+                        && known.field() == diagnostic.field()
+                })
+            {
+                continue;
+            }
             entries.push(AgentDiagnosticEntry {
                 path: path.clone(),
                 diagnostic: diagnostic.clone(),
@@ -470,8 +478,8 @@ fn collect_agent_diagnostics(
         }
     }
     entries.sort_by(|left, right| {
-        let left_primary = changed.contains(&left.path);
-        let right_primary = changed.contains(&right.path);
+        let left_primary = written.contains(&left.path);
+        let right_primary = written.contains(&right.path);
         right_primary
             .cmp(&left_primary)
             .then_with(|| left.path.cmp(&right.path))
@@ -494,7 +502,9 @@ fn collect_agent_diagnostics(
                     .cmp(right.diagnostic.code().as_str())
             })
     });
-    entries
+    let omitted = entries.len().saturating_sub(MAXIMUM_AGENT_DIAGNOSTICS);
+    entries.truncate(MAXIMUM_AGENT_DIAGNOSTICS);
+    (entries, omitted)
 }
 
 fn agent_diagnostic_value(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> Value {

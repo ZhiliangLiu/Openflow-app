@@ -577,6 +577,83 @@ async fn semantic_query_and_write_returns_are_bounded() {
     app.shutdown().await.expect("shutdown");
 }
 
+fn tool_result(body: &str, call_id: &str) -> String {
+    let request: Value = serde_json::from_str(body).expect("request json");
+    request["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|message| message["tool_call_id"] == call_id)
+        .expect("tool result")
+        .to_string()
+}
+
+#[tokio::test]
+async fn writes_report_only_written_files_and_problems_they_cause() {
+    let temp = tempfile::tempdir().expect("temp");
+    let hero = entity("hero", "Hero").replace("<desc />", "<desc>@{phantom}</desc>");
+    let document =
+        |id: &str, body: &str| format!("---\nid: {id}\nkind: script\nname: {id}\n---\n\n{body}\n");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-read", "read", json!({"path": "entities/hero.xml"})),
+        sse_tool_call_response(
+            "call-break",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "id=\"hero\"",
+                "newText": "id=\"hero2\"",
+                "expectedRevision": revision(hero.as_bytes()).as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-new",
+            "write",
+            json!({
+                "path": "docs/new.md",
+                "content": document("new", &"@{missing}\n".repeat(21)),
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-rename",
+            "semantic_rename",
+            json!({"from": "hero2", "to": "hero3"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project(&handle, &temp, "written-problems").await;
+    seed_file(&handle, "entities/hero.xml", &hero).await;
+    seed_file(&handle, "docs/script.md", &document("script", "@{hero}")).await;
+    seed_file(&handle, "docs/old.md", &document("old", "@{ghost}")).await;
+
+    run_agent(&handle, selection).await;
+
+    let recorded = server.recorded_requests();
+    let last = recorded.last().expect("last request");
+    let broken = tool_result(last, "call-break");
+    let own = broken.find("entities/hero.xml:1:").expect("own problem");
+    let caused = broken.find("docs/script.md:").expect("caused problem");
+    assert!(own < caused, "{broken}");
+    assert!(!broken.contains("docs/old.md"), "{broken}");
+
+    let written = tool_result(last, "call-new");
+    assert!(written.contains("docs/new.md:7:"), "{written}");
+    assert!(written.contains("1 more diagnostics"), "{written}");
+    assert!(!written.contains("docs/script.md"), "{written}");
+    assert!(!written.contains("docs/old.md"), "{written}");
+
+    let renamed = tool_result(last, "call-rename");
+    assert!(
+        renamed.contains("project_model.ref.root_missing"),
+        "{renamed}"
+    );
+    assert!(!renamed.contains("docs/"), "{renamed}");
+    app.shutdown().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn write_edit_and_patch_preserve_source_bytes() {
     let temp = tempfile::tempdir().expect("temp");

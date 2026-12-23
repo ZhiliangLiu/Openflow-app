@@ -27,6 +27,7 @@ use workspace::{
     EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
 };
 
+use crate::adapters::execution_host::collect_agent_diagnostics;
 use crate::platform_entry::{
     extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
 };
@@ -51,7 +52,6 @@ const MAX_QUERY_EVIDENCE_PATHS: usize = 128;
 const MAX_QUERY_EVIDENCE_REVISIONS: usize = 8;
 const DEFAULT_QUERY_LIMIT: usize = 20;
 const MAXIMUM_QUERY_LIMIT: usize = 50;
-const MAX_DIAGNOSTICS: usize = 20;
 const MAX_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
 const RESERVED_WRITE_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
@@ -1299,6 +1299,7 @@ impl Tool for SemanticRenameTool {
                 crate::SemanticRenameRequest::Rename { .. } => None,
             };
             let handle = self.run.app_handle()?;
+            let before = self.run.snapshot()?;
             let turn = SemanticToolRun::turn_key(&context);
             match handle
                 .rename_for_agent(
@@ -1310,7 +1311,7 @@ impl Tool for SemanticRenameTool {
                 .await
             {
                 Ok((receipt, snapshot)) => {
-                    let details = mutation_details(&handle, &snapshot, &receipt, &[]);
+                    let details = mutation_details(&handle, &before, &snapshot, &receipt, &[]);
                     let omitted = details
                         .get("diagnosticsOmitted")
                         .and_then(Value::as_u64)
@@ -3524,36 +3525,9 @@ fn diagnostic_message(diagnostic: &Diagnostic) -> String {
     }
 }
 
-fn converted_diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value {
-    Value::Array(
-        diagnostics
-            .iter()
-            .map(|diagnostic| {
-                json!({
-                    "path": diagnostic.path(),
-                    "revision": diagnostic.revision(),
-                    "line": diagnostic.line(),
-                    "column": diagnostic.column(),
-                    "code": diagnostic.code(),
-                    "message": diagnostic.message(),
-                    "severity": diagnostic.severity(),
-                    "range": diagnostic.byte_range().map(|(start, end)| json!([start, end])),
-                    "fix": diagnostic.fix().map(|fix| json!({
-                        "start": fix.start(),
-                        "end": fix.end(),
-                        "replacement": fix.replacement(),
-                    })),
-                    "summary": diagnostic.summary_line(),
-                    "pending": diagnostic.pending(),
-                    "hint": scope_violation_hint(diagnostic.code()),
-                })
-            })
-            .collect(),
-    )
-}
-
 fn mutation_details(
     handle: &AppHandle,
+    before: &SemanticSnapshot,
     snapshot: &SemanticSnapshot,
     receipt: &crate::TransactionReceipt,
     changed: &[WorkspacePath],
@@ -3567,12 +3541,13 @@ fn mutation_details(
         "canRedo": receipt.can_redo(),
         "published": published_files(snapshot, receipt, changed),
     });
-    let (diagnostics, omitted) = dependent_diagnostics(snapshot, receipt, changed);
+    let (entries, omitted) = collect_agent_diagnostics(before, snapshot, receipt.paths());
+    let diagnostics = entries
+        .iter()
+        .map(|entry| diagnostic_value(snapshot, &entry.path, &entry.diagnostic))
+        .collect();
     if let Some(object) = details.as_object_mut() {
-        object.insert(
-            "diagnostics".to_owned(),
-            converted_diagnostics_value(&diagnostics),
-        );
+        object.insert("diagnostics".to_owned(), Value::Array(diagnostics));
         object.insert("diagnosticsOmitted".to_owned(), Value::from(omitted));
         if let Some(token) = repair_token(handle, receipt, changed) {
             object.insert("repairLast".to_owned(), token);
@@ -3605,67 +3580,6 @@ fn published_files(
             })
         })
         .collect()
-}
-
-fn dependent_diagnostics(
-    snapshot: &SemanticSnapshot,
-    receipt: &crate::TransactionReceipt,
-    changed: &[WorkspacePath],
-) -> (Vec<SemanticAgentDiagnostic>, usize) {
-    let mut priority = BTreeMap::new();
-    for path in changed {
-        priority.insert(path.as_str().to_owned(), 0usize);
-    }
-    for path in receipt.paths() {
-        priority.entry(path.as_str().to_owned()).or_insert(0);
-    }
-    let mut paths = priority.keys().cloned().collect::<Vec<_>>();
-    let mut seen = priority.keys().cloned().collect::<BTreeSet<_>>();
-    for row in snapshot.symbols() {
-        if seen.insert(row.file().to_owned()) {
-            paths.push(row.file().to_owned());
-        }
-    }
-    let mut collected = Vec::new();
-    for path in &paths {
-        for diagnostic in snapshot.diagnostics(path) {
-            collected.push((
-                priority.get(path).copied().unwrap_or(1),
-                convert_diagnostic(snapshot, path, diagnostic),
-            ));
-        }
-    }
-    order_diagnostics(collected)
-}
-
-fn order_diagnostics(
-    mut collected: Vec<(usize, SemanticAgentDiagnostic)>,
-) -> (Vec<SemanticAgentDiagnostic>, usize) {
-    collected.sort_by(|left, right| {
-        left.0
-            .cmp(&right.0)
-            .then_with(|| left.1.path().cmp(right.1.path()))
-            .then_with(|| {
-                left.1
-                    .byte_range()
-                    .map(|range| range.0)
-                    .cmp(&right.1.byte_range().map(|range| range.0))
-            })
-            .then_with(|| {
-                left.1
-                    .byte_range()
-                    .map(|range| range.1)
-                    .cmp(&right.1.byte_range().map(|range| range.1))
-            })
-            .then_with(|| left.1.code().cmp(right.1.code()))
-    });
-    let omitted = collected.len().saturating_sub(MAX_DIAGNOSTICS);
-    let diagnostics = collected
-        .into_iter()
-        .take(MAX_DIAGNOSTICS)
-        .map(|(_, diagnostic)| diagnostic)
-        .collect();
-    (diagnostics, omitted)
 }
 
 fn repair_failure_details(
@@ -4242,8 +4156,7 @@ fn workspace_tool_error(error: WorkspaceError) -> ToolError {
 mod tests {
     use super::*;
     use project_model::{
-        CompileResult, MediaFacts, ModelSchema, SemanticSnapshot, SemanticUpdate, SourceFile,
-        SymbolScope, parse_source_in_scope, update_snapshot,
+        SemanticUpdate, SourceFile, SymbolScope, parse_source_in_scope, update_snapshot,
     };
     use media::contracts::{
         FrameSchedule, FrameSelector, MediaFacts as ContractMediaFacts,
@@ -4252,134 +4165,6 @@ mod tests {
     use media::playback::PixelSize;
     use std::sync::Arc;
     use std::time::Duration;
-
-    fn node_diagnostics(
-        snapshot: &SemanticSnapshot,
-        path: &str,
-        id: &str,
-        schema: &ModelSchema,
-        priority: usize,
-        collected: &mut Vec<(usize, SemanticAgentDiagnostic)>,
-    ) {
-        let node = SymbolId::parse(id).expect("node id");
-        let diagnostics = match project_model::compile(snapshot, &node, schema, &MediaFacts::new())
-        {
-            CompileResult::Invalid(diagnostics) => diagnostics,
-            CompileResult::Pending(_) | CompileResult::Ready(_) => return,
-            _ => return,
-        };
-        for diagnostic in diagnostics {
-            collected.push((
-                priority,
-                SemanticAgentDiagnostic::new(
-                    path.to_owned(),
-                    diagnostic.revision().to_owned(),
-                    1,
-                    1,
-                    diagnostic.code().as_str().to_owned(),
-                    diagnostic_message(&diagnostic),
-                )
-                .with_byte_range(diagnostic.range().start, diagnostic.range().end),
-            ));
-        }
-    }
-
-    #[test]
-    fn invalid_schema_diagnostics_are_ordered_changed_first_and_bounded() {
-        let alpha = "<text-gen id=\"alpha\" name=\"Alpha\"><params provider=\"studio\" model=\"text-preview\" seed=\"7\" /><prompt>plain</prompt></text-gen>";
-        let beta = "<text-gen id=\"beta\" name=\"Beta\"><params provider=\"studio\" model=\"text-preview\" seed=\"9\" /><prompt>plain</prompt></text-gen>";
-        let mut update = SemanticUpdate::new();
-        for (path, source) in [("canvases/main/nodes/alpha.xml", alpha), ("canvases/main/nodes/beta.xml", beta)] {
-            let revision = FileRevision::from_bytes(source.as_bytes())
-                .as_str()
-                .to_owned();
-            update = update.with_file(parse_source_in_scope(
-                SourceFile::new(path.to_owned(), revision, Arc::from(source.as_bytes())),
-                None,
-                SymbolScope::Global,
-            ));
-        }
-        let snapshot = update_snapshot(None, update);
-        let schema = ModelSchema::new("studio", "text-preview");
-        let mut collected = Vec::new();
-        node_diagnostics(
-            &snapshot,
-            "canvases/main/nodes/beta.xml",
-            "beta",
-            &schema,
-            0,
-            &mut collected,
-        );
-        node_diagnostics(
-            &snapshot,
-            "canvases/main/nodes/alpha.xml",
-            "alpha",
-            &schema,
-            1,
-            &mut collected,
-        );
-        assert!(
-            collected
-                .iter()
-                .any(|(_, diagnostic)| diagnostic.code().contains("invalid_parameter"))
-        );
-        for index in 0..25 {
-            collected.push((
-                1,
-                SemanticAgentDiagnostic::new(
-                    "canvases/main/nodes/extra.xml".to_owned(),
-                    String::new(),
-                    1,
-                    index + 1,
-                    "project_model.invalid_parameter".to_owned(),
-                    "invalid".to_owned(),
-                )
-                .with_byte_range(index, index + 1),
-            ));
-        }
-        let (ordered, omitted) = order_diagnostics(collected);
-        assert_eq!(ordered.len(), MAX_DIAGNOSTICS);
-        assert!(omitted > 0);
-        assert_eq!(
-            ordered.first().map(SemanticAgentDiagnostic::path),
-            Some("canvases/main/nodes/beta.xml")
-        );
-        let ties = vec![
-            (
-                0,
-                SemanticAgentDiagnostic::new(
-                    "canvases/main/nodes/tie.xml".to_owned(),
-                    String::new(),
-                    1,
-                    1,
-                    "project_model.zeta".to_owned(),
-                    "z".to_owned(),
-                )
-                .with_byte_range(4, 5),
-            ),
-            (
-                0,
-                SemanticAgentDiagnostic::new(
-                    "canvases/main/nodes/tie.xml".to_owned(),
-                    String::new(),
-                    1,
-                    1,
-                    "project_model.alpha".to_owned(),
-                    "a".to_owned(),
-                )
-                .with_byte_range(4, 5),
-            ),
-        ];
-        let (ordered, omitted) = order_diagnostics(ties);
-        assert_eq!(omitted, 0);
-        assert_eq!(
-            ordered
-                .iter()
-                .map(SemanticAgentDiagnostic::code)
-                .collect::<Vec<_>>(),
-            vec!["project_model.alpha", "project_model.zeta"]
-        );
-    }
 
     #[test]
     fn previz_node_arguments_keep_scene_source_and_name() {
