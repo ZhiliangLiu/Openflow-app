@@ -383,7 +383,7 @@ pub fn derive_state_at(
     ledger: &ContinuityLedger,
     story_time_inclusive: &str,
     include_proposals: bool,
-    total_known_scenes: usize,
+    known_scenes: &[String],
 ) -> MaterializedContinuityView {
     let events = replay_order(ledger, include_proposals)
         .into_iter()
@@ -400,11 +400,15 @@ pub fn derive_state_at(
         .iter()
         .map(|event| event.scene_id.clone())
         .collect::<BTreeSet<_>>();
+    let covered_known_scenes = known_scenes
+        .iter()
+        .filter(|scene| covered_scenes.contains(*scene))
+        .count();
     MaterializedContinuityView {
         derived_from_event_count: events.len(),
         derived_from_digest: ledger.digest.clone(),
         story_time: story_time_inclusive.to_owned(),
-        coverage_ratio_bps: coverage_ratio_bps(covered_scenes.len(), total_known_scenes),
+        coverage_ratio_bps: coverage_ratio_bps(covered_known_scenes, known_scenes.len()),
         covered_scenes,
         entities,
     }
@@ -623,6 +627,14 @@ fn contradictory_values(events: &[&ContinuityStateEvent]) -> Vec<ContinuityFindi
                 ))
                 .or_default()
                 .push(event);
+        } else if event.operation == ContinuityOperation::Clear {
+            groups.retain(|(story_time, scene_id, entity_id, attribute, key), _| {
+                *story_time != event.story_time.as_str()
+                    || *scene_id != event.scene_id.as_str()
+                    || *entity_id != event.entity_id.as_str()
+                    || *attribute != event.attribute
+                    || !(event.key.is_empty() || *key == event.state_key())
+            });
         }
     }
     groups
@@ -784,7 +796,8 @@ fn assertion_conflict(
     ))?;
     let restates = event.operation == ContinuityOperation::Set;
     let contradicts = previous.active && event.contradicts_value_of(previous.last);
-    if contradicts && event.shares_story_point_with(previous.last) {
+    let corrects = previous.last.operation == ContinuityOperation::Clear;
+    if (contradicts || corrects) && event.shares_story_point_with(previous.last) {
         return None;
     }
     match event.attribute {
@@ -1853,7 +1866,7 @@ mod tests {
         };
         let ledger = ledger(&[present, flashback]);
         let variant_at = |story_time: &str| {
-            derive_state_at(&ledger, story_time, false, 2)
+            derive_state_at(&ledger, story_time, false, &[])
                 .entities
                 .get("hero")
                 .and_then(|state| state.appearance_variant.clone())
@@ -1861,14 +1874,16 @@ mod tests {
         assert_eq!(variant_at("day00"), None);
         assert_eq!(variant_at("day01-20:00").as_deref(), Some("young"));
         assert_eq!(variant_at("day10-08:00").as_deref(), Some("scarred"));
-        let early = derive_state_at(&ledger, "day05", false, 2);
+        let early = derive_state_at(&ledger, "day05", false, &scenes(&["1-1", "1-7"]));
         assert_eq!(early.derived_from_event_count, 1);
         assert_eq!(early.covered_scenes, BTreeSet::from(["1-7".to_owned()]));
         assert_eq!(early.coverage_ratio_bps, 5_000);
-        assert_eq!(
-            derive_state_at(&ledger, "day05", false, 0).coverage_ratio_bps,
-            0
-        );
+        for unrecorded in [Vec::new(), scenes(&["1-1", "1-2"])] {
+            assert_eq!(
+                derive_state_at(&ledger, "day05", false, &unrecorded).coverage_ratio_bps,
+                0
+            );
+        }
     }
 
     #[test]
@@ -1902,7 +1917,7 @@ mod tests {
         };
         let text = append_continuity_events("", &[secret, rival]).expect("ledger text");
         let before = parse_continuity_ledger(&text).expect("ledger");
-        let view = derive_state_at(&before, "t0020", false, 1);
+        let view = derive_state_at(&before, "t0020", false, &[]);
         assert!(view.is_fresh_for(&before.digest));
         let after = parse_continuity_ledger(
             &append_continuity_events(&text, &[hint]).expect("appended text"),
@@ -1917,9 +1932,9 @@ mod tests {
             }]
         };
         assert_eq!(derive_info_gap_matrix(&view), gap(&["hero"], &["rival"]));
-        let settled = derive_state_at(&after, "t0020", false, 1);
+        let settled = derive_state_at(&after, "t0020", false, &[]);
         assert_eq!(derive_info_gap_matrix(&settled), gap(&["hero"], &["rival"]));
-        let proposed = derive_state_at(&after, "t0020", true, 1);
+        let proposed = derive_state_at(&after, "t0020", true, &[]);
         assert_eq!(derive_info_gap_matrix(&proposed), gap(&["hero", "rival"], &[]));
     }
 
@@ -2021,6 +2036,33 @@ mod tests {
                     at("t1", "hero", AppearanceVariant, Set, "primary", "armor"),
                 ],
                 vec!["contradictory_values"],
+            ),
+            (
+                "a look corrected at one point",
+                vec![
+                    at("t1", "hero", AppearanceVariant, Set, "", "robe"),
+                    at("t1", "hero", AppearanceVariant, Clear, "", ""),
+                    at("t1", "hero", AppearanceVariant, Set, "", "armor"),
+                ],
+                vec![],
+            ),
+            (
+                "an injury corrected at one point",
+                vec![
+                    at("t1", "hero", Injury, Acquire, "arm", "cut"),
+                    at("t1", "hero", Injury, Clear, "arm", ""),
+                    at("t1", "hero", Injury, Set, "arm", "burnt"),
+                ],
+                vec![],
+            ),
+            (
+                "an item corrected at one point",
+                vec![
+                    at("t1", "hero", HeldItem, Acquire, "sword", "drawn"),
+                    at("t1", "hero", HeldItem, Clear, "sword", ""),
+                    at("t1", "hero", HeldItem, Set, "sword", "sheathed"),
+                ],
+                vec![],
             ),
             (
                 "two injuries recorded for one place at one point",

@@ -6,6 +6,7 @@ use agent::{
 };
 use project_model::{
     CONTINUITY_LEDGER_PATH, ContinuityLedger, ContinuityLedgerError, ContinuityStateEvent,
+    EntityKind, InformationGap, MaterializedContinuityView, SemanticSnapshot,
     append_continuity_events, compute_impact_of, derive_info_gap_matrix, derive_state_at,
     parse_continuity_ledger, parse_target, run_continuity_check, script_scene_ids,
 };
@@ -127,6 +128,26 @@ fn parse_events(arguments: &Value) -> Result<Vec<ContinuityStateEvent>, ToolErro
     Ok(events)
 }
 
+fn can_hold_knowledge(snapshot: &SemanticSnapshot, entity_id: &str) -> bool {
+    let entity_kind = snapshot.row(entity_id).and_then(|row| row.entity_kind());
+    !matches!(
+        entity_kind,
+        Some(EntityKind::Location | EntityKind::Prop | EntityKind::Style)
+    )
+}
+
+fn information_gaps(
+    view: &MaterializedContinuityView,
+    snapshot: &SemanticSnapshot,
+) -> Vec<InformationGap> {
+    let mut gaps = derive_info_gap_matrix(view);
+    for gap in &mut gaps {
+        gap.unknown_by
+            .retain(|entity_id| can_hold_knowledge(snapshot, entity_id));
+    }
+    gaps
+}
+
 fn structured_output(value: Value) -> ToolOutput {
     ToolOutput::text(value.to_string()).with_details(value)
 }
@@ -145,7 +166,7 @@ impl Tool for ContinuityStateAtTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "continuity_state_at",
-            "Replay the continuity ledger up to one story time and return each entity's appearance variant, active injuries, held items, known facts and location state, plus a derived matrix of which recorded entities know each fact. The result is a read-only view: derivedFromDigest names the ledger content it came from, and uncoveredScenes lists script scenes without a counted event up to that time, whose states are unknown.",
+            "Replay the continuity ledger up to one story time and return each entity's appearance variant, active injuries, held items, known facts and location state, plus a derived matrix of which recorded entities know each fact; places, props and styles are not listed as unaware. The result is a read-only view: derivedFromDigest names the ledger content it came from, and uncoveredScenes lists script scenes without a counted event up to that time, whose states are unknown.",
             json!({
                 "type": "object",
                 "properties": {
@@ -168,16 +189,17 @@ impl Tool for ContinuityStateAtTool {
             self.run.verify_active(&context, false)?;
             let story_time = required_text(&call.arguments, "storyTime")?;
             let include_proposals = include_proposals(&call.arguments)?;
-            let scenes = script_scene_ids(self.run.snapshot()?.core());
+            let snapshot = self.run.snapshot()?;
+            let scenes = script_scene_ids(snapshot.core());
             let ledger = read_ledger(&self.run.workspace()?, &context.cancel).await?;
-            let view = derive_state_at(&ledger, story_time, include_proposals, scenes.len());
+            let view = derive_state_at(&ledger, story_time, include_proposals, &scenes);
             let uncovered_scenes = scenes
                 .iter()
                 .filter(|scene| !view.covered_scenes.contains(*scene))
                 .collect::<Vec<_>>();
             Ok(structured_output(json!({
                 "state": view,
-                "informationGaps": derive_info_gap_matrix(&view),
+                "informationGaps": information_gaps(&view, snapshot.core()),
                 "uncoveredScenes": uncovered_scenes,
             })))
         })
@@ -292,7 +314,7 @@ impl Tool for ContinuityLedgerAppendTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "continuity_ledger_append",
-            "Append state events to the continuity ledger at continuity/events.jsonl. Recorded lines are never changed or removed: correct a mistake or advance a status by appending another event with a new event_id. Either all events of a call are recorded or none.",
+            "Append state events to the continuity ledger at continuity/events.jsonl. Recorded lines are never changed or removed: advance a status by appending the same event with a new event_id, and correct a wrong value by appending a clear for the same scene_id, story_time, broadcast_order, attribute and key, followed by the right event. Either all events of a call are recorded or none.",
             json!({
                 "type": "object",
                 "properties": {
@@ -350,6 +372,7 @@ impl Tool for ContinuityLedgerAppendTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
     use workspace::WorkspaceRoot;
 
     fn events(event_id: &str) -> Vec<ContinuityStateEvent> {
@@ -401,6 +424,56 @@ mod tests {
             Err(ToolError::Failed(message)) if message.starts_with("continuity.ledger_invalid")
         ));
         assert_eq!(std::fs::read(&file).expect("unchanged bytes"), second);
+    }
+
+    #[test]
+    fn places_are_not_listed_as_unaware_of_a_fact() {
+        let mut update = SemanticUpdate::new();
+        for (id, entity_kind) in [
+            ("hero", "character"),
+            ("rival", "character"),
+            ("inn", "location"),
+        ] {
+            let text = format!(
+                "<entity id=\"{id}\" kind=\"{entity_kind}\" name=\"{id}\"><variant id=\"default\" name=\"Default\"><desc>plain</desc></variant></entity>"
+            );
+            let file = SourceFile::new(
+                format!("entities/{id}.xml"),
+                "rev-1".to_owned(),
+                Arc::from(text.as_bytes()),
+            );
+            update = update.with_file(parse_source(file, None));
+        }
+        let snapshot = update_snapshot(None, update);
+        let recorded = [
+            ("hero", "knowledge", "letter", "forged"),
+            ("rival", "appearance_variant", "", "robe"),
+            ("inn", "location_state", "", "burnt"),
+        ]
+        .map(|(entity_id, attribute, key, value)| {
+            json!({
+                "event_id": entity_id,
+                "episode": "ep01",
+                "scene_id": "1-1",
+                "story_time": "day01",
+                "broadcast_order": 1,
+                "entity_id": entity_id,
+                "attribute": attribute,
+                "operation": "set",
+                "key": key,
+                "value": value,
+                "source_ref": "@{ep01-script/s01}",
+                "status": "confirmed"
+            })
+        });
+        let events = parse_events(&json!({ "events": recorded })).expect("events");
+        let text = append_continuity_events("", &events).expect("ledger text");
+        let ledger = parse_continuity_ledger(&text).expect("ledger");
+        let view = derive_state_at(&ledger, "day01", false, &[]);
+        let gaps = information_gaps(&view, &snapshot);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].known_by, ["hero"]);
+        assert_eq!(gaps[0].unknown_by, ["rival"]);
     }
 
     #[test]

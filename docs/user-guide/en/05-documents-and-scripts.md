@@ -84,7 +84,7 @@ The Assistant can record how characters, props, and places change across scenes 
 
 ### Append-Only Events
 
-Each line of the ledger is one event. The Assistant records events with a tool that only adds lines, and its file editing tools refuse to change, move, or delete the ledger. A correction is a new event, not an edit of an old one, and undoing an Assistant turn does not remove recorded events. An event belongs to a script scene, not to a shot, and records one of five attributes:
+Each line of the ledger is one event. The Assistant records events with a tool that only adds lines, and its file editing tools and sandboxed shell commands cannot change, move, or delete the ledger. To correct a wrong value, the Assistant adds a `clear` event for the same point of the same scene and then the right event; the old line stays. Undoing an Assistant turn does not remove recorded events. An event belongs to a script scene, not to a shot, and records one of five attributes:
 
 | Attribute | What it records |
 | :--- | :--- |
@@ -100,7 +100,7 @@ Each line of the ledger is one event. The Assistant records events with a tool t
 
 ### State and Information Gaps
 
-For any story time, the Assistant replays the ledger into a read-only view of each entity's appearance, injuries, held items, knowledge, and location state. From the `knowledge` events it also derives who knows each fact and who does not. The view is calculated from the ledger for every answer and is never saved, so it cannot drift from the record. It also lists the script scenes that have no record up to that time.
+For any story time, the Assistant replays the ledger into a read-only view of each entity's appearance, injuries, held items, knowledge, and location state. From the `knowledge` events it also derives who knows each fact and who does not, among the entities in the record; places, props, and styles are not listed as unaware. The view is calculated from the ledger for every answer and is never saved, so it cannot drift from the record. It also lists the script scenes that have no record up to that time.
 
 ### Impact of a Change
 
@@ -124,7 +124,7 @@ A continuity check compares the ledger with every scene in your `script` documen
 | `indeterminate` | Some scenes have no record, so a conflict can be neither confirmed nor ruled out. The uncovered scenes and any suspected conflicts are listed |
 | `no_confirmed_conflict` | Every scene is recorded and no contradiction was found |
 
-While scenes are missing from the ledger, only two different values at the same point of the same scene count as a confirmed conflict; anything a missing scene could explain stays `indeterminate`. The check cites the events and sources it used and never changes your scripts, storyboards, or the ledger.
+While scenes are missing from the ledger, only two different values at the same point of the same scene, without a `clear` event between them, count as a confirmed conflict; anything a missing scene could explain stays `indeterminate`. The check cites the events and sources it used and never changes your scripts, storyboards, or the ledger.
 
 ## The `@` Reference Picker and Inline Pills
 

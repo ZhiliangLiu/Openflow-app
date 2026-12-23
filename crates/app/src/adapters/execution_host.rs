@@ -13,6 +13,8 @@ use agent::{
 #[cfg(target_os = "macos")]
 use agent::{WorkspaceDirectoryEntry, WorkspaceFileMetadata};
 use canvas::CanvasDocument;
+#[cfg(target_os = "macos")]
+use project_model::CONTINUITY_LEDGER_PATH;
 use project_model::{Diagnostic, Severity};
 use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
@@ -868,7 +870,7 @@ impl ProjectExecutionHost {
         let protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
         let mut protected_paths = vec![root.path().join(".agent")];
         if project_is_semantic(&handle) {
-            for reserved in [".git", ".openflow", "results"] {
+            for reserved in [".git", ".openflow", "results", CONTINUITY_LEDGER_PATH] {
                 protected_paths.push(root.path().join(reserved));
             }
             protected_paths.push(root.path().join(crate::semantic::MANIFEST_PATH_TEXT));
@@ -1068,8 +1070,13 @@ fn project_is_semantic(handle: &AppHandle) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn is_continuity_ledger(relative: &str) -> bool {
+    relative.eq_ignore_ascii_case(CONTINUITY_LEDGER_PATH)
+}
+
+#[cfg(target_os = "macos")]
 fn is_protected_delete_target(relative: &str, protected_canvases: &HashSet<String>) -> bool {
-    if is_protected_agent_path(relative, protected_canvases) {
+    if is_protected_agent_path(relative, protected_canvases) || is_continuity_ledger(relative) {
         return true;
     }
     let lower = relative.to_ascii_lowercase();
@@ -1125,7 +1132,10 @@ impl AppWorkspaceFiles {
         if is_private_path(workspace_path.as_str()) {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
-        if for_write && is_protected_agent_path(workspace_path.as_str(), &self.protected_canvases) {
+        if for_write
+            && (is_protected_agent_path(workspace_path.as_str(), &self.protected_canvases)
+                || is_continuity_ledger(workspace_path.as_str()))
+        {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
         Ok(workspace_path)
@@ -1691,6 +1701,7 @@ mod tests {
             "legacy/notes.txt",
             "LEGACY/notes.txt",
             "results/cover.xml",
+            "continuity/events.jsonl",
         ] {
             let error = host
                 .check_managed_paths(
@@ -1823,5 +1834,27 @@ mod tests {
             files.read(PathBuf::from("image.png")).await.expect("public read"),
             b"public"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn workspace_files_can_read_but_not_change_the_continuity_ledger() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = std::fs::canonicalize(temp.path()).expect("canonical root");
+        let ledger = path.join(CONTINUITY_LEDGER_PATH);
+        std::fs::create_dir(path.join("continuity")).expect("ledger directory");
+        std::fs::write(&ledger, b"{}\n").expect("ledger");
+        let root = WorkspaceRoot::open(&path).await.expect("root");
+        let files = AppWorkspaceFiles {
+            root: root.clone(),
+            case_insensitive_root: true,
+            workspace: Workspace::new(root),
+            protected_canvases: HashSet::new(),
+        };
+        assert_eq!(files.read(ledger.clone()).await.expect("read"), b"{}\n");
+        assert!(files.write(ledger.clone(), Vec::new()).await.is_err());
+        assert!(files.remove_file(ledger.clone()).await.is_err());
+        assert!(files.remove_directory(path.join("continuity")).await.is_err());
+        assert_eq!(std::fs::read(&ledger).expect("unchanged"), b"{}\n");
     }
 }
