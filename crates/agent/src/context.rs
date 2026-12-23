@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::attachments::is_video_mime;
+use crate::attachments::{is_image_mime, is_video_mime};
 use crate::contracts::{
     AgentError, AgentMention, Attachment, Checklist, ChecklistStatus, ContextBudget,
     FrozenProjectContext, GoalState, GoalStatus, HostEnvironment, ImageReference,
@@ -702,6 +702,7 @@ impl RuntimeInner {
         &self,
         state: &Arc<SessionState>,
         request: &providers::TextRequest,
+        task_id: &str,
         limit: u64,
         reported_size: Option<u64>,
         budget: providers::RequestBudget,
@@ -722,6 +723,7 @@ impl RuntimeInner {
                 &loaded.document,
                 state.handle.session_id().as_str(),
                 state.project_epoch().as_deref(),
+                task_id,
                 &request_bytes,
             )
         };
@@ -1537,7 +1539,7 @@ impl RuntimeInner {
                 if let Some(metadata) = metadata {
                     let mention_images = mention_image_references(
                         entry,
-                        &metadata.mentions,
+                        metadata,
                         project_contexts
                             .get(&entry.id)
                             .map(FrozenProjectContext::images)
@@ -2906,6 +2908,7 @@ fn active_image_offload_candidates(
     document: &SessionDocument,
     session_id: &str,
     project_epoch: Option<&str>,
+    task_id: &str,
     request_bytes: &[u64],
 ) -> (Vec<ActiveImage>, Vec<AssistantThinking>) {
     let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
@@ -2931,11 +2934,12 @@ fn active_image_offload_candidates(
         if entry.role() == Some("user")
             && let Some(frozen) = project_contexts.get(&entry.id)
         {
-            for reference in frozen.images().iter().take(MAX_ATTACHMENTS) {
+            let current_turn = !task_id.is_empty() && entry.id == task_id;
+            for reference in project_data_for_turn(frozen, current_turn).images {
                 if !offloaded_images.contains(&reference.id) {
                     occurrences.push((
                         entry_index,
-                        reference.id.clone(),
+                        reference.id,
                         encoded_image_bytes(reference.bytes as usize),
                     ));
                 }
@@ -2966,7 +2970,7 @@ fn active_image_offload_candidates(
         {
             let mention_images = mention_image_references(
                 entry,
-                &metadata.mentions,
+                metadata,
                 project_contexts
                     .get(&entry.id)
                     .map(FrozenProjectContext::images)
@@ -4129,7 +4133,7 @@ fn collect_user_metadata(branch: &[SessionEntry]) -> HashMap<String, UserMetadat
 
 fn mention_image_references(
     entry: &SessionEntry,
-    mentions: &[AgentMention],
+    metadata: &UserMetadata,
     frozen_images: &[ImageReference],
     image_references: &HashMap<String, ImageReference>,
 ) -> Vec<ImageReference> {
@@ -4151,10 +4155,18 @@ fn mention_image_references(
         }
     }
     let mut references = Vec::new();
-    for mention in mentions {
-        if !mention.data_type.eq_ignore_ascii_case("IMAGE")
-            || matches!(mention.source, MentionSource::Template { .. })
-        {
+    for mention in &metadata.mentions {
+        if !mention.data_type.eq_ignore_ascii_case("IMAGE") {
+            continue;
+        }
+        let already_attached = match &mention.source {
+            MentionSource::Template { .. } => continue,
+            MentionSource::Asset { path } => metadata.attachments.iter().any(|attachment| {
+                is_image_mime(attachment.mime_type()) && attachment.path() == path
+            }),
+            MentionSource::Canvas { .. } => false,
+        };
+        if already_attached {
             continue;
         }
         let Some(media) = extract_mention_media(mention) else {
@@ -4957,7 +4969,7 @@ mod tests {
         )
         .expect("project context");
 
-        let found = active_image_offload_candidates(&document, "session-1", None, &[]);
+        let found = active_image_offload_candidates(&document, "session-1", None, "", &[]);
         assert_eq!(
             found.0.first().map(|image| image.id.as_str()),
             Some("frozen-img-1")
@@ -4973,7 +4985,7 @@ mod tests {
                 "2026-01-01T00:00:03.000Z",
             )
             .expect("image offload");
-        let after = active_image_offload_candidates(&document, "session-1", None, &[]);
+        let after = active_image_offload_candidates(&document, "session-1", None, "", &[]);
         assert!(after.0.is_empty());
     }
 
@@ -5010,7 +5022,7 @@ mod tests {
         document
             .append_custom("openflowDeleted", json!({"entryIds": [anchor]}), timestamp)
             .expect("delete anchor");
-        let found = active_image_offload_candidates(&document, "session-1", None, &[]);
+        let found = active_image_offload_candidates(&document, "session-1", None, "", &[]);
         assert_eq!(
             found.0.first().map(|image| image.id.as_str()),
             Some("frozen-img-after")
@@ -5417,7 +5429,8 @@ mod tests {
             .expect("project context");
         let mention_id = format!("mention:{user_id}:first");
 
-        let (images, _) = active_image_offload_candidates(&document, "session-1", None, &[4, 8]);
+        let (images, _) =
+            active_image_offload_candidates(&document, "session-1", None, "", &[4, 8]);
         let candidates: Vec<(&str, u64)> = images
             .iter()
             .map(|image| (image.id.as_str(), image.bytes))
@@ -5434,9 +5447,89 @@ mod tests {
                 COMPACTION_TS,
             )
             .expect("image offload");
-        let (images, _) = active_image_offload_candidates(&document, "session-1", None, &[]);
+        let (images, _) = active_image_offload_candidates(&document, "session-1", None, "", &[]);
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].id, "frozen-image");
+    }
+
+    #[test]
+    fn mentioned_asset_that_is_also_attached_is_not_sent_twice() {
+        let mut document = compaction_document();
+        let user_id = document
+            .append_message(
+                "user",
+                json!([{
+                    "type": "text",
+                    "text": "inspect",
+                    "openflowImage": {
+                        "id": "user-image",
+                        "path": ".openflow/attachments/compressed.jpg",
+                        "sourcePath": ".openflow/attachments/compressed.jpg",
+                        "mimeType": "image/jpeg",
+                        "bytes": 3,
+                        "note": null
+                    }
+                }]),
+                COMPACTION_TS,
+            )
+            .expect("user message");
+        document
+            .append_custom(
+                "openflowUserMessage",
+                json!({
+                    "messageId": user_id,
+                    "content": "inspect",
+                    "attachments": [Attachment::new("hero.png", "assets/hero.png", "image/png")],
+                    "mentions": [AgentMention {
+                        id: "hero".to_owned(),
+                        label: "hero".to_owned(),
+                        source: MentionSource::Asset {
+                            path: "assets/hero.png".to_owned(),
+                        },
+                        data_type: "IMAGE".to_owned(),
+                        value: json!({
+                            "url": ".openflow/attachments/original.png",
+                            "mimeType": "image/png"
+                        }),
+                    }]
+                }),
+                COMPACTION_TS,
+            )
+            .expect("user metadata");
+
+        let (images, _) = active_image_offload_candidates(&document, "session-1", None, "", &[]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].id, "user-image");
+    }
+
+    #[test]
+    fn prompt_help_images_are_offload_candidates_only_for_the_current_turn() {
+        let mut document = compaction_document();
+        let mut turn_ids = Vec::new();
+        for index in 0..2 {
+            let user_id = document
+                .append_message("user", json!("improve"), COMPACTION_TS)
+                .expect("user message");
+            let frozen = FrozenProjectContext::default()
+                .with_images(vec![ImageReference {
+                    id: format!("image-{index}"),
+                    path: format!(".openflow/attachments/image-{index}.png"),
+                    source_path: "image.png".to_owned(),
+                    mime_type: "image/png".to_owned(),
+                    bytes: 3,
+                    note: None,
+                }])
+                .with_prompt_help_context("PACK");
+            append_project_context(&mut document, &user_id, "session-1", &frozen, COMPACTION_TS)
+                .expect("project context");
+            turn_ids.push(user_id);
+        }
+
+        let (images, _) =
+            active_image_offload_candidates(&document, "session-1", None, &turn_ids[1], &[8]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].id, "image-1");
+        assert_eq!(images[0].bytes, 8);
     }
 
     #[test]
