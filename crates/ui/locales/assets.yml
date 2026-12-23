@@ -222,3 +222,12 @@ assets.notice.retained:
 assets.notice.retained_one:
   en: '1 asset is still referenced and was kept'
   zh-CN: '1 个素材仍被引用，已保留'
+assets.anchor.label:
+  en: 'English visual anchor (optional)'
+  zh-CN: '英文视觉锚点（可选）'
+assets.anchor.placeholder:
+  en: '8–20 English words for H3 / Gemini Omni, e.g. a woman with a low black ponytail and a grey wool coat'
+  zh-CN: '供 H3 / Gemini Omni 使用的 8–20 个英文单词，例如 a woman with a low black ponytail and a grey wool coat'
+assets.anchor.hint:
+  en: 'Video models with an English prompt body use this text verbatim instead of the description'
+  zh-CN: '提示词正文为英文的视频模型会原样使用这段文字，代替描述'

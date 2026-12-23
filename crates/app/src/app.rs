@@ -12,6 +12,7 @@ mod documents;
 mod generating_nodes;
 mod local_compositor;
 mod media_generation;
+pub mod model_capability;
 mod operations;
 mod perf;
 mod personalization;
@@ -66,8 +67,8 @@ pub use project_trash::{
 };
 pub use runtime::AppHandle;
 pub use semantic::{
-    EntityMediaDeleteReceipt, ManifestOverview, ProjectLocalState, SemanticRenameRequest,
-    SemanticSnapshot,
+    ContinuityIssue, ContinuityShot, ContinuityVariant, ContinuityView, EntityMediaDeleteReceipt,
+    ManifestOverview, ProjectLocalState, SemanticRenameRequest, SemanticSnapshot, StoryboardJoin,
 };
 pub use semantic_canvas::{SEAM_PREVIEW, SeamEdge, SeamFrame, SeamJoin, SeamShot, VideoSeam};
 pub use semantic_run::{

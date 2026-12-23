@@ -1214,11 +1214,13 @@ fn complete_selector(
             SelectorValue::Name,
             SelectorValue::Summary,
             SelectorValue::Desc,
+            SelectorValue::Anchor,
             SelectorValue::Image,
         ]),
         SymbolCategory::Variant => selectors.extend([
             SelectorValue::Name,
             SelectorValue::Desc,
+            SelectorValue::Anchor,
             SelectorValue::Image,
         ]),
         SymbolCategory::Media => {
@@ -2611,6 +2613,26 @@ mod tests {
         let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 20));
         assert_eq!(items[0].canonical_address(), "alpha");
         assert_eq!(items[0].match_ranges(), &[0usize..1, 2..3, 4..5]);
+    }
+
+    #[test]
+    fn anchor_selector_completes_for_entities_and_variants_only() {
+        let snapshot = snapshot();
+        assert_eq!(
+            completion_addresses(&snapshot, "hero#", &[]),
+            [
+                "hero#name",
+                "hero#summary",
+                "hero#desc",
+                "hero#anchor",
+                "hero#image"
+            ]
+        );
+        assert_eq!(
+            completion_addresses(&snapshot, "hero/elder#an", &[]),
+            ["hero/elder#anchor"]
+        );
+        assert!(completion_addresses(&snapshot, "hero/default/front#an", &[]).is_empty());
     }
 
     #[test]
