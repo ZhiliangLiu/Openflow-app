@@ -670,6 +670,7 @@ impl DocumentPanel {
     ) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
+        let matches_saved = text.as_str() == self.saved_text.as_ref();
         let (snapshot, project_id) = {
             let app_state = self.app_state.read(cx);
             (
@@ -696,7 +697,7 @@ impl DocumentPanel {
             if let Some(this) = this.upgrade()
                 && let Err(error) = this.update_in(cx, |panel, window, cx| {
                     if panel.load_generation == generation {
-                        panel.install_prepared(prepared, window, cx);
+                        panel.install_prepared(prepared, matches_saved, window, cx);
                         cx.notify();
                     }
                 })
@@ -764,6 +765,7 @@ impl DocumentPanel {
     fn install_prepared(
         &mut self,
         prepared: Result<RichTextSession, EditError>,
+        matches_saved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -825,11 +827,14 @@ impl DocumentPanel {
                 cx.notify(panel.entity_id());
             }
         });
-        self.saved_revision = if self.source_active {
+        self.saved_revision = if self.source_active || !matches_saved {
             None
         } else {
             Some(editor.read(cx).revision())
         };
+        if !matches_saved {
+            self.saved_matches_initial = false;
+        }
         self.caret_bounds = Some(caret_bounds);
         self.editor = Some(editor);
         if self.mode == DocumentViewMode::RichText {
@@ -1940,7 +1945,6 @@ impl DocumentPanel {
         }
         if mode == DocumentViewMode::RichText && self.editor.is_none() && self.document.is_some() {
             self.mode = DocumentViewMode::RichText;
-            self.error = None;
             let text = self.editor_text(cx);
             self.start_rich_text_prepare(text, window, cx);
             self.refresh_mention(cx);
@@ -3356,6 +3360,107 @@ mod tests {
             let value = panel.source_editor.read(cx).value();
             let value: &str = value.as_ref();
             assert_eq!(value, large_text.as_str());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn switching_edited_large_document_to_rich_text_keeps_unsaved_changes(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Documents")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project");
+        let path = app::WorkspacePath::parse("docs/large-edit.md").expect("document path");
+        let large_text = format!("# Large\n\n{}", "Lorem ipsum dolor sit amet.\n".repeat(24_000));
+        runtime
+            .block_on(handle.write_project_file(&path, &large_text, None))
+            .expect("document");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+            cx.new(|cx| super::AppState::new(handle.clone(), cx))
+        });
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
+            super::DocumentPanel::open(path, state.clone(), prefs, window, cx)
+        });
+        let mut loaded = false;
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| panel.read(cx).is_loaded()) {
+                loaded = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        assert!(loaded, "large document never reported loaded");
+        let edited_text = "# Edited\n\nEdited body.\n";
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.mode, super::DocumentViewMode::Source);
+                assert!(panel.editor.is_none());
+                panel.source_editor.update(cx, |state, cx| {
+                    state.set_value(edited_text, window, cx);
+                });
+                panel.on_source_changed(cx);
+                panel.autosave_task = None;
+                assert!(panel.is_dirty());
+                panel.set_mode(super::DocumentViewMode::RichText, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+                panel.set_mode(super::DocumentViewMode::Source, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::Source);
+                assert!(panel.editor.is_none());
+                let value = panel.source_editor.read(cx).value();
+                let value: &str = value.as_ref();
+                assert_eq!(value, edited_text);
+                panel.set_mode(super::DocumentViewMode::RichText, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+            });
+        });
+        let mut ready = false;
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| panel.read(cx).editor.is_some()) {
+                ready = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        assert!(ready, "edited large document rich-text editor never became ready");
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+            assert!(panel.error.is_none());
+            assert!(panel.is_dirty());
+            assert!(panel.saved_revision.is_none());
+            assert!(!panel.saved_matches_initial);
+            assert_eq!(panel.editor_text(cx), edited_text);
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
