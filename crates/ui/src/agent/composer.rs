@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Side, Sizable, Size};
@@ -26,9 +27,10 @@ use crate::design::dialog::AppDialogWindowExt as _;
 use crate::design::toast::Toast;
 use crate::design::{
     ActionState, AppDialog, AppMenu, AppMenuItem, ComposerFrame, DialogActions, DialogSize,
-    DialogVariant, Field, IconButton, IconButtonVariant, InputField, MENTION_LIMIT,
+    DialogVariant, Field, IconButton, IconButtonVariant, InlineAlert, InputField, MENTION_LIMIT,
     MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
-    MultiStateButton, SelectTrigger, SelectTriggerVariant, action_button, action_button_sized,
+    MultiStateButton, SelectTrigger, SelectTriggerVariant, StatusBadge, StatusBadgeVariant,
+    StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
     apply_mention,
     check_menu_item, completion_with_recency_in_scope, contain_vertical_scroll, insert_reference,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
@@ -38,6 +40,7 @@ use crate::design::{
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+use crate::plugin_ui;
 use crate::state::AppState;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -49,6 +52,46 @@ const CONTEXT_LIMIT_PRESETS: [u64; 5] = [32_000, 64_000, 128_000, 200_000, 500_0
 const COMPOSER_TOOLBAR_SINGLE_ROW_MIN_WIDTH: f32 = 620.;
 const COMPOSER_TOOLBAR_LABELS_MIN_WIDTH: f32 = 340.;
 const COMPOSER_USAGE_PERCENT_MIN_WIDTH: f32 = 260.;
+
+pub(crate) fn resolve_surface_label(key: &str) -> Option<SharedString> {
+    let natural = key.contains(' ')
+        || key.chars().any(|character| !character.is_ascii())
+        || key
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_uppercase())
+        || !key.contains('.');
+    natural.then(|| SharedString::from(key.to_owned()))
+}
+
+pub(crate) fn surface_loading_row(cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    h_flex()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(Spinner::new())
+        .child(
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(t!("agent.plugin.checking").into_owned()),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn surface_empty_caption(cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    typography(
+        div().w_full().min_w_0().whitespace_normal(),
+        TypographyRole::Caption,
+        size,
+        cx,
+    )
+    .text_color(theme.colors.text.muted)
+    .child(t!("agent.plugin.surface_empty").into_owned())
+    .into_any_element()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ComposerToolbarLayout {
@@ -1167,6 +1210,18 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
     )
 }
 
+#[derive(Clone)]
+pub(crate) struct ComposerAccessory {
+    pub(crate) plugin: app::PluginId,
+    pub(crate) descriptor: app::AssistantSurfaceDescriptor,
+    pub(crate) view: Option<app::AssistantSurfaceView>,
+    pub(crate) inputs: HashMap<String, Entity<InputState>>,
+    pub(crate) loading: bool,
+    pub(crate) error: Option<SharedString>,
+    pub(crate) on_event: plugin_ui::PluginUiEventSink,
+    pub(crate) on_retry: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
 pub struct Composer {
     app_state: Option<Entity<AppState>>,
     input: Option<Entity<RichTextEditor>>,
@@ -1175,6 +1230,7 @@ pub struct Composer {
     templates: Vec<app::TemplateEntry>,
     skills: Vec<app::SkillEntry>,
     plugin_commands: Vec<PluginCommand>,
+    assistant_accessories: Vec<ComposerAccessory>,
     pending_mentions: Vec<PendingMention>,
     active_scope: Option<app::MentionScope>,
     mention_request_id: u64,
@@ -1266,6 +1322,7 @@ impl Composer {
             templates: Vec::new(),
             skills: Vec::new(),
             plugin_commands: Vec::new(),
+            assistant_accessories: Vec::new(),
             pending_mentions: Vec::new(),
             active_scope: None,
             mention_request_id: 0,
@@ -1292,6 +1349,15 @@ impl Composer {
 
     pub(crate) fn set_app_state(&mut self, app_state: Entity<AppState>) {
         self.app_state = Some(app_state);
+    }
+
+    pub(crate) fn set_assistant_accessories(
+        &mut self,
+        accessories: Vec<ComposerAccessory>,
+        cx: &mut Context<Self>,
+    ) {
+        self.assistant_accessories = accessories;
+        cx.notify();
     }
 
     fn mention_scope(&self, cx: &App) -> app::SymbolScope {
@@ -2829,6 +2895,7 @@ impl Composer {
         let composer = cx.entity().downgrade();
         let tooltip_summary = summary.clone();
         let percent_label = summary.percent.clone();
+        let plugin_injected = summary.plugin_injected.clone();
         let button = Button::new("agent-context-usage")
             .ghost()
             .compact()
@@ -2853,6 +2920,13 @@ impl Composer {
                     )
                     .text_color(readout_color)
                     .child(percent_label),
+                )
+            })
+            .when_some(plugin_injected, |button, injected| {
+                button.child(
+                    StatusBadge::new(StatusTone::Info, injected)
+                        .variant(StatusBadgeVariant::Soft)
+                        .id("agent-composer-context-plugin-injected"),
                 )
             })
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
@@ -2992,6 +3066,112 @@ impl Composer {
         )
     }
 
+    fn render_assistant_accessories(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.assistant_accessories.is_empty() {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let row_gap = theme.style.space.field_detail_gap;
+        let mut row = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_start()
+            .gap(row_gap);
+        for accessory in &self.assistant_accessories {
+            let token = format!(
+                "{}-{}",
+                accessory.plugin.as_str(),
+                accessory.descriptor.surface_id()
+            );
+            let container_id = ElementId::Name(format!("agent-composer-surface-{token}").into());
+            let body: AnyElement = if let Some(error) = accessory.error.clone() {
+                let on_retry = accessory.on_retry.clone();
+                let retry_id =
+                    ElementId::Name(format!("agent-composer-surface-retry-{token}").into());
+                let retry = action_button(retry_id, true, cx)
+                    .small()
+                    .label(t!("shell.action.retry").into_owned())
+                    .on_click(move |_, window, cx| (on_retry)(window, cx));
+                InlineAlert::new(
+                    ElementId::Name(format!("agent-composer-surface-error-{token}").into()),
+                    error,
+                )
+                .tone(StatusTone::Danger)
+                .title(t!("agent.plugin.surface_unavailable").into_owned())
+                .action(retry)
+                .into_any_element()
+            } else if let Some(view) = accessory.view.as_ref() {
+                let mut column = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap);
+                if let Some(error) = view.error() {
+                    column = column.child(
+                        InlineAlert::new(
+                            ElementId::Name(
+                                format!("agent-composer-surface-plugin-error-{token}").into(),
+                            ),
+                            SharedString::from(error.to_owned()),
+                        )
+                        .tone(StatusTone::Danger),
+                    );
+                }
+                if let Some(tree) = view.tree() {
+                    let enabled = !accessory.loading && !view.busy();
+                    let sink = accessory.on_event.clone();
+                    let resolver = |key: &str| resolve_surface_label(key);
+                    column = column.child(plugin_ui::render_ui_tree(
+                        &accessory.plugin,
+                        tree,
+                        view.revision(),
+                        &accessory.inputs,
+                        enabled,
+                        window,
+                        cx,
+                        &resolver,
+                        sink,
+                    ));
+                    if accessory.loading {
+                        column = column.child(surface_loading_row(cx));
+                    }
+                } else if accessory.loading || view.busy() {
+                    column = column.child(surface_loading_row(cx));
+                } else if view.error().is_none() {
+                    column = column.child(surface_empty_caption(cx));
+                }
+                column.into_any_element()
+            } else if accessory.loading {
+                surface_loading_row(cx)
+            } else {
+                surface_empty_caption(cx)
+            };
+            row = row.child(
+                div()
+                    .id(container_id)
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Inset)
+                            .padding(theme.style.space.control_gap)
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(theme.style.space.control_gap)
+                                    .child(body),
+                            ),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         if self.plugin_processing {
@@ -3090,6 +3270,7 @@ impl Composer {
         };
         let show_usage_percent =
             composer_usage_percent_visible(self.toolbar_width, text_scale(cx));
+        let accessories = self.render_assistant_accessories(window, cx);
         let gap = theme.style.space.field_detail_gap;
         let model_selector = (!self.models.is_empty()).then(|| self.render_model_selector(cx));
         let reasoning_selector = self.render_reasoning_selector(show_labels, cx);
@@ -3178,6 +3359,7 @@ impl Composer {
             .w_full()
             .min_w_0()
             .child(probe)
+            .when_some(accessories, |column, row| column.child(row))
             .child(content)
             .into_any_element()
     }
@@ -3387,6 +3569,8 @@ struct ContextUsageSummary {
     compact_value: SharedString,
     remaining_title: SharedString,
     remaining_value: SharedString,
+    plugin_injected_title: SharedString,
+    plugin_injected: Option<SharedString>,
     accessibility_label: SharedString,
 }
 
@@ -3405,6 +3589,16 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
     let model_window = format::tokens(usage.model_context_window);
     let remaining = format::tokens(usage.context_window.saturating_sub(usage.tokens));
     let compact_at = format::tokens(usage.compact_at);
+    let plugin_injected = (usage.plugin_injected > 0).then(|| {
+        let injected = format::tokens(usage.plugin_injected);
+        SharedString::from(
+            t!(
+                "agent.composer.context_plugin_injected",
+                tokens = injected.as_str()
+            )
+            .into_owned(),
+        )
+    });
     let max_value = if effective_window < usage.model_context_window {
         t!(
             "agent.context.limit_override_value",
@@ -3436,6 +3630,8 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
         remaining_value: SharedString::from(
             t!("agent.context.remaining_value", tokens = remaining.as_str()).into_owned(),
         ),
+        plugin_injected_title: SharedString::from(t!("agent.context.plugin_injected").into_owned()),
+        plugin_injected,
         accessibility_label: SharedString::from(
             t!(
                 "agent.context.label",
@@ -3475,6 +3671,13 @@ fn context_tooltip_row(
 }
 
 fn context_usage_tooltip(summary: ContextUsageSummary, cx: &App) -> impl IntoElement + use<> {
+    let injected_row = summary.plugin_injected.as_ref().map(|injected| {
+        context_tooltip_row(
+            summary.plugin_injected_title.clone(),
+            injected.clone(),
+            cx,
+        )
+    });
     v_flex()
         .gap_1()
         .child(context_tooltip_row(
@@ -3493,6 +3696,7 @@ fn context_usage_tooltip(summary: ContextUsageSummary, cx: &App) -> impl IntoEle
             summary.remaining_value,
             cx,
         ))
+        .when_some(injected_row, |column, row| column.child(row))
 }
 
 fn open_custom_context_limit_dialog(
@@ -3795,6 +3999,26 @@ mod tests {
         assert_eq!(summary.used_value.as_ref(), "124k tokens（31%）");
         assert_eq!(summary.remaining_value.as_ref(), "276k tokens");
         assert_eq!(summary.compact_value.as_ref(), "352k tokens");
+    }
+
+    #[test]
+    fn context_usage_summary_shows_plugin_injected_tokens_separately() {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let mut usage = usage(10_000, 100_000, 80_000, 10.);
+        usage.base_estimated = 8_000;
+        usage.plugin_injected = 2_000;
+        let summary = context_usage_summary(&usage);
+        assert_eq!(summary.used_value.as_ref(), "10k tokens (10%)");
+        assert_eq!(
+            summary.plugin_injected.as_ref().map(|value| value.as_ref()),
+            Some("+2k plugin")
+        );
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let summary = context_usage_summary(&usage);
+        assert_eq!(
+            summary.plugin_injected.as_ref().map(|value| value.as_ref()),
+            Some("+2k 插件注入")
+        );
     }
 
     #[test]

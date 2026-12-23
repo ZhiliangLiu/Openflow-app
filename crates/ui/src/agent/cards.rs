@@ -33,8 +33,9 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
     DiffLine, DiffLineTone, DiffView, Disclosure, IconButton, ScrollRegion, StatusBadge,
-    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
-    action_button_sized, contain_vertical_scroll, persistent_scroll_handle, scaled, typography,
+    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, ToggleChip,
+    action_button, action_button_sized, contain_vertical_scroll, persistent_scroll_handle,
+    scaled, typography,
 };
 
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -44,6 +45,15 @@ const MESSAGE_IMAGE_FALLBACK_ASPECT: f32 = 4. / 3.;
 
 type MentionSelectHandler = Rc<dyn Fn(app::AgentMention, &mut Window, &mut App)>;
 pub(crate) type SkillOpenHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+pub(crate) struct ToolRewriteDisplay {
+    pub(crate) tool_call_id: String,
+    pub(crate) plugin_id: String,
+    pub(crate) original_text: Option<String>,
+    pub(crate) rewritten_text: Option<String>,
+    pub(crate) show_rewritten: bool,
+    pub(crate) on_toggle: Rc<dyn Fn(&mut Window, &mut App)>,
+}
 
 #[derive(Clone)]
 pub(crate) struct RewriteDisclosure {
@@ -1093,6 +1103,10 @@ fn render_asked_questions(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the tool card keeps its call, presentation, disclosure, transcript, skill, selection, rewrite and app context explicit."
+)]
 pub(crate) fn render_tool_call(
     tool: &app::ToolCallView,
     presentation: &ToolPresentation,
@@ -1100,6 +1114,7 @@ pub(crate) fn render_tool_call(
     transcript: &WeakEntity<TranscriptModel>,
     on_open_skill: Option<SkillOpenHandler>,
     selection: Option<&ChatTextSelectionHandle>,
+    plugin_rewrite: Option<ToolRewriteDisplay>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -1236,6 +1251,9 @@ pub(crate) fn render_tool_call(
                 })
                 .summary(summary),
         )
+        .when_some(plugin_rewrite, |column, rewrite| {
+            column.child(render_tool_rewrite(&rewrite, cx))
+        })
         .when(expanded && has_inline_body, |column| {
             column.child(
                 v_flex()
@@ -1259,6 +1277,82 @@ pub(crate) fn render_tool_call(
                     .when_some(asked_cards, |body, cards| body.child(cards)),
             )
         })
+        .into_any_element()
+}
+
+fn render_tool_rewrite(rewrite: &ToolRewriteDisplay, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let toggle_label = SharedString::from(t!("agent.plugin.tool_original_rewritten").into_owned());
+    let on_toggle = rewrite.on_toggle.clone();
+    let toggle_id =
+        ElementId::Name(format!("agent-tool-rewrite-toggle-{}", rewrite.tool_call_id).into());
+    let (view_label, text) = if rewrite.show_rewritten {
+        (
+            SharedString::from(t!("agent.plugin.tool_rewritten").into_owned()),
+            rewrite.rewritten_text.clone(),
+        )
+    } else {
+        (
+            SharedString::from(t!("agent.plugin.tool_original").into_owned()),
+            rewrite.original_text.clone(),
+        )
+    };
+    let text = text.unwrap_or_else(|| t!("agent.plugin.tool_text_missing").into_owned());
+    Surface::new()
+        .variant(SurfaceVariant::Inset)
+        .padding(theme.style.space.control_gap)
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            ToggleChip::new(toggle_id, toggle_label)
+                                .selected(rewrite.show_rewritten)
+                                .with_size(Size::Small)
+                                .on_change(move |_, window, cx| (on_toggle)(window, cx)),
+                        )
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().whitespace_normal(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(
+                                t!(
+                                    "agent.plugin.rewritten_by",
+                                    plugin = rewrite.plugin_id.as_str()
+                                )
+                                .into_owned(),
+                            )),
+                        ),
+                )
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(view_label),
+                )
+                .child(
+                    typography(
+                        div().w_full().min_w_0().whitespace_normal(),
+                        TypographyRole::Body,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.primary)
+                    .child(SharedString::from(text)),
+                ),
+        )
         .into_any_element()
 }
 

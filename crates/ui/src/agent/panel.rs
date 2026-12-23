@@ -13,7 +13,7 @@ use gpui_kit::base::{
 };
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
+use gpui_kit::component::input::{Copy, Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
@@ -24,7 +24,10 @@ use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::agent::cards;
-use crate::agent::composer::{Composer, ComposerEvent, PendingMention, PluginCommand};
+use crate::agent::composer::{
+    Composer, ComposerAccessory, ComposerEvent, PendingMention, PluginCommand,
+    resolve_surface_label, surface_empty_caption, surface_loading_row,
+};
 use crate::agent::history_and_auto::HistoryView;
 use crate::agent::markdown_block::{
     ChatSelectionEventLayer, ChatTextSelectionHandle, MarkdownReferenceContext,
@@ -54,16 +57,17 @@ use crate::design::mention_picker::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InlineAlert, InputField, OptionCard,
-    PanelHeader, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion,
-    StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant,
-    SwitchField, TextareaField, action_button, action_button_sized, apply_reference_edit,
-    diagnostic_message, option_media_size_for, reference_chips_with_canvas_candidates,
-    typography,
+    AppMenu, AppMenuItem, ArtTone, Disclosure, FilterChip, IconButton, InlineAlert, InputField,
+    OptionCard, PanelHeader, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, Row,
+    ScrollRegion, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
+    SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button, action_button_sized,
+    apply_reference_edit, diagnostic_message, option_media_size_for,
+    reference_chips_with_canvas_candidates, typography,
 };
 use crate::i18n::localize_error;
 use crate::layout::WindowClass;
 use crate::perf::WorkloadCounters;
+use crate::plugin_ui;
 use crate::shell::root::control_size;
 use crate::state::errors::ErrorClass;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
@@ -1570,6 +1574,92 @@ impl TranscriptViewportView {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SurfaceKey {
+    plugin_id: app::PluginId,
+    surface_id: String,
+    slot: app::AssistantSurfaceSlot,
+    message_id: Option<String>,
+}
+
+impl SurfaceKey {
+    fn token(&self) -> String {
+        let base = format!(
+            "{}-{}-{}",
+            self.plugin_id.as_str(),
+            self.surface_id,
+            surface_slot_token(self.slot)
+        );
+        match &self.message_id {
+            Some(message_id) => format!("{base}-{message_id}"),
+            None => base,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct SurfaceEntry {
+    view: Option<app::AssistantSurfaceView>,
+    inputs: HashMap<String, Entity<InputState>>,
+    input_values: HashMap<String, String>,
+    error: Option<SharedString>,
+    loading: bool,
+}
+
+fn surface_slot_token(slot: app::AssistantSurfaceSlot) -> &'static str {
+    match slot {
+        app::AssistantSurfaceSlot::SidebarPage => "sidebar",
+        app::AssistantSurfaceSlot::ComposerAccessory => "composer",
+        app::AssistantSurfaceSlot::MessageAction => "message",
+    }
+}
+
+fn surface_key_for_descriptor(
+    descriptor: &app::AssistantSurfaceDescriptor,
+    message_id: Option<String>,
+) -> Option<SurfaceKey> {
+    let plugin_id = app::PluginId::parse(descriptor.plugin_id()).ok()?;
+    Some(SurfaceKey {
+        plugin_id,
+        surface_id: descriptor.surface_id().to_owned(),
+        slot: descriptor.slot(),
+        message_id,
+    })
+}
+
+fn surface_event_sink(panel: WeakEntity<AgentPanel>, key: SurfaceKey) -> plugin_ui::PluginUiEventSink {
+    Rc::new(
+        move |draft: plugin_ui::PluginUiEventDraft,
+              window: &mut Window,
+              cx: &mut App| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.send_surface_event(key.clone(), draft, window, cx);
+                });
+            }
+        },
+    )
+}
+
+fn surface_event_json(revision: u64, draft: &plugin_ui::PluginUiEventDraft) -> String {
+    let value = match &draft.value {
+        app::UiEventValue::Null => serde_json::Value::Null,
+        app::UiEventValue::Bool(value) => serde_json::Value::Bool(*value),
+        app::UiEventValue::Text(value) => serde_json::Value::String(value.clone()),
+    };
+    let kind = match draft.kind {
+        app::UiEventKind::Click => "click",
+        app::UiEventKind::Commit => "commit",
+    };
+    serde_json::json!({
+        "revision": revision,
+        "id": draft.component.as_str(),
+        "kind": kind,
+        "value": value,
+    })
+    .to_string()
+}
+
 pub struct AgentPanel {
     app_state: Entity<AppState>,
     transcript: Entity<TranscriptModel>,
@@ -1624,6 +1714,18 @@ pub struct AgentPanel {
     stopping: bool,
     session_readonly: bool,
     plugin_session: app::PluginSessionView,
+    plugin_audit: app::SessionPluginAuditSummary,
+    plugin_audit_generation: u64,
+    expanded_overlays: HashSet<String>,
+    tool_rewrite_rewritten: HashSet<String>,
+    sidebar_surfaces: Vec<app::AssistantSurfaceDescriptor>,
+    composer_surfaces: Vec<app::AssistantSurfaceDescriptor>,
+    message_surfaces: Vec<app::AssistantSurfaceDescriptor>,
+    surface_entries: HashMap<SurfaceKey, SurfaceEntry>,
+    surface_generation: u64,
+    open_sidebar_surface: Option<SurfaceKey>,
+    open_message_surface: Option<SurfaceKey>,
+    self_weak: WeakEntity<AgentPanel>,
     pending_send_serial: Option<u64>,
     pending_send_cancel: Option<app::CancellationToken>,
     pending_send_task: Option<Task<()>>,
@@ -1657,6 +1759,7 @@ impl AgentPanel {
         let window_handle = window.window_handle();
         let history_panel = cx.weak_entity();
         let viewport_panel = cx.weak_entity();
+        let self_weak = cx.weak_entity();
         let viewport = cx.new(|cx| {
             TranscriptViewportView::new(
                 app_state.clone(),
@@ -1740,6 +1843,18 @@ impl AgentPanel {
             stopping: false,
             session_readonly: false,
             plugin_session: app::PluginSessionView::default(),
+            plugin_audit: app::SessionPluginAuditSummary::default(),
+            plugin_audit_generation: 0,
+            expanded_overlays: HashSet::new(),
+            tool_rewrite_rewritten: HashSet::new(),
+            sidebar_surfaces: Vec::new(),
+            composer_surfaces: Vec::new(),
+            message_surfaces: Vec::new(),
+            surface_entries: HashMap::new(),
+            surface_generation: 0,
+            open_sidebar_surface: None,
+            open_message_surface: None,
+            self_weak,
             pending_send_serial: None,
             pending_send_cancel: None,
             pending_send_task: None,
@@ -1783,6 +1898,7 @@ impl AgentPanel {
                         this.stopping = false;
                         this.session_readonly = false;
                         this.plugin_session = app::PluginSessionView::default();
+                        this.reset_plugin_assistant_state(cx);
                         if let Some(cancel) = this.pending_send_cancel.take() {
                             cancel.cancel();
                         }
@@ -1843,6 +1959,8 @@ impl AgentPanel {
                     AppStateEvent::PluginsChanged
                     | AppStateEvent::PluginSettingsChanged { .. } => {
                         this.refresh_plugin_commands(cx);
+                        this.refresh_plugin_audit(cx);
+                        this.refresh_assistant_surfaces(cx);
                         let replace_all = this.plugin_session.replace_all.clone();
                         if let Some(participant) = replace_all {
                             let active = plugin_replace_all_active(
@@ -2180,6 +2298,482 @@ impl AgentPanel {
         self.open_target(SessionTarget::New, cx);
     }
 
+    fn current_session_id(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(|session| session.session_id().as_str().to_owned())
+    }
+
+    fn reset_plugin_assistant_state(&mut self, cx: &mut Context<Self>) {
+        self.plugin_audit = app::SessionPluginAuditSummary::default();
+        self.plugin_audit_generation = self.plugin_audit_generation.wrapping_add(1);
+        self.expanded_overlays.clear();
+        self.tool_rewrite_rewritten.clear();
+        self.sidebar_surfaces.clear();
+        self.composer_surfaces.clear();
+        self.message_surfaces.clear();
+        self.surface_entries.clear();
+        self.surface_generation = self.surface_generation.wrapping_add(1);
+        self.open_sidebar_surface = None;
+        self.open_message_surface = None;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_assistant_accessories(Vec::new(), cx);
+        });
+        self.viewport.update(cx, |_, cx| cx.notify());
+    }
+
+    fn refresh_plugin_audit(&mut self, cx: &mut Context<Self>) {
+        self.plugin_audit_generation = self.plugin_audit_generation.wrapping_add(1);
+        let generation = self.plugin_audit_generation;
+        let Some(session_id) = self.current_session_id() else {
+            self.plugin_audit = app::SessionPluginAuditSummary::default();
+            cx.notify();
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let task_session = session_id.clone();
+        cx.spawn(async move |this, cx| {
+            let summary = cx
+                .background_spawn(async move {
+                    handle.session_plugin_audit_summary(&task_session)
+                })
+                .await;
+            let valid_overlays = summary
+                .overlays
+                .iter()
+                .map(overlay_disclosure_key)
+                .collect::<HashSet<_>>();
+            if let Err(error) = this.update(cx, move |panel, cx| {
+                if panel.plugin_audit_generation != generation
+                    || panel.current_session_id().as_deref() != Some(session_id.as_str())
+                {
+                    return;
+                }
+                panel.plugin_audit = summary;
+                panel
+                    .expanded_overlays
+                    .retain(|key| valid_overlays.contains(key));
+                panel.viewport.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before plugin audit summary");
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_assistant_surfaces(&mut self, cx: &mut Context<Self>) {
+        self.surface_generation = self.surface_generation.wrapping_add(1);
+        let handle = self.app_state.read(cx).handle().clone();
+        let scope = app::RunScope::Main;
+        self.sidebar_surfaces =
+            handle.assistant_surfaces(app::AssistantSurfaceSlot::SidebarPage, Some(scope));
+        self.composer_surfaces =
+            handle.assistant_surfaces(app::AssistantSurfaceSlot::ComposerAccessory, Some(scope));
+        self.message_surfaces =
+            handle.assistant_surfaces(app::AssistantSurfaceSlot::MessageAction, Some(scope));
+        if self.open_sidebar_surface.as_ref().is_some_and(|key| {
+            !self
+                .sidebar_surfaces
+                .iter()
+                .any(|descriptor| surface_descriptor_matches_key(descriptor, key))
+        }) {
+            self.open_sidebar_surface = None;
+        }
+        if self.open_message_surface.as_ref().is_some_and(|key| {
+            !self
+                .message_surfaces
+                .iter()
+                .any(|descriptor| surface_descriptor_matches_key(descriptor, key))
+        }) {
+            let removed = self.open_message_surface.take();
+            if let Some(key) = removed {
+                self.surface_entries.remove(&key);
+            }
+        }
+        let open_message = self.open_message_surface.clone();
+        let sidebar = self.sidebar_surfaces.clone();
+        let composer = self.composer_surfaces.clone();
+        let message = self.message_surfaces.clone();
+        self.surface_entries.retain(|key, _| match key.slot {
+            app::AssistantSurfaceSlot::SidebarPage => {
+                sidebar.iter().any(|descriptor| surface_descriptor_matches_key(descriptor, key))
+            }
+            app::AssistantSurfaceSlot::ComposerAccessory => composer
+                .iter()
+                .any(|descriptor| surface_descriptor_matches_key(descriptor, key)),
+            app::AssistantSurfaceSlot::MessageAction => open_message.as_ref() == Some(key),
+        });
+        self.sync_composer_surfaces(cx);
+        let mut requested = HashSet::new();
+        let keys = self
+            .sidebar_surfaces
+            .iter()
+            .chain(self.composer_surfaces.iter())
+            .filter_map(|descriptor| surface_key_for_descriptor(descriptor, None))
+            .collect::<Vec<_>>();
+        for key in keys {
+            if requested.insert(key.clone()) {
+                self.request_surface_render(key, cx);
+            }
+        }
+        if let Some(key) = open_message
+            && requested.insert(key.clone())
+        {
+            self.request_surface_render(key, cx);
+        }
+        self.viewport.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn surface_needs_render(&self, key: &SurfaceKey) -> bool {
+        match self.surface_entries.get(key) {
+            None => true,
+            Some(entry) => {
+                entry.error.is_some()
+                    || (!entry.loading
+                        && entry
+                            .view
+                            .as_ref()
+                            .is_none_or(|view| view.tree().is_none()))
+            }
+        }
+    }
+
+    fn request_surface_render(&mut self, key: SurfaceKey, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.surface_generation;
+        let window_handle = self.window_handle;
+        let session_id = self.current_session_id();
+        let locale = rust_i18n::locale().to_string();
+        let is_accessory = key.slot == app::AssistantSurfaceSlot::ComposerAccessory;
+        {
+            let entry = self.surface_entries.entry(key.clone()).or_default();
+            entry.loading = true;
+            entry.error = None;
+        }
+        let request = app::SurfaceRequest {
+            surface_id: key.surface_id.clone(),
+            slot: key.slot,
+            session_id,
+            message_id: key.message_id.clone(),
+            scope: Some(app::RunScope::Main),
+            locale,
+        };
+        cx.notify();
+        let plugin_id = key.plugin_id.as_str().to_owned();
+        let task_key = key;
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .render_assistant_surface(plugin_id, request, app::CancellationToken::new())
+                .await;
+            if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+                if let Err(update_error) = this.update(cx, move |panel, cx| {
+                    if panel.surface_generation == generation {
+                        panel.apply_surface_result(task_key, result, window, cx);
+                    }
+                }) {
+                    logging::warn!(
+                        reason = ?update_error,
+                        "agent panel released before assistant surface rendered"
+                    );
+                }
+            }) {
+                logging::warn!(reason = ?error, "agent panel window unavailable for assistant surface");
+            }
+        })
+        .detach();
+        if is_accessory {
+            self.sync_composer_surfaces(cx);
+        }
+    }
+
+    fn apply_surface_result(
+        &mut self,
+        key: SurfaceKey,
+        result: Result<app::AssistantSurfaceView, app::AppError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entry = self.surface_entries.remove(&key).unwrap_or_default();
+        entry.loading = false;
+        match result {
+            Ok(view) => {
+                entry.error = None;
+                if let Some(tree) = view.tree() {
+                    self.sync_surface_inputs(&key, tree, &mut entry, window, cx);
+                }
+                entry.view = Some(view);
+            }
+            Err(error) => {
+                entry.error = Some(SharedString::from(localize_error(&error).message));
+            }
+        }
+        self.surface_entries.insert(key, entry);
+        self.sync_composer_surfaces(cx);
+        cx.notify();
+    }
+
+    fn sync_surface_inputs(
+        &mut self,
+        key: &SurfaceKey,
+        tree: &app::UiTree,
+        entry: &mut SurfaceEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = plugin_ui::collect_text_inputs(tree);
+        let ids = entries
+            .iter()
+            .map(|(id, _, _)| id.as_str().to_owned())
+            .collect::<HashSet<_>>();
+        entry.inputs.retain(|id, _| ids.contains(id));
+        entry.input_values.retain(|id, _| ids.contains(id));
+        for (id, value, _disabled) in entries {
+            let component = id.clone();
+            let id_key = id.as_str().to_owned();
+            let tree_value = value.to_owned();
+            entry.input_values.insert(id_key.clone(), tree_value.clone());
+            if let Some(input) = entry.inputs.get(&id_key).cloned() {
+                let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                if !focused && input.read(cx).value().as_ref() != tree_value.as_str() {
+                    input.update(cx, |state, cx| {
+                        state.set_value(tree_value.clone(), window, cx);
+                    });
+                }
+                continue;
+            }
+            let initial = SharedString::from(tree_value);
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+            let surface_key = key.clone();
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |panel: &mut AgentPanel,
+                      _: &Entity<InputState>,
+                      event: &InputEvent,
+                      window: &mut Window,
+                      cx: &mut Context<AgentPanel>| {
+                    match event {
+                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                            panel.commit_surface_input(
+                                surface_key.clone(),
+                                component.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                        InputEvent::Change | InputEvent::Focus => {}
+                    }
+                    cx.notify();
+                },
+            );
+            self._subscriptions.push(subscription);
+            entry.inputs.insert(id_key, input);
+        }
+    }
+
+    fn send_surface_event(
+        &mut self,
+        key: SurfaceKey,
+        draft: plugin_ui::PluginUiEventDraft,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.surface_entries.get(&key) else {
+            return;
+        };
+        let Some(view) = entry.view.as_ref() else {
+            return;
+        };
+        if entry.loading || view.busy() {
+            return;
+        }
+        let revision = view.revision();
+        let event_json = surface_event_json(revision, &draft);
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.surface_generation;
+        let window_handle = self.window_handle;
+        let plugin_id = key.plugin_id.as_str().to_owned();
+        let surface_id = key.surface_id.clone();
+        let is_accessory = key.slot == app::AssistantSurfaceSlot::ComposerAccessory;
+        let task_key = key.clone();
+        if let Some(entry) = self.surface_entries.get_mut(&key) {
+            entry.loading = true;
+            entry.error = None;
+        }
+        if is_accessory {
+            self.sync_composer_surfaces(cx);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .send_assistant_surface_event(
+                    plugin_id,
+                    surface_id,
+                    revision,
+                    event_json,
+                    app::CancellationToken::new(),
+                )
+                .await;
+            if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+                if let Err(update_error) = this.update(cx, move |panel, cx| {
+                    if panel.surface_generation == generation {
+                        panel.apply_surface_result(task_key, result, window, cx);
+                    }
+                }) {
+                    logging::warn!(
+                        reason = ?update_error,
+                        "agent panel released before assistant surface event"
+                    );
+                }
+            }) {
+                logging::warn!(
+                    reason = ?error,
+                    "agent panel window unavailable for assistant surface event"
+                );
+            }
+        })
+        .detach();
+    }
+
+    fn commit_surface_input(
+        &mut self,
+        key: SurfaceKey,
+        component: app::UiId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = {
+            let Some(entry) = self.surface_entries.get(&key) else {
+                return;
+            };
+            let Some(input) = entry.inputs.get(component.as_str()) else {
+                return;
+            };
+            let value = input.read(cx).value().to_string();
+            if entry.input_values.get(component.as_str()) == Some(&value) {
+                return;
+            }
+            value
+        };
+        self.send_surface_event(
+            key,
+            plugin_ui::PluginUiEventDraft {
+                component,
+                kind: app::UiEventKind::Commit,
+                value: app::UiEventValue::Text(value),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn sync_composer_surfaces(&mut self, cx: &mut Context<Self>) {
+        let descriptors = self.composer_surfaces.clone();
+        let mut accessories = Vec::new();
+        for descriptor in descriptors {
+            let Some(key) = surface_key_for_descriptor(&descriptor, None) else {
+                continue;
+            };
+            let Some(entry) = self.surface_entries.get(&key) else {
+                let sink = surface_event_sink(self.self_weak.clone(), key.clone());
+                let retry_panel = self.self_weak.clone();
+                let retry_key = key.clone();
+                let on_retry: Rc<dyn Fn(&mut Window, &mut App)> =
+                    Rc::new(move |_window, cx| {
+                        if let Some(panel) = retry_panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.request_surface_render(retry_key.clone(), cx);
+                            });
+                        }
+                    });
+                accessories.push(ComposerAccessory {
+                    plugin: key.plugin_id.clone(),
+                    descriptor,
+                    view: None,
+                    inputs: HashMap::new(),
+                    loading: true,
+                    error: None,
+                    on_event: sink,
+                    on_retry,
+                });
+                continue;
+            };
+            let sink = surface_event_sink(self.self_weak.clone(), key.clone());
+            let retry_panel = self.self_weak.clone();
+            let retry_key = key.clone();
+            let on_retry: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_window, cx| {
+                if let Some(panel) = retry_panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.request_surface_render(retry_key.clone(), cx);
+                    });
+                }
+            });
+            accessories.push(ComposerAccessory {
+                plugin: key.plugin_id.clone(),
+                descriptor,
+                view: entry.view.clone(),
+                inputs: entry.inputs.clone(),
+                loading: entry.loading,
+                error: entry.error.clone(),
+                on_event: sink,
+                on_retry,
+            });
+        }
+        self.composer.update(cx, |composer, cx| {
+            composer.set_assistant_accessories(accessories, cx);
+        });
+    }
+
+    fn toggle_sidebar_surface(&mut self, key: SurfaceKey, cx: &mut Context<Self>) {
+        if self.open_sidebar_surface.as_ref() == Some(&key) {
+            self.open_sidebar_surface = None;
+        } else {
+            self.open_sidebar_surface = Some(key.clone());
+            if self.surface_needs_render(&key) {
+                self.request_surface_render(key, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_message_surface(&mut self, key: SurfaceKey, cx: &mut Context<Self>) {
+        if self.open_message_surface.as_ref() == Some(&key) {
+            self.close_surface(&key, cx);
+            return;
+        }
+        if let Some(previous) = self.open_message_surface.take() {
+            self.surface_entries.remove(&previous);
+        }
+        self.open_message_surface = Some(key.clone());
+        if self.surface_needs_render(&key) {
+            self.request_surface_render(key, cx);
+        }
+        self.viewport.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn close_surface(&mut self, key: &SurfaceKey, cx: &mut Context<Self>) {
+        if self.open_sidebar_surface.as_ref() == Some(key) {
+            self.open_sidebar_surface = None;
+        }
+        if self.open_message_surface.as_ref() == Some(key) {
+            self.open_message_surface = None;
+            self.surface_entries.remove(key);
+        }
+        self.viewport.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn toggle_tool_rewrite(&mut self, tool_call_id: &str, cx: &mut Context<Self>) {
+        if !self.tool_rewrite_rewritten.remove(tool_call_id) {
+            self.tool_rewrite_rewritten.insert(tool_call_id.to_owned());
+        }
+        self.viewport.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     #[cfg(test)]
     pub(crate) fn history_view(&self) -> &Entity<HistoryView> {
         &self.history
@@ -2453,6 +3047,7 @@ impl AgentPanel {
         self.stopping = false;
         self.session_readonly = false;
         self.plugin_session = app::PluginSessionView::default();
+        self.reset_plugin_assistant_state(cx);
         if let Some(cancel) = self.pending_send_cancel.take() {
             cancel.cancel();
         }
@@ -2553,6 +3148,8 @@ impl AgentPanel {
                 panel.current_file = Some(session.file().clone());
                 panel.parent_file = snapshot.parent_file.clone();
                 panel.plugin_session = active_plugin_session(&handle, &snapshot.plugin_session);
+                panel.refresh_plugin_audit(cx);
+                panel.refresh_assistant_surfaces(cx);
                 let approval_policy = panel.prefs.read(cx).agent_approval_policy();
                 if let Err(error) =
                     handle.set_agent_session_approval_policy(&session, approval_policy)
@@ -3084,6 +3681,7 @@ impl AgentPanel {
         }
         self.recover_queued_prompts(cx);
         self.dispatch_pending_prompt(cx);
+        self.refresh_plugin_audit(cx);
         cx.notify();
     }
 
@@ -6059,6 +6657,9 @@ impl AgentPanel {
                 )
             })
             .when_some(name.filter(|_| !editing), |header, name| header.title(name))
+            .when_some(self.render_sidebar_surface_toggles(cx), |header, toggles| {
+                header.trailing(toggles)
+            })
             .trailing(
                 IconButton::new(
                     "agent-new-chat",
@@ -8215,11 +8816,331 @@ impl AgentPanel {
         )
     }
 
+    fn render_sidebar_surface_toggles(&self, cx: &App) -> Option<AnyElement> {
+        if self.sidebar_surfaces.is_empty() {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>();
+        let mut row = h_flex()
+            .items_center()
+            .gap(theme.style.space.control_gap);
+        for descriptor in &self.sidebar_surfaces {
+            let Some(key) = surface_key_for_descriptor(descriptor, None) else {
+                continue;
+            };
+            let selected = self.open_sidebar_surface.as_ref() == Some(&key);
+            let label = if descriptor.title().is_empty() {
+                SharedString::from(descriptor.plugin_name().to_owned())
+            } else {
+                SharedString::from(descriptor.title().to_owned())
+            };
+            let tooltip = if descriptor.plugin_name().is_empty() {
+                label.clone()
+            } else {
+                let title: &str = label.as_ref();
+                SharedString::from(
+                    t!(
+                        "agent.plugin.surface_action_tooltip",
+                        title = title,
+                        plugin = descriptor.plugin_name()
+                    )
+                    .into_owned(),
+                )
+            };
+            let panel = self.self_weak.clone();
+            let toggle_key = key.clone();
+            let id = ElementId::Name(format!("agent-surface-sidebar-{}", key.token()).into());
+            row = row.child(
+                ToggleChip::new(id, label)
+                    .selected(selected)
+                    .with_size(Size::Small)
+                    .tooltip(tooltip)
+                    .on_change(move |_, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.toggle_sidebar_surface(toggle_key.clone(), cx);
+                            });
+                        }
+                    }),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    fn surface_title(&self, key: &SurfaceKey) -> (SharedString, SharedString) {
+        let descriptor = self
+            .sidebar_surfaces
+            .iter()
+            .chain(self.composer_surfaces.iter())
+            .chain(self.message_surfaces.iter())
+            .find(|descriptor| surface_descriptor_matches_key(descriptor, key));
+        match descriptor {
+            Some(descriptor) => {
+                let title = if descriptor.title().is_empty() {
+                    SharedString::from(descriptor.plugin_name().to_owned())
+                } else {
+                    SharedString::from(descriptor.title().to_owned())
+                };
+                (
+                    title,
+                    SharedString::from(descriptor.plugin_name().to_owned()),
+                )
+            }
+            None => (
+                SharedString::from(key.plugin_id.as_str().to_owned()),
+                SharedString::from(key.plugin_id.as_str().to_owned()),
+            ),
+        }
+    }
+
+    fn render_active_surfaces(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut keys = Vec::new();
+        if let Some(key) = self.open_sidebar_surface.as_ref() {
+            keys.push(key.clone());
+        }
+        if let Some(key) = self.open_message_surface.as_ref()
+            && self.open_sidebar_surface.as_ref() != Some(key)
+        {
+            keys.push(key.clone());
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let mut column = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
+            .px(theme.style.space.panel_padding)
+            .pt(theme.style.space.panel_padding);
+        for key in &keys {
+            column = column.child(self.render_surface_panel(key, window, cx));
+        }
+        Some(column.into_any_element())
+    }
+
+    fn render_surface_panel(
+        &self,
+        key: &SurfaceKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let (title, plugin_name) = self.surface_title(key);
+        let token = key.token();
+        let close_panel = self.self_weak.clone();
+        let close_key = key.clone();
+        let close = IconButton::new(
+            ElementId::Name(format!("agent-plugin-surface-close-{token}").into()),
+            concept(Concept::Close),
+            t!("agent.plugin.surface_close"),
+        )
+        .with_size(Size::Small)
+        .on_click(move |_, _, cx| {
+            if let Some(panel) = close_panel.upgrade() {
+                panel.update(cx, |panel, cx| panel.close_surface(&close_key, cx));
+            }
+        });
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(
+                Icon::new(concept(Concept::Plugins))
+                    .with_size(Size::Small)
+                    .text_color(theme.colors.text.secondary),
+            )
+            .child(
+                typography(div().min_w_0().truncate(), TypographyRole::Control, size, cx)
+                    .text_color(theme.colors.text.primary)
+                    .child(title),
+            )
+            .when(!plugin_name.is_empty(), |row| {
+                row.child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(SharedString::from(
+                        t!(
+                            "agent.plugin.surface_from",
+                            plugin = plugin_name.as_str()
+                        )
+                        .into_owned(),
+                    )),
+                )
+            })
+            .child(div().ml_auto().child(close));
+        div()
+            .id(ElementId::Name(format!("agent-plugin-surface-{token}").into()))
+            .w_full()
+            .min_w_0()
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(theme.style.space.panel_padding)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.control_gap)
+                            .child(header)
+                            .child(self.render_surface_body(key, window, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_surface_body(
+        &self,
+        key: &SurfaceKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let entry = self.surface_entries.get(key);
+        if let Some(error) = entry.and_then(|entry| entry.error.clone()) {
+            return self.render_surface_error(key, error, cx);
+        }
+        let loading = entry.is_none_or(|entry| {
+            entry.loading
+                || entry
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.busy() && view.tree().is_none())
+        });
+        if let Some(entry) = entry
+            && let Some(view) = entry.view.as_ref()
+        {
+            if view.tree().is_none() {
+                if let Some(error) = view.error() {
+                    return self.render_surface_error(
+                        key,
+                        SharedString::from(error.to_owned()),
+                        cx,
+                    );
+                }
+                if loading || view.busy() {
+                    return surface_loading_row(cx);
+                }
+                return surface_empty_caption(cx);
+            }
+            let mut column = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap);
+            if let Some(error) = view.error() {
+                column = column.child(
+                    InlineAlert::new(
+                        ElementId::Name(
+                            format!("agent-plugin-surface-plugin-error-{}", key.token()).into(),
+                        ),
+                        SharedString::from(error.to_owned()),
+                    )
+                    .tone(StatusTone::Danger),
+                );
+            }
+            if loading {
+                column = column.child(surface_loading_row(cx));
+            }
+            if let Some(tree) = view.tree() {
+                let enabled = !loading && !view.busy();
+                let sink = surface_event_sink(self.self_weak.clone(), key.clone());
+                let resolver = |label: &str| resolve_surface_label(label);
+                column = column.child(plugin_ui::render_ui_tree(
+                    &key.plugin_id,
+                    tree,
+                    view.revision(),
+                    &entry.inputs,
+                    enabled,
+                    window,
+                    cx,
+                    &resolver,
+                    sink,
+                ));
+            }
+            return column.into_any_element();
+        }
+        if loading {
+            surface_loading_row(cx)
+        } else {
+            surface_empty_caption(cx)
+        }
+    }
+
+    fn render_surface_error(
+        &self,
+        key: &SurfaceKey,
+        message: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let token = key.token();
+        let panel = self.self_weak.clone();
+        let retry_key = key.clone();
+        let retry = action_button(
+            ElementId::Name(format!("agent-plugin-surface-retry-{token}").into()),
+            true,
+            cx,
+        )
+        .small()
+        .label(t!("shell.action.retry").into_owned())
+        .on_click(move |_, _, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.request_surface_render(retry_key.clone(), cx);
+                });
+            }
+        });
+        InlineAlert::new(
+            ElementId::Name(format!("agent-plugin-surface-error-{token}").into()),
+            message,
+        )
+        .tone(StatusTone::Danger)
+        .title(t!("agent.plugin.surface_unavailable").into_owned())
+        .action(retry)
+        .into_any_element()
+    }
+
     fn render_plugin_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = &self.plugin_session;
+        let applied_overlays = self
+            .plugin_audit
+            .overlays
+            .iter()
+            .filter(|overlay| overlay.applied)
+            .collect::<Vec<_>>();
+        let applied_params = self
+            .plugin_audit
+            .param_adjustments
+            .iter()
+            .filter(|adjustment| adjustment.applied)
+            .collect::<Vec<_>>();
+        let replays = self
+            .plugin_audit
+            .replays
+            .iter()
+            .filter(|replay| replay.outcome == "replayed")
+            .collect::<Vec<_>>();
+        let has_extra_usage = !self.plugin_audit.retries.is_empty()
+            || self.plugin_audit.extra_input_tokens > 0
+            || self.plugin_audit.extra_output_tokens > 0;
         if session.participants.is_empty()
             && session.replace_all.is_none()
             && session.dropped.is_empty()
+            && applied_overlays.is_empty()
+            && applied_params.is_empty()
+            && replays.is_empty()
+            && !has_extra_usage
         {
             return None;
         }
@@ -8298,6 +9219,249 @@ impl AgentPanel {
                 .tone(StatusTone::Warning),
             );
         }
+        for overlay in applied_overlays {
+            let key = overlay_disclosure_key(overlay);
+            let disclosure_id =
+                ElementId::Name(format!("agent-plugin-overlay-{key}").into());
+            let badge_id =
+                ElementId::Name(format!("agent-plugin-overlay-badge-{key}").into());
+            let label = SharedString::from(
+                t!(
+                    "agent.plugin.overlay_modified",
+                    plugin = overlay.plugin_id.as_str()
+                )
+                .into_owned(),
+            );
+            let summary = h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    StatusBadge::new(StatusTone::Info, label)
+                        .variant(StatusBadgeVariant::Soft)
+                        .id(badge_id),
+                );
+            let edits = crate::format::integer(
+                i64::try_from(overlay.edits_count).unwrap_or(i64::MAX),
+            );
+            let inserted = crate::format::integer(
+                i64::try_from(overlay.inserted_count).unwrap_or(i64::MAX),
+            );
+            let before = if overlay.tools_before.is_empty() {
+                t!("agent.plugin.none").into_owned()
+            } else {
+                overlay.tools_before.join(", ")
+            };
+            let after = if overlay.tools_after.is_empty() {
+                t!("agent.plugin.none").into_owned()
+            } else {
+                overlay.tools_after.join(", ")
+            };
+            let tools = t!(
+                "agent.plugin.overlay_tools_transition",
+                before = before.as_str(),
+                after = after.as_str()
+            )
+            .into_owned();
+            let dropped_tool_messages = if overlay.drop_tool_messages {
+                t!("agent.plugin.yes").into_owned()
+            } else {
+                t!("agent.plugin.no").into_owned()
+            };
+            let repairs = if overlay.repairs.is_empty() {
+                t!("agent.plugin.none").into_owned()
+            } else {
+                overlay.repairs.join(", ")
+            };
+            let base_digest = short_digest_text(overlay.base_sha256.as_ref());
+            let effective_digest = short_digest_text(overlay.effective_sha256.as_ref());
+            let details = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .pt(theme.style.space.control_gap)
+                .child(plugin_audit_detail_row(
+                    SharedString::from(t!("agent.plugin.overlay_edits").into_owned()),
+                    SharedString::from(edits),
+                    cx,
+                ))
+                .child(plugin_audit_detail_row(
+                    SharedString::from(t!("agent.plugin.overlay_inserted").into_owned()),
+                    SharedString::from(inserted),
+                    cx,
+                ))
+                .child(plugin_audit_detail_row(
+                    SharedString::from(t!("agent.plugin.overlay_tools").into_owned()),
+                    SharedString::from(tools),
+                    cx,
+                ))
+                .child(plugin_audit_detail_row(
+                    SharedString::from(
+                        t!("agent.plugin.overlay_drop_tool_messages").into_owned(),
+                    ),
+                    SharedString::from(dropped_tool_messages),
+                    cx,
+                ))
+                .child(plugin_audit_detail_row(
+                    SharedString::from(t!("agent.plugin.overlay_repairs").into_owned()),
+                    SharedString::from(repairs),
+                    cx,
+                ))
+                .child(plugin_audit_detail_row(
+                    SharedString::from(
+                        t!("agent.plugin.overlay_base_digest").into_owned(),
+                    ),
+                    base_digest,
+                    cx,
+                ))
+                .child(plugin_audit_detail_row(
+                    SharedString::from(
+                        t!("agent.plugin.overlay_effective_digest").into_owned(),
+                    ),
+                    effective_digest,
+                    cx,
+                ));
+            let expanded = self.expanded_overlays.contains(&key);
+            let panel = self.self_weak.clone();
+            let toggle_key = key.clone();
+            column = column.child(
+                Disclosure::new(disclosure_id)
+                    .bordered(true)
+                    .with_size(Size::Small)
+                    .expanded(expanded)
+                    .on_change(move |expanded, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                if *expanded {
+                                    panel.expanded_overlays.insert(toggle_key.clone());
+                                } else {
+                                    panel.expanded_overlays.remove(&toggle_key);
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .summary(summary)
+                    .child(details),
+            );
+        }
+        for adjustment in applied_params {
+            let key = format!(
+                "{}-{}-{}",
+                adjustment.plugin_id, adjustment.request_id, adjustment.id
+            );
+            let label = SharedString::from(
+                t!(
+                    "agent.plugin.param_adjusted",
+                    plugin = adjustment.plugin_id.as_str()
+                )
+                .into_owned(),
+            );
+            let requested = json_value_text(&adjustment.requested_value);
+            let effective = json_value_text(&adjustment.effective_value);
+            let mut detail = t!(
+                "agent.plugin.param_detail",
+                id = adjustment.id.as_str(),
+                requested = requested.as_str(),
+                effective = effective.as_str()
+            )
+            .into_owned();
+            if adjustment.clamped {
+                detail.push_str(" · ");
+                detail.push_str(&t!("agent.plugin.param_clamped"));
+            }
+            column = column.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        StatusBadge::new(StatusTone::Info, label)
+                            .variant(StatusBadgeVariant::Soft)
+                            .id(ElementId::Name(
+                                format!("agent-plugin-param-badge-{key}").into(),
+                            )),
+                    )
+                    .child(
+                        typography(
+                            div().min_w_0().whitespace_normal(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.secondary)
+                        .child(SharedString::from(detail)),
+                    ),
+            );
+        }
+        for replay in replays {
+            let key = format!(
+                "{}-{}-{}",
+                replay.plugin_id, replay.request_id, replay.attempt
+            );
+            column = column.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        StatusBadge::new(
+                            StatusTone::Info,
+                            SharedString::from(t!("agent.plugin.replayed_badge").into_owned()),
+                        )
+                        .variant(StatusBadgeVariant::Soft)
+                        .id(ElementId::Name(
+                            format!("agent-plugin-replay-{key}").into(),
+                        )),
+                    )
+                    .child(
+                        typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(replay.plugin_id.clone())),
+                    ),
+            );
+        }
+        if has_extra_usage {
+            let input = crate::format::tokens(self.plugin_audit.extra_input_tokens);
+            let output = crate::format::tokens(self.plugin_audit.extra_output_tokens);
+            let retry_count = self.plugin_audit.retries.len();
+            let label = SharedString::from(
+                t!(
+                    "agent.plugin.extra_usage",
+                    count = retry_count,
+                    input = input.as_str(),
+                    output = output.as_str()
+                )
+                .into_owned(),
+            );
+            let latest_attempt = self
+                .plugin_audit
+                .retries
+                .iter()
+                .map(|retry| retry.attempt)
+                .max()
+                .unwrap_or(0);
+            let tip = SharedString::from(
+                t!("agent.plugin.retrying", attempt = latest_attempt).into_owned(),
+            );
+            column = column.child(
+                h_flex()
+                    .id("agent-plugin-extra-usage")
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .child(
+                        StatusBadge::new(StatusTone::Warning, label)
+                            .variant(StatusBadgeVariant::Soft)
+                            .id("agent-plugin-extra-usage-badge"),
+                    ),
+            );
+        }
         Some(column.into_any_element())
     }
 
@@ -8345,6 +9509,69 @@ impl AgentPanel {
         );
         Some(div().px_3().pb_2().child(alert).into_any_element())
     }
+}
+
+fn overlay_disclosure_key(overlay: &app::PluginOverlayBadgeView) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        overlay.plugin_id, overlay.request_id, overlay.attempt, overlay.build
+    )
+}
+
+fn surface_descriptor_matches_key(
+    descriptor: &app::AssistantSurfaceDescriptor,
+    key: &SurfaceKey,
+) -> bool {
+    descriptor.plugin_id() == key.plugin_id.as_str()
+        && descriptor.surface_id() == key.surface_id.as_str()
+        && descriptor.slot() == key.slot
+}
+
+fn json_value_text(value: &serde_json::Value) -> SharedString {
+    SharedString::from(
+        serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned()),
+    )
+}
+
+fn short_digest_text(digest: Option<&String>) -> SharedString {
+    match digest {
+        Some(digest) if !digest.is_empty() => {
+            SharedString::from(digest.chars().take(12).collect::<String>())
+        }
+        _ => SharedString::from(t!("agent.plugin.none").into_owned()),
+    }
+}
+
+fn plugin_audit_detail_row(
+    label: SharedString,
+    value: SharedString,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let gap = theme.style.space.control_gap * 2.;
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .justify_between()
+        .gap(gap)
+        .child(
+            typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(label),
+        )
+        .child(
+            typography(
+                div().min_w_0().whitespace_normal(),
+                TypographyRole::Metadata,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.primary)
+            .child(value),
+        )
+        .into_any_element()
 }
 
 fn plugin_drop_message(dropped: &app::PluginPromptDropView) -> String {
@@ -8721,6 +9948,59 @@ fn render_message_actions(
         }
         button
     });
+    let plugin_actions = panel
+        .upgrade()
+        .map(|panel| {
+            let panel_state = panel.read(cx);
+            panel_state
+                .message_surfaces
+                .iter()
+                .filter_map(|descriptor| {
+                    let key = surface_key_for_descriptor(descriptor, Some(entry_id.to_string()))?;
+                    let label = if descriptor.title().is_empty() {
+                        SharedString::from(descriptor.plugin_name().to_owned())
+                    } else {
+                        SharedString::from(descriptor.title().to_owned())
+                    };
+                    let title: &str = label.as_ref();
+                    let tooltip = SharedString::from(
+                        t!(
+                            "agent.plugin.surface_action_tooltip",
+                            title = title,
+                            plugin = descriptor.plugin_name()
+                        )
+                        .into_owned(),
+                    );
+                    let active = panel_state.open_message_surface.as_ref() == Some(&key);
+                    Some((key, active, label, tooltip))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let plugin_buttons = plugin_actions
+        .into_iter()
+        .map(|(key, active, label, tooltip)| {
+            let click_panel = (*panel).clone();
+            let click_key = key.clone();
+            let id =
+                ElementId::Name(format!("agent-surface-action-{}-{entry_id}", key.token()).into());
+            let mut button = IconButton::new(id, concept(Concept::Plugins), label)
+                .with_size(Size::Small)
+                .selected(active)
+                .tooltip(tooltip)
+                .on_click(move |_, _, cx| {
+                    if let Some(panel) = click_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.toggle_message_surface(click_key.clone(), cx);
+                        });
+                    }
+                });
+            if !always {
+                button = button.reveal_on_hover(group.clone());
+            }
+            button.into_any_element()
+        })
+        .collect::<Vec<_>>();
     let mut fork = IconButton::new(
         ElementId::Name(format!("agent-fork-{entry_id}").into()),
         concept(Concept::Fork),
@@ -8747,6 +10027,7 @@ fn render_message_actions(
         .child(copy)
         .when_some(rewind_button, |row, button| row.child(button))
         .child(fork)
+        .children(plugin_buttons)
         .into_any_element()
 }
 
@@ -9542,6 +10823,40 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     panel.update(cx, |_, cx| cx.emit(OpenSkill(path.to_owned())));
                 }
             });
+            let plugin_rewrite = panel.upgrade().and_then(|panel_entity| {
+                let (rewrite, show_rewritten) = {
+                    let panel_state = panel_entity.read(cx);
+                    let rewrite = panel_state
+                        .plugin_audit
+                        .tool_rewrites
+                        .iter()
+                        .rev()
+                        .find(|rewrite| rewrite.tool_call_id == call.id)?
+                        .clone();
+                    (
+                        rewrite,
+                        panel_state.tool_rewrite_rewritten.contains(&call.id),
+                    )
+                };
+                let toggle_panel = (*panel).clone();
+                let tool_call_id = call.id.clone();
+                let on_toggle: Rc<dyn Fn(&mut Window, &mut App)> =
+                    Rc::new(move |_window, cx| {
+                        if let Some(panel) = toggle_panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.toggle_tool_rewrite(&tool_call_id, cx);
+                            });
+                        }
+                    });
+                Some(cards::ToolRewriteDisplay {
+                    tool_call_id: call.id.clone(),
+                    plugin_id: rewrite.plugin_id,
+                    original_text: rewrite.original_text,
+                    rewritten_text: rewrite.rewritten_text,
+                    show_rewritten,
+                    on_toggle,
+                })
+            });
             cards::render_tool_call(
                 call,
                 row.presentation(),
@@ -9549,6 +10864,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 &weak,
                 Some(open_skill),
                 Some(selection),
+                plugin_rewrite,
                 cx,
             )
         }
@@ -10073,6 +11389,7 @@ impl Render for AgentPanel {
         let rewind = self.render_rewind_banner(cx);
         let queue = self.render_queue(cx);
         let plugin_notices = self.render_plugin_notices(cx);
+        let active_surfaces = self.render_active_surfaces(window, cx);
 
         v_flex()
             .size_full()
@@ -10094,6 +11411,7 @@ impl Render for AgentPanel {
             })
             .child(self.render_header(cx))
             .children(plugin_notices)
+            .children(active_surfaces)
             .child(self.viewport.clone())
             .children(self.render_interactions(window, cx))
             .children(activity)
