@@ -20,14 +20,19 @@ use crate::design::dialog::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, SectionHeader,
-    SettingRow, StatusBadge, StatusTone, Surface, SwitchField, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, InputField,
+    SectionHeader, SettingRow, StatusBadge, StatusBadgeVariant, StatusTone, Surface, SwitchField,
+    action_button, typography,
 };
+use crate::format;
 use crate::i18n::localize_error;
 use crate::plugin_ui;
 use crate::shell::root::{Navigate, Route};
 use crate::state::app_state::PluginAvailability;
 use crate::state::{AppState, AppStateEvent};
+
+const MIN_MAX_SYSTEM_PROMPT_CHARS: usize = 8_000;
+const MAX_MAX_SYSTEM_PROMPT_CHARS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PluginPageLoad {
@@ -232,6 +237,86 @@ fn assistant_uses_hook(view: &app::PluginAssistantView) -> bool {
         .any(|state| assistant_contribution_uses_hook(state.kind()))
 }
 
+fn assistant_uses_runtime(view: &app::PluginAssistantView) -> bool {
+    view.contributions().iter().any(|state| match state.kind() {
+        app::AssistantContribution::Sections
+        | app::AssistantContribution::ReplaceAll
+        | app::AssistantContribution::Request
+        | app::AssistantContribution::StreamGate
+        | app::AssistantContribution::ToolResults => true,
+        app::AssistantContribution::Skills
+        | app::AssistantContribution::Teams
+        | app::AssistantContribution::Tools
+        | app::AssistantContribution::Commands
+        | app::AssistantContribution::BeforeTurn
+        | app::AssistantContribution::AfterAssistant
+        | app::AssistantContribution::Surfaces => false,
+    })
+}
+
+fn assistant_declares_permission(summary: &app::InstalledPlugin, permission: &str) -> bool {
+    summary
+        .permissions()
+        .iter()
+        .any(|declared| declared == permission)
+}
+
+fn assistant_runtime_status_copy(
+    status: &app::PluginAssistantHookStatus,
+) -> (StatusTone, &'static str) {
+    match status {
+        app::PluginAssistantHookStatus::Active => (
+            StatusTone::Success,
+            "plugins.assistant.runtime.active",
+        ),
+        app::PluginAssistantHookStatus::Inactive => (
+            StatusTone::Neutral,
+            "plugins.assistant.runtime.inactive",
+        ),
+        app::PluginAssistantHookStatus::Faulted { .. } => (
+            StatusTone::Danger,
+            "plugins.assistant.runtime.faulted",
+        ),
+        app::PluginAssistantHookStatus::ResourceLimited => (
+            StatusTone::Warning,
+            "plugins.assistant.runtime.resource_limited",
+        ),
+        _ => (
+            StatusTone::Neutral,
+            "plugins.assistant.runtime.inactive",
+        ),
+    }
+}
+
+fn clamp_system_prompt_chars(value: usize) -> usize {
+    value.clamp(MIN_MAX_SYSTEM_PROMPT_CHARS, MAX_MAX_SYSTEM_PROMPT_CHARS)
+}
+
+fn parse_system_prompt_chars(value: &str) -> Option<usize> {
+    value
+        .trim()
+        .replace([',', '_'], "")
+        .parse::<usize>()
+        .ok()
+        .map(clamp_system_prompt_chars)
+}
+
+fn format_policy_limit_bytes(effective: u64, hard: u64) -> SharedString {
+    SharedString::from(format!(
+        "{} / {}",
+        format::size(effective),
+        format::size(hard)
+    ))
+}
+
+fn format_policy_limit_chars(effective: u32, hard: u32) -> SharedString {
+    SharedString::from(format!(
+        "{} / {}",
+        format::integer(i64::from(effective)),
+        format::integer(i64::from(hard))
+    ))
+}
+
 fn assistant_hook_status_copy(
     status: &app::PluginAssistantHookStatus,
 ) -> (StatusTone, &'static str, &'static str, bool) {
@@ -292,6 +377,10 @@ pub struct PluginsSettingsPage {
     assistant_busy: bool,
     assistant_order_busy: bool,
     assistant_error: Option<PluginPageError>,
+    max_system_prompt_chars: usize,
+    max_system_prompt_chars_input: Entity<InputState>,
+    max_system_prompt_chars_busy: bool,
+    max_system_prompt_chars_error: Option<PluginPageError>,
     page_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     window_handle: Option<AnyWindowHandle>,
@@ -301,6 +390,13 @@ pub struct PluginsSettingsPage {
 impl PluginsSettingsPage {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_focus = cx.focus_handle().tab_stop(true);
+        let max_system_prompt_chars = clamp_system_prompt_chars(
+            app_state.read(cx).handle().max_system_prompt_chars(),
+        );
+        let max_system_prompt_chars_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(format::integer(max_system_prompt_chars as i64))
+        });
         let mut page = Self {
             app_state: app_state.clone(),
             selected: None,
@@ -324,6 +420,10 @@ impl PluginsSettingsPage {
             assistant_busy: false,
             assistant_order_busy: false,
             assistant_error: None,
+            max_system_prompt_chars,
+            max_system_prompt_chars_input,
+            max_system_prompt_chars_busy: false,
+            max_system_prompt_chars_error: None,
             page_focus,
             restore_focus: None,
             window_handle: Some(window.window_handle()),
@@ -331,71 +431,105 @@ impl PluginsSettingsPage {
         };
         page.sync_row_focus(cx);
         page.refresh_assistant_order(cx);
+        let prompt_budget_input = page.max_system_prompt_chars_input.clone();
+        page._subscriptions.push(
+            cx.subscribe_in(
+                &prompt_budget_input,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.apply_max_system_prompt_chars(cx);
+                    }
+                    InputEvent::Change => {
+                        if this.max_system_prompt_chars_error.is_some() {
+                            this.max_system_prompt_chars_error = None;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            ),
+        );
         page._subscriptions.push(
             cx.subscribe(
                 &app_state,
-                |this, _, event: &AppStateEvent, cx| match event {
-                    AppStateEvent::PluginsChanged | AppStateEvent::SnapshotReplaced => {
-                        this.sync_row_focus(cx);
-                        let selected_active = this.selected.as_ref().is_some_and(|selected| {
-                            this.app_state
-                                .read(cx)
-                                .plugins()
-                                .iter()
-                                .any(|plugin| plugin.plugin() == selected && plugin.enabled())
-                        });
-                        if this.selected.is_some() && !selected_active {
-                            this.clear(cx);
-                        } else if matches!(event, AppStateEvent::SnapshotReplaced)
-                            && this.selected.is_some()
-                            && this.pending.is_none()
-                        {
-                            this.reload(cx);
-                        }
-                        this.refresh_assistant_view(cx);
-                        this.refresh_assistant_order(cx);
-                        cx.notify();
+                |this, _, event: &AppStateEvent, cx| {
+                    if matches!(
+                        event,
+                        AppStateEvent::PluginsChanged
+                            | AppStateEvent::SnapshotReplaced
+                            | AppStateEvent::PluginSettingsChanged { .. }
+                            | AppStateEvent::PluginActivityChanged { .. }
+                            | AppStateEvent::SettingsChanged
+                    ) {
+                        this.refresh_max_system_prompt_chars(cx);
                     }
-                    AppStateEvent::PluginSettingsChanged { plugin } => {
-                        if this.selected.as_ref() == Some(plugin) && this.pending.is_none() {
-                            this.reload(cx);
+                    match event {
+                        AppStateEvent::PluginsChanged | AppStateEvent::SnapshotReplaced => {
+                            this.sync_row_focus(cx);
+                            let selected_active = this.selected.as_ref().is_some_and(|selected| {
+                                this.app_state
+                                    .read(cx)
+                                    .plugins()
+                                    .iter()
+                                    .any(|plugin| {
+                                        plugin.plugin() == selected && plugin.enabled()
+                                    })
+                            });
+                            if this.selected.is_some() && !selected_active {
+                                this.clear(cx);
+                            } else if matches!(event, AppStateEvent::SnapshotReplaced)
+                                && this.selected.is_some()
+                                && this.pending.is_none()
+                            {
+                                this.reload(cx);
+                            }
+                            this.refresh_assistant_view(cx);
+                            this.refresh_assistant_order(cx);
+                            cx.notify();
                         }
-                        this.refresh_assistant_view(cx);
-                        this.refresh_assistant_order(cx);
-                        cx.notify();
-                    }
-                    AppStateEvent::PluginActivityChanged {
-                        plugin,
-                        reload_settings,
-                    } => {
-                        if *reload_settings && this.selected.as_ref() == Some(plugin) {
-                            this.reload(cx);
+                        AppStateEvent::PluginSettingsChanged { plugin } => {
+                            if this.selected.as_ref() == Some(plugin) && this.pending.is_none() {
+                                this.reload(cx);
+                            }
+                            this.refresh_assistant_view(cx);
+                            this.refresh_assistant_order(cx);
+                            cx.notify();
                         }
-                        this.refresh_assistant_view(cx);
-                        this.refresh_assistant_order(cx);
-                        cx.notify();
-                    }
-                    AppStateEvent::SettingsChanged => {
-                        if this.selected.is_some() && rust_i18n::locale().to_string() != this.locale
-                        {
-                            this.reload(cx);
+                        AppStateEvent::PluginActivityChanged {
+                            plugin,
+                            reload_settings,
+                        } => {
+                            if *reload_settings && this.selected.as_ref() == Some(plugin) {
+                                this.reload(cx);
+                            }
+                            this.refresh_assistant_view(cx);
+                            this.refresh_assistant_order(cx);
+                            cx.notify();
                         }
-                        cx.notify();
+                        AppStateEvent::SettingsChanged => {
+                            if this.selected.is_some()
+                                && rust_i18n::locale().to_string() != this.locale
+                            {
+                                this.reload(cx);
+                            }
+                            cx.notify();
+                        }
+                        AppStateEvent::ProjectChanged
+                        | AppStateEvent::ProjectsListChanged
+                        | AppStateEvent::DocumentChanged
+                        | AppStateEvent::TasksUpdated
+                        | AppStateEvent::PendingInteractionsUpdated
+                        | AppStateEvent::ExternalChange { .. }
+                        | AppStateEvent::CapabilitiesChanged
+                        | AppStateEvent::LocalModelsChanged
+                        | AppStateEvent::UpdateChanged
+                        | AppStateEvent::RepositoryChanged
+                        | AppStateEvent::TrashChanged
+                        | AppStateEvent::PluginNodeStatusChanged { .. }
+                        | AppStateEvent::SessionOpenRequested
+                        | AppStateEvent::OpenGenerationNode => {}
                     }
-                    AppStateEvent::ProjectChanged
-                    | AppStateEvent::ProjectsListChanged
-                    | AppStateEvent::DocumentChanged
-                    | AppStateEvent::TasksUpdated
-                    | AppStateEvent::PendingInteractionsUpdated
-                    | AppStateEvent::ExternalChange { .. }
-                    | AppStateEvent::CapabilitiesChanged
-                    | AppStateEvent::LocalModelsChanged
-                    | AppStateEvent::UpdateChanged
-                    | AppStateEvent::RepositoryChanged
-                    | AppStateEvent::TrashChanged
-                    | AppStateEvent::PluginNodeStatusChanged { .. }
-                    | AppStateEvent::SessionOpenRequested
-                    | AppStateEvent::OpenGenerationNode => {}
                 },
             ),
         );
@@ -476,6 +610,7 @@ impl PluginsSettingsPage {
         self.assistant_error = None;
         self.load = PluginPageLoad::Loading;
         self.clear_inputs();
+        self.refresh_max_system_prompt_chars(cx);
         self.refresh_assistant_view(cx);
         if has_settings_page {
             self.reload(cx);
@@ -1161,6 +1296,195 @@ impl PluginsSettingsPage {
         .detach();
     }
 
+    fn sync_max_system_prompt_chars_input(&mut self, cx: &mut Context<Self>) {
+        let Some(window_handle) = self.window_handle else {
+            return;
+        };
+        let input = self.max_system_prompt_chars_input.clone();
+        let value = format::integer(self.max_system_prompt_chars as i64);
+        if let Err(error) = window_handle.update(cx, |_, window, cx| {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }) {
+            logging::warn!(reason = ?error, "plugin prompt budget window unavailable");
+        }
+    }
+
+    fn refresh_max_system_prompt_chars(&mut self, cx: &mut Context<Self>) {
+        let value =
+            clamp_system_prompt_chars(self.app_state.read(cx).handle().max_system_prompt_chars());
+        if value == self.max_system_prompt_chars {
+            return;
+        }
+        self.max_system_prompt_chars = value;
+        self.sync_max_system_prompt_chars_input(cx);
+        cx.notify();
+    }
+
+    fn apply_max_system_prompt_chars(&mut self, cx: &mut Context<Self>) {
+        if self.max_system_prompt_chars_busy {
+            return;
+        }
+        let raw = self
+            .max_system_prompt_chars_input
+            .read(cx)
+            .value()
+            .to_string();
+        let Some(value) = parse_system_prompt_chars(&raw) else {
+            self.max_system_prompt_chars_error = Some(PluginPageError {
+                message: t!(
+                    "models.media.number_range",
+                    minimum = format::integer(MIN_MAX_SYSTEM_PROMPT_CHARS as i64),
+                    maximum = format::integer(MAX_MAX_SYSTEM_PROMPT_CHARS as i64)
+                )
+                .into_owned()
+                .into(),
+                detail: None,
+            });
+            cx.notify();
+            return;
+        };
+        let Some(window_handle) = self.window_handle else {
+            logging::warn!("plugin prompt budget save requested without a window");
+            return;
+        };
+        self.max_system_prompt_chars_busy = true;
+        self.max_system_prompt_chars_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle.set_max_system_prompt_chars(value).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
+                this.update(cx, |page, cx| {
+                    page.max_system_prompt_chars_busy = false;
+                    match result {
+                        Ok(saved) => {
+                            page.max_system_prompt_chars = clamp_system_prompt_chars(saved);
+                            page.max_system_prompt_chars_error = None;
+                            let value = format::integer(page.max_system_prompt_chars as i64);
+                            page.max_system_prompt_chars_input.update(cx, |input, cx| {
+                                input.set_value(value, window, cx);
+                            });
+                        }
+                        Err(error) => {
+                            page.max_system_prompt_chars_error =
+                                Some(PluginPageError::from_app(&error));
+                        }
+                    }
+                    cx.notify();
+                });
+            }) {
+                logging::warn!(reason = ?error, "plugin prompt budget window unavailable");
+            }
+        })
+        .detach();
+    }
+
+    fn finish_assistant_option(
+        &mut self,
+        plugin: &app::PluginId,
+        result: Result<(), app::AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.assistant_busy = false;
+        match result {
+            Ok(()) => {
+                if self.selected.as_ref() == Some(plugin) {
+                    self.refresh_assistant_view(cx);
+                    self.assistant_error = None;
+                }
+            }
+            Err(error) => {
+                if self.selected.as_ref() == Some(plugin) {
+                    self.assistant_error = Some(PluginPageError::from_app(&error));
+                } else {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "plugin assistant option update failed"
+                    );
+                }
+            }
+        }
+    }
+
+    fn set_assistant_retry_enabled(
+        &mut self,
+        plugin: app::PluginId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.assistant_busy {
+            return;
+        }
+        self.assistant_busy = true;
+        self.assistant_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .set_plugin_assistant_retry_enabled(plugin.as_str().to_owned(), enabled)
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    page.finish_assistant_option(&plugin, result, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn set_assistant_policy_enabled(
+        &mut self,
+        plugin: app::PluginId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.assistant_busy {
+            return;
+        }
+        self.assistant_busy = true;
+        self.assistant_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .set_plugin_assistant_policy_enabled(plugin.as_str().to_owned(), enabled)
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    page.finish_assistant_option(&plugin, result, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reset_assistant_policy_limits(&mut self, plugin: app::PluginId, cx: &mut Context<Self>) {
+        if self.assistant_busy {
+            return;
+        }
+        self.assistant_busy = true;
+        self.assistant_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .reset_plugin_policy_limits(plugin.as_str().to_owned())
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    page.finish_assistant_option(&plugin, result, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn availability_alert(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.app_state.read(cx).plugin_availability() {
             PluginAvailability::Unavailable(_) => Some(
@@ -1297,7 +1621,10 @@ impl PluginsSettingsPage {
                 &error,
             ));
         }
-        content = content.child(media_tools);
+        content = content
+            .child(self.render_max_system_prompt_chars_section(cx))
+            .child(self.render_workspace_denylist_section(cx))
+            .child(media_tools);
         self.draw_error_alert(content, cx)
     }
 
@@ -1396,6 +1723,95 @@ impl PluginsSettingsPage {
                             .description(t!("settings.plugins.assistant_order.description")),
                     )
                     .child(list),
+            )
+            .into_any_element()
+    }
+
+    fn render_max_system_prompt_chars_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let error = self.max_system_prompt_chars_error.clone();
+        let apply = action_button(
+            "settings-plugins-prompt-budget-apply",
+            !self.max_system_prompt_chars_busy,
+            cx,
+        )
+        .label(t!("plugins.assistant.prompt_budget.apply"))
+        .on_click(cx.listener(|this, _, _, cx| this.apply_max_system_prompt_chars(cx)));
+        let input = InputField::new(&self.max_system_prompt_chars_input)
+            .id("settings-plugins-prompt-budget-input")
+            .invalid(error.is_some())
+            .aria_label(t!("plugins.assistant.prompt_budget.heading").into_owned());
+        div()
+            .id("settings-plugins-prompt-budget")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .child(
+                Surface::new()
+                    .padding(theme.style.space.panel_padding)
+                    .gap(theme.style.space.section_gap)
+                    .child(
+                        SectionHeader::new(t!("plugins.assistant.prompt_budget.heading"))
+                            .description(t!("plugins.assistant.prompt_budget.description")),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(div().flex_1().min_w_0().child(input))
+                            .child(apply),
+                    )
+                    .when_some(error, |card, error| {
+                        card.child(error_inline_alert(
+                            "settings-plugins-prompt-budget-error",
+                            &error,
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_workspace_denylist_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let patterns = self
+            .app_state
+            .read(cx)
+            .handle()
+            .default_sensitive_workspace_patterns();
+        let mut tags = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap(theme.style.space.control_gap);
+        for pattern in patterns {
+            let id = ElementId::Name(
+                format!("settings-plugins-workspace-pattern-{pattern}").into(),
+            );
+            tags = tags.child(
+                StatusBadge::new(
+                    StatusTone::Neutral,
+                    SharedString::from((*pattern).to_owned()),
+                )
+                .variant(StatusBadgeVariant::Soft)
+                .id(id),
+            );
+        }
+        div()
+            .id("settings-plugins-workspace-denylist")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .child(
+                Surface::new()
+                    .padding(theme.style.space.panel_padding)
+                    .gap(theme.style.space.section_gap)
+                    .child(
+                        SectionHeader::new(t!("plugins.assistant.workspace_denylist.heading"))
+                            .description(t!("plugins.assistant.workspace_denylist.description")),
+                    )
+                    .child(tags),
             )
             .into_any_element()
     }
@@ -1556,7 +1972,42 @@ impl PluginsSettingsPage {
         let busy = self.assistant_busy;
         let page = cx.weak_entity();
         let uses_hook = assistant_uses_hook(view);
-        let total_rows = rows.len() + if uses_hook { 1 } else { 0 };
+        let uses_runtime = assistant_uses_runtime(view);
+        let has_retry =
+            assistant_declares_permission(summary, "assistant_retry") || view.retry_enabled();
+        let has_policy =
+            assistant_declares_permission(summary, "assistant_policy") || view.policy_enabled();
+        let show_policy_limits = has_policy || view.policy_limits().is_some();
+        let show_runtime = uses_runtime
+            || uses_hook
+            || has_retry
+            || has_policy
+            || show_policy_limits
+            || assistant_declares_permission(summary, "workspace_read")
+            || !rows.is_empty();
+        let has_reenable =
+            view.hook_status().is_faulted() || view.runtime_status().is_faulted();
+        let mut reenable = has_reenable.then(|| {
+            let page_weak = page.clone();
+            let reenable_plugin = plugin.clone();
+            action_button(
+                ElementId::Name(
+                    format!("settings-plugin-assistant-reenable-{}", plugin.as_str()).into(),
+                ),
+                !busy,
+                cx,
+            )
+            .label(t!("plugins.assistant.hook.re_enable"))
+            .on_click(move |_, _, cx| {
+                if let Some(page) = page_weak.upgrade() {
+                    page.update(cx, |page, cx| {
+                        page.re_enable_assistant_hooks(reenable_plugin.clone(), cx);
+                    });
+                }
+            })
+        });
+        let rows_below_contributions =
+            uses_hook || show_runtime || has_retry || has_policy || show_policy_limits;
         let mut list = v_flex().w_full().min_w_0();
         for (index, row) in rows.iter().enumerate() {
             let label = t!(row.label_key).into_owned();
@@ -1584,7 +2035,7 @@ impl PluginsSettingsPage {
                 .label(SharedString::from(label))
                 .description(SharedString::from(description))
                 .accessibility_label(accessibility_label)
-                .divider(index + 1 < total_rows)
+                .divider(index + 1 < rows.len() || rows_below_contributions)
                 .disabled(busy || !row.authorized)
                 .on_change(move |checked, window, cx| {
                     if let Some(page) = page_weak.upgrade() {
@@ -1605,7 +2056,7 @@ impl PluginsSettingsPage {
             list = list.child(switch);
         }
         if uses_hook {
-            let (tone, status_key, description_key, reenable) =
+            let (tone, status_key, description_key, _) =
                 assistant_hook_status_copy(view.hook_status());
             let status_badge = StatusBadge::new(tone, t!(status_key).into_owned()).id(
                 ElementId::Name(
@@ -1623,39 +2074,216 @@ impl PluginsSettingsPage {
                 .justify_end()
                 .gap(theme.style.space.control_gap)
                 .child(status_badge);
-            if reenable {
-                let page_weak = page.clone();
-                let reenable_plugin = plugin.clone();
-                let button = action_button(
-                    ElementId::Name(
-                        format!(
-                            "settings-plugin-assistant-reenable-{}",
-                            plugin.as_str()
-                        )
-                        .into(),
-                    ),
-                    !busy,
-                    cx,
-                )
-                .label(t!("plugins.assistant.hook.re_enable"))
-                .on_click(move |_, _, cx| {
+            control = control.when_some(reenable.take(), |control, button| control.child(button));
+            list = list.child(
+                SettingRow::new(t!("plugins.assistant.hook.title"))
+                    .description(t!(description_key).into_owned())
+                    .divider(show_runtime || has_retry || has_policy || show_policy_limits)
+                    .control(control),
+            );
+        }
+        if show_runtime {
+            let (tone, status_key) = assistant_runtime_status_copy(view.runtime_status());
+            let status_badge = StatusBadge::new(tone, t!(status_key).into_owned()).id(
+                ElementId::Name(
+                    format!(
+                        "settings-plugin-assistant-runtime-status-{}",
+                        plugin.as_str()
+                    )
+                    .into(),
+                ),
+            );
+            let mut control = h_flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(theme.style.space.control_gap)
+                .child(status_badge);
+            if !uses_hook {
+                control =
+                    control.when_some(reenable.take(), |control, button| control.child(button));
+            }
+            list = list.child(
+                SettingRow::new(t!("plugins.assistant.runtime.label"))
+                    .divider(has_retry || has_policy || show_policy_limits)
+                    .control(control),
+            );
+        }
+        if has_retry {
+            let switch_id = ElementId::NamedChild(
+                Arc::new(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("settings-plugin-assistant".into())),
+                    plugin.as_str().to_owned().into(),
+                )),
+                "retry".into(),
+            );
+            let retry_label = t!("plugins.assistant.retry_toggle.label").into_owned();
+            let retry_description = t!("plugins.assistant.retry_toggle.description").into_owned();
+            let accessibility_label =
+                SharedString::from(format!("{} {}", summary.name(), retry_label));
+            let page_weak = page.clone();
+            let retry_plugin = plugin.clone();
+            let switch = SwitchField::new(switch_id, view.retry_enabled())
+                .label(SharedString::from(retry_label))
+                .description(SharedString::from(retry_description))
+                .accessibility_label(accessibility_label)
+                .divider(has_policy || show_policy_limits)
+                .disabled(busy)
+                .on_change(move |checked, _, cx| {
                     if let Some(page) = page_weak.upgrade() {
                         page.update(cx, |page, cx| {
-                            page.re_enable_assistant_hooks(
-                                reenable_plugin.clone(),
+                            page.set_assistant_retry_enabled(retry_plugin.clone(), *checked, cx);
+                        });
+                    }
+                });
+            list = list.child(switch);
+        }
+        if has_policy {
+            let switch_id = ElementId::NamedChild(
+                Arc::new(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("settings-plugin-assistant".into())),
+                    plugin.as_str().to_owned().into(),
+                )),
+                "policy".into(),
+            );
+            let policy_label = t!("plugins.assistant.policy_toggle.label").into_owned();
+            let policy_description = t!("plugins.assistant.policy_toggle.description").into_owned();
+            let accessibility_label =
+                SharedString::from(format!("{} {}", summary.name(), policy_label));
+            let page_weak = page.clone();
+            let policy_plugin = plugin.clone();
+            let switch = SwitchField::new(switch_id, view.policy_enabled())
+                .label(SharedString::from(policy_label))
+                .description(SharedString::from(policy_description))
+                .accessibility_label(accessibility_label)
+                .divider(show_policy_limits)
+                .disabled(busy)
+                .on_change(move |checked, _, cx| {
+                    if let Some(page) = page_weak.upgrade() {
+                        page.update(cx, |page, cx| {
+                            page.set_assistant_policy_enabled(
+                                policy_plugin.clone(),
+                                *checked,
                                 cx,
                             );
                         });
                     }
                 });
-                control = control.child(button);
+            list = list.child(switch);
+        }
+        if show_policy_limits {
+            let limits = view.policy_limits().copied();
+            let page_weak = page.clone();
+            let reset_plugin = plugin.clone();
+            let reset = action_button(
+                ElementId::Name(
+                    format!(
+                        "settings-plugin-assistant-policy-limits-reset-{}",
+                        plugin.as_str()
+                    )
+                    .into(),
+                ),
+                !busy,
+                cx,
+            )
+            .label(t!("plugins.assistant.policy_limits.reset"))
+            .on_click(move |_, _, cx| {
+                if let Some(page) = page_weak.upgrade() {
+                    page.update(cx, |page, cx| {
+                        page.reset_assistant_policy_limits(reset_plugin.clone(), cx);
+                    });
+                }
+            });
+            let mut block = v_flex()
+                .id(ElementId::Name(
+                    format!(
+                        "settings-plugin-assistant-policy-limits-{}",
+                        plugin.as_str()
+                    )
+                    .into(),
+                ))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .pt(theme.style.space.control_gap)
+                .child(
+                    SectionHeader::new(t!("plugins.assistant.policy_limits.heading"))
+                        .trailing(reset),
+                );
+            if let Some(limits) = limits {
+                block = block.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            SettingRow::new(t!("plugins.policy_confirm.key.tool_output_bytes"))
+                                .divider(true)
+                                .control(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Control,
+                                        theme.style.default_size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(format_policy_limit_bytes(
+                                        limits.tool_output_bytes,
+                                        limits.hard_tool_output_bytes,
+                                    )),
+                                ),
+                        )
+                        .child(
+                            SettingRow::new(t!("plugins.policy_confirm.key.file_read_bytes"))
+                                .divider(true)
+                                .control(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Control,
+                                        theme.style.default_size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(format_policy_limit_bytes(
+                                        limits.file_read_bytes,
+                                        limits.hard_file_read_bytes,
+                                    )),
+                                ),
+                        )
+                        .child(
+                            SettingRow::new(t!(
+                                "plugins.policy_confirm.key.request_context_chars"
+                            ))
+                            .divider(false)
+                            .control(
+                                typography(
+                                    div(),
+                                    TypographyRole::Control,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(format_policy_limit_chars(
+                                    limits.request_context_chars,
+                                    limits.hard_request_context_chars,
+                                )),
+                            ),
+                        ),
+                );
+            } else {
+                block = block.child(
+                    typography(
+                        div().w_full().min_w_0().whitespace_normal(),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("plugins.assistant.policy_limits.default_note")),
+                );
             }
-            list = list.child(
-                SettingRow::new(t!("plugins.assistant.hook.title"))
-                    .description(t!(description_key).into_owned())
-                    .divider(false)
-                    .control(control),
-            );
+            list = list.child(block);
         }
         let mut card = Surface::new()
             .padding(theme.style.space.panel_padding)
@@ -1741,13 +2369,20 @@ impl PluginsSettingsPage {
                     .child(t!("settings.plugins.pending")),
             );
         }
-        let assistant_view = self
-            .assistant_view
-            .clone()
-            .filter(|view| !view.contributions().is_empty());
+        let assistant_view = self.assistant_view.clone().filter(|view| {
+            !view.contributions().is_empty()
+                || assistant_declares_permission(summary, "assistant_retry")
+                || assistant_declares_permission(summary, "assistant_policy")
+                || assistant_declares_permission(summary, "workspace_read")
+                || view.retry_enabled()
+                || view.policy_enabled()
+                || view.policy_limits().is_some()
+        });
         let has_assistant_section = assistant_view.is_some();
         if let Some(view) = assistant_view.as_ref() {
             body = body.child(self.render_assistant_section(summary, view, cx));
+            body = body.child(self.render_max_system_prompt_chars_section(cx));
+            body = body.child(self.render_workspace_denylist_section(cx));
         }
         match self.load {
             PluginPageLoad::Idle | PluginPageLoad::Loading => {
@@ -1889,14 +2524,20 @@ impl Render for PluginsSettingsPage {
 
 #[cfg(test)]
 mod tests {
-    use app::{AssistantContribution, ContributionState};
+    use app::{
+        AppError, AssistantContribution, ContributionState, ErrorCode,
+        PluginAssistantHookStatus,
+    };
 
     use super::{
         assistant_contribution_copy, assistant_contribution_rows,
         assistant_contribution_uses_hook, assistant_disabled_reason,
-        assistant_replace_conflict_note,
+        assistant_replace_conflict_note, assistant_runtime_status_copy,
+        clamp_system_prompt_chars, format_policy_limit_bytes, format_policy_limit_chars,
+        parse_system_prompt_chars,
     };
     use crate::i18n::{LocalePreference, scope_locale};
+    use crate::design::StatusTone;
 
     #[test]
     fn assistant_rows_include_only_declared_contributions_with_permissions() {
@@ -2014,5 +2655,59 @@ mod tests {
             let copy = assistant_contribution_copy(kind).expect("copy");
             assert_eq!(copy.permission, Some(permission));
         }
+    }
+
+    #[test]
+    fn runtime_status_copy_maps_every_instance_state() {
+        assert_eq!(
+            assistant_runtime_status_copy(&PluginAssistantHookStatus::Active),
+            (StatusTone::Success, "plugins.assistant.runtime.active")
+        );
+        assert_eq!(
+            assistant_runtime_status_copy(&PluginAssistantHookStatus::Inactive),
+            (StatusTone::Neutral, "plugins.assistant.runtime.inactive")
+        );
+        assert_eq!(
+            assistant_runtime_status_copy(&PluginAssistantHookStatus::ResourceLimited),
+            (
+                StatusTone::Warning,
+                "plugins.assistant.runtime.resource_limited"
+            )
+        );
+        let faulted = PluginAssistantHookStatus::Faulted {
+            at_ms: 1,
+            reason: AppError::new(ErrorCode::from_static("app.io")),
+        };
+        assert_eq!(
+            assistant_runtime_status_copy(&faulted),
+            (StatusTone::Danger, "plugins.assistant.runtime.faulted")
+        );
+    }
+
+    #[test]
+    fn prompt_budget_values_clamp_to_the_supported_range() {
+        assert_eq!(clamp_system_prompt_chars(0), 8_000);
+        assert_eq!(clamp_system_prompt_chars(7_999), 8_000);
+        assert_eq!(clamp_system_prompt_chars(8_000), 8_000);
+        assert_eq!(clamp_system_prompt_chars(50_000), 50_000);
+        assert_eq!(clamp_system_prompt_chars(100_000), 100_000);
+        assert_eq!(clamp_system_prompt_chars(100_001), 100_000);
+        assert_eq!(parse_system_prompt_chars(" 64,000 "), Some(64_000));
+        assert_eq!(parse_system_prompt_chars("1"), Some(8_000));
+        assert_eq!(parse_system_prompt_chars("999999"), Some(100_000));
+        assert_eq!(parse_system_prompt_chars(""), None);
+        assert_eq!(parse_system_prompt_chars("not a number"), None);
+    }
+
+    #[test]
+    fn policy_limit_formatting_shows_effective_and_hard_values() {
+        assert_eq!(
+            format_policy_limit_bytes(1024, 1024 * 1024).as_ref(),
+            "1.0 KB / 1.0 MB"
+        );
+        assert_eq!(
+            format_policy_limit_chars(4_000, 100_000).as_ref(),
+            "4,000 / 100,000"
+        );
     }
 }
