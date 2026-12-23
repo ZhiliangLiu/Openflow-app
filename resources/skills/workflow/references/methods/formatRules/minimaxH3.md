@@ -4,7 +4,7 @@ H3 reads the prompt as one timeline and generates picture and audio together. Se
 
 **Write every key in English, whatever the project language.** MiniMax's hosted service can turn free text into the structured English H3 expects; a self-hosted or third-party H3 has no auto-rewrite. Only dialogue and lyrics inside `<d>` and text visible in the picture keep their original language. Copy key names, tags, camera words, and fixed sentences exactly.
 
-**References and hand-typed tags.** Write every bound image, video, or audio reference as `@{...}`; Openflow compiles it to `<Picture N>` / `<Video N>` / `<Audio N>`. For a person use `@{<id>#image}`, because a bare reference pastes the Library description in the Library's language. Type only `<Subject N>`, the dialogue tags, and the `<Picture N>` of a frame input (section 6) yourself. In a node XML file escape `<` as `&lt;`; `propose_prompt` takes the plain characters.
+**References and hand-typed tags.** Write every bound image, video, or audio reference as `@{...}`; Openflow compiles it to `<Picture N>` / `<Video N>` / `<Audio N>`. For a person use `@{<id>#image}`, because a bare reference pastes the Library description in the Library's language. Type only `<Subject N>`, the dialogue tags, and the `<Picture N>` of a frame input (section 6) yourself; a frame input has no inline reference, and an extra `@{...}` would bind another image. In a node XML file escape `<` as `&lt;`; `propose_prompt` takes the plain characters.
 
 ## 1. Keys
 
@@ -47,6 +47,8 @@ N/A
 - The description carries composition, positions, light, action, camera, and sound, each fact once, in about 280 English words, which keeps the prompt near 3,500 characters. If longer, cut repeated appearance, background, and light, never the opening, the touch, or the ending.
 - The first shot opens with the style word of the approved art style (`Live-action`, `2D-animated`, `3D CG`) and the opening pose. The last shot closes on a pose held "through the end of the video", because H3 otherwise keeps people moving.
 - Name a person by the tag plus one English anchor phrase (hair, outfit, build), the same words in every shot, never a character name outside `<d>`.
+- Write literal visual language only (skill `video-prompting`). Quoted dialogue and H3's own style words (`Cinematic`, `Live-action`, `2D-animated`, `3D CG`, `claymation`, `watercolor`, `vintage film`) are exempt.
+- `overall_soundscape` is `N/A` only for a completely silent video. Neither sound key repeats dialogue.
 - There is no negative prompt. Write what is visible; a short negation goes at the end of the description, only for what a positive sentence cannot exclude.
 
 ## 2. Shot markers
@@ -67,7 +69,7 @@ N/A
 
 ## 4. Fixed vocabulary
 
-**Camera**: Zoom In / Out, Push In / Pull Out, Truck Left / Right, Pedestal Up / Down, Pan Left / Right, Tilt Up / Down, Arc Shot, Tracking Shot, POV, Roll Clockwise / Counterclockwise, Shake Slightly / Strongly, Static Shot. Write a sentence with amplitude and speed: `The camera pushes in with small amplitude at slow speed toward the letter.`
+**Camera**: Zoom In / Out, Push In / Pull Out, Truck Left / Right, Pedestal Up / Down, Pan Left / Right, Tilt Up / Down, Arc Shot, Tracking Shot, POV, Roll Clockwise / Counterclockwise, Shake Slightly / Strongly, Static Shot. Write a sentence with amplitude (`small` or `large`) and speed (`slow` or `fast`), and leave a medium value out: `The camera pushes in with small amplitude at slow speed toward the letter.`
 
 **Task types**, at the start of `summary`, joined with ` + `: `keyframe completion` / `reference generation` / `video editing` / `video continuation` / `audio reuse` / `audio reference`.
 
@@ -99,7 +101,7 @@ After a first frame the body opens with one anchor, `[Shot 1] Live-action, the w
 | Column | In the prompt |
 |---|---|
 | 镜号, 画面任务 | Not written |
-| 片段/生成方式 | Rows with one node ID become `[Shot 1]`, `[Shot 2]` ... of one prompt; 首帧 or 首尾帧 means three keys and a frame line, 参考图 six keys |
+| 片段/生成方式 | Rows with one node ID become `[Shot 1]`, `[Shot 2]` ... of one prompt; 文生 means three keys, 首帧 or 首尾帧 three keys and a frame line, 参考图 or 参考视频 six keys |
 | 时长 | Cut times; the sum is the node duration |
 | 接上一镜 | Inside a clip, the next shot marker; between clips, the opening |
 | 镜头 | Shot size and angle, then one camera sentence |
@@ -140,7 +142,7 @@ Converting a prompt loses detail, so say what is lost first. H3 to Seedance lose
 
 - `<Subject N>` is reusable visible content: person, place, clothing, prop, style, action, or effect. `<Picture N>` is an image used as a concrete frame or shot plan, `<Video N>` a source being edited or continued or one that lends movement or rhythm, `<Audio N>` audio that is copied or referenced for timbre, music, or beat. An image that only defines a subject is cited inside that line and gets no line of its own.
 - A character subject preserves identity and body proportions; its size in frame comes from the description, and a location subject keeps its real dimensions. Add one scale comparison per shot (`references/methods/shotDesign.md` section 8).
-- **Action transfer** (six keys): define the movement as its own subject, `<Subject 2> is the turning motion performed in @{<video-node>}.`, and write in `retention_analysis` `<Subject 2> (appears in [Shot 1]): attribute_transfer - its movement, rhythm and blocking move to <Subject 1>; the source picture is not copied.` It follows the meaning of a movement, not a skeleton, so write who, amplitude, speed, and end state per `shot-craft`. `fully_preserved` on the source video copies its entire picture. A video that only lends camera movement or rhythm is `reference generation`.
+- **Action transfer** (six keys): define the movement as its own subject, `<Subject 2> is the turning motion performed in @{<video-node>}.`, and write in `retention_analysis` `<Subject 2> (appears in [Shot 1]): attribute_transfer - its movement, rhythm and blocking move to <Subject 1>; the source picture is not copied.` It follows the meaning of a movement, not a skeleton, so write who, amplitude, speed, and end state per `shot-craft`, with a separate sentence for each character, and add a keyframe reference for rotation or complex camera movement. `fully_preserved` on the source video copies its entire picture. A video that only lends camera movement or rhythm is `reference generation`.
 - Write the camera position as a spatial relationship: where it is, which way it films, which way the subject faces, what the background is (`shot-craft`).
 - Special dialogue: speaking together is `The two children (S1,S2) shout together, <d>[English] {verbatim}</d>`. A line that runs across a cut takes `<scenetrans>` at the joint in both shots plus `continues seamlessly across the cut`; `<cutoff>` marks a line the end of the video cuts off.
 

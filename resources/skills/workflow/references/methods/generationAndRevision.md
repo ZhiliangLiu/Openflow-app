@@ -63,7 +63,7 @@ For anything ruled "work around", write the workaround into the production notes
 
 ## 5. Stop-loss: see whether failures share a shape
 
-Every time it fails in the same place (same shape) → change only that line of wording, not the structure. Every time it fails differently (different shapes) → simplify the shot, not the sentence: split it in two, remove one action, change the angle. If one shot uses up the repair rounds allowed by skill `visual-review` without passing, change the shot, not the sentence; it is beyond the model's capability boundary. After crossing stop-loss, do not submit the original wording again; deleting adjectives alone will not save a shot that cannot contain it.
+Every time it fails in the same place (same shape) → change only that line of wording, and after the second failure the reference or input (section 2), not the structure. Every time it fails differently (different shapes) → simplify the shot, not the sentence: split it in two, remove one action, change the angle. If one shot uses up the repair rounds allowed by skill `visual-review` without passing, change the shot, not the sentence; it is beyond the model's capability boundary. After crossing stop-loss, do not submit the original wording again; deleting adjectives alone will not save a shot that cannot contain it.
 
 ## 6. Attribute a failure to one word first
 

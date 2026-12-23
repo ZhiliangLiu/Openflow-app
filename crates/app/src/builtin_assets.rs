@@ -494,6 +494,10 @@ pub(crate) fn video_format_reference_for_model(
         if matches(&["minimax", "hailuo", "h3"]) {
             return "references/methods/formatRules/minimaxH3.md";
         }
+        // A known model without a format file must not take its format from the provider name.
+        if matches(&["veo", "kling"]) {
+            break;
+        }
     }
     "references/methods/formatRules/generic.md"
 }
@@ -572,6 +576,8 @@ mod tests {
             ("gemini_omni", "omni", "minimax-gateway", GEMINI_OMNI),
             ("", "Seedance-2.0", "studio", SEEDANCE),
             ("veo", "veo-3.1", "google", GENERIC),
+            ("veo", "veo-3.1", "minimax-gateway", GENERIC),
+            ("", "kling-v3", "seedance-studio", GENERIC),
             ("", "", "", GENERIC),
         ] {
             assert_eq!(

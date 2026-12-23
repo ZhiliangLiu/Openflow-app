@@ -266,8 +266,8 @@ When a node has a first frame, the prompt does not describe the people and the p
 Sound for a video follows one of three routes:
 
 - **Native audio** is the default: the model speaks the lines and moves the lips in the same generation.
-- **A fixed voice** works on MiniMax H3: bind up to 3 audio clips as `audio-reference`, together with at least one image or video reference and without a first or last frame. Gemini Omni does not take audio references.
-- **An external voice** added in editing suits narration, back views, and wide shots. When lips are visible, use a lip-sync tool outside Openflow, because the MiniMax H3 and Gemini Omni nodes have no lip-sync input.
+- **A fixed voice** works on MiniMax H3 and Seedance: bind audio clips as `audio-reference`, without a first or last frame. MiniMax H3 takes up to 3 and also needs at least one image or video reference. Gemini Omni does not take audio references.
+- **An external voice** added in editing suits narration, back views, and wide shots. When lips are visible, use a lip-sync tool outside Openflow, because the Seedance, MiniMax H3, and Gemini Omni nodes have no lip-sync input.
 
 The Assistant plans a storyboard so that one clip is one video node with one or more table rows. The [storyboard table](05-documents-and-scripts.md#storyboard-table-columns) has 11 columns; `片段/生成方式` shows which rows belong to the same clip.
 
