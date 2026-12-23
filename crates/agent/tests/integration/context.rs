@@ -2405,3 +2405,245 @@ async fn view_reference_visible_images_are_not_suppressed_or_reread() {
     }
     assert_eq!(reads, 3);
 }
+
+async fn request_from_seeded_entries(
+    entries: Vec<Value>,
+    attachments: RecordingAttachments,
+    max_request_image_bytes: Option<u64>,
+) -> providers::TextRequest {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        Arc::new(attachments),
+        Arc::new(MemoryWorkspaceFiles::default()),
+        Vec::new(),
+        max_request_image_bytes,
+    );
+    let mut lines = vec![json!({
+        "format": "openflow-session",
+        "version": 1,
+        "id": "11111111-1111-4111-8111-111111111111",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": test_workspace().as_str()
+    })];
+    lines.extend(entries);
+    let stored = lines
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    let seeded_file = SessionFile::parse("session-seeded-entries.jsonl").unwrap();
+    sessions.files.lock().unwrap().insert(
+        (
+            test_workspace().as_str().to_owned(),
+            seeded_file.as_str().to_owned(),
+        ),
+        (stored.into_bytes(), "rev-seeded".to_owned()),
+    );
+    let session = runtime
+        .open_session(test_workspace(), Some(seeded_file))
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("continue"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+    let mut requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    requests.remove(0)
+}
+
+fn seeded_message(index: usize, item: Value) -> Value {
+    json!({
+        "id": format!("22222222-2222-4222-8222-{index:012}"),
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "item": item
+    })
+}
+
+fn seeded_custom(index: usize, custom_type: &str, data: Value) -> Value {
+    json!({
+        "id": format!("22222222-2222-4222-8222-{index:012}"),
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "customType": custom_type,
+        "data": data
+    })
+}
+
+fn seeded_tool_calls(index: usize, call_ids: &[&str]) -> Value {
+    let calls = call_ids
+        .iter()
+        .map(|id| json!({"type": "toolCall", "id": id, "name": "spawn_agent", "arguments": {}}))
+        .collect::<Vec<_>>();
+    seeded_message(index, json!({"role": "assistant", "content": calls}))
+}
+
+fn seeded_tool_result(index: usize, call_id: &str) -> Value {
+    seeded_message(
+        index,
+        json!({
+            "role": "toolResult",
+            "toolCallId": call_id,
+            "toolName": "spawn_agent",
+            "isError": false,
+            "content": format!("result {call_id}")
+        }),
+    )
+}
+
+fn tool_batch_outline(request: &providers::TextRequest) -> Vec<String> {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .map(|block| match block {
+            providers::MessageBlock::Text(text) => text.clone(),
+            providers::MessageBlock::ToolCall { id, .. } => format!("call {id}"),
+            providers::MessageBlock::ToolResult { id, text, .. } => {
+                if text == &format!("result {id}") {
+                    text.clone()
+                } else {
+                    format!("missing {id}")
+                }
+            }
+            other => panic!("unexpected block: {other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn custom_messages_inside_a_tool_batch_follow_its_results() {
+    let report = |index, content: &str| {
+        seeded_custom(
+            index,
+            "subAgentReport",
+            json!({"content": content, "display": true}),
+        )
+    };
+    let request = request_from_seeded_entries(
+        vec![
+            seeded_message(1, json!({"role": "user", "content": "delegate"})),
+            seeded_tool_calls(2, &["c1"]),
+            report(3, "first report"),
+            seeded_tool_result(4, "c1"),
+        ],
+        RecordingAttachments::default(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        tool_batch_outline(&request),
+        ["delegate", "call c1", "result c1", "first report", "continue"]
+    );
+
+    let request = request_from_seeded_entries(
+        vec![
+            seeded_message(1, json!({"role": "user", "content": "delegate"})),
+            seeded_tool_calls(2, &["c1", "c2", "c3"]),
+            report(3, "first report"),
+            seeded_tool_result(4, "c1"),
+            report(5, "second report"),
+            seeded_tool_result(6, "c2"),
+            report(7, "third report"),
+        ],
+        RecordingAttachments::default(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        tool_batch_outline(&request),
+        [
+            "delegate",
+            "call c1",
+            "call c2",
+            "call c3",
+            "result c1",
+            "result c2",
+            "missing c3",
+            "first report",
+            "second report",
+            "third report",
+            "continue",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn image_mention_sends_its_snapshot_and_can_be_offloaded() {
+    let mention_id = "33333333-3333-4333-8333-333333333333";
+    let user = seeded_message(1, json!({"role": "user", "content": "inspect"}));
+    let image_id = format!("mention:{}:{mention_id}", user["id"].as_str().unwrap());
+    let snapshot = ".openflow/attachments/hero.png";
+    let entries = vec![
+        user,
+        seeded_custom(
+            2,
+            "openflowUserMessage",
+            json!({
+                "messageId": "22222222-2222-4222-8222-000000000001",
+                "content": "inspect",
+                "mentions": [AgentMention {
+                    id: mention_id.to_owned(),
+                    label: "Hero".to_owned(),
+                    source: MentionSource::Asset {
+                        path: "hero.png".to_owned(),
+                    },
+                    data_type: "IMAGE".to_owned(),
+                    value: json!({"url": snapshot, "mimeType": "image/png"}),
+                }]
+            }),
+        ),
+    ];
+    let attachments = RecordingAttachments::default();
+    attachments
+        .published
+        .lock()
+        .unwrap()
+        .insert(image_id, vec![1, 2, 3]);
+    let image_bytes = |request: &providers::TextRequest| {
+        request
+            .messages
+            .iter()
+            .flat_map(|message| message.blocks.iter())
+            .filter_map(|block| match block {
+                providers::MessageBlock::Image { input } => match &input.source {
+                    providers::MediaInputSource::Bytes(bytes) => Some(bytes.to_vec()),
+                    other => panic!("unexpected image source: {other:?}"),
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let sent = request_from_seeded_entries(entries.clone(), attachments.clone(), None).await;
+    assert_eq!(image_bytes(&sent), vec![vec![1, 2, 3]]);
+
+    let offloaded = request_from_seeded_entries(entries.clone(), attachments, Some(1)).await;
+    assert!(image_bytes(&offloaded).is_empty());
+    assert!(collect_text_blocks(&offloaded).iter().any(|text| {
+        text == &format!("[Image removed from this model context: {snapshot}]")
+    }));
+
+    let unavailable =
+        request_from_seeded_entries(entries, RecordingAttachments::default(), None).await;
+    assert!(image_bytes(&unavailable).is_empty());
+    assert!(
+        collect_text_blocks(&unavailable)
+            .iter()
+            .any(|text| text.contains("image unavailable") && text.contains(snapshot))
+    );
+}

@@ -315,7 +315,14 @@ impl RuntimeInner {
                 )
                 && logical.offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
                 && self
-                    .offload_images_for_request(state, &request, *limit, *size, *budget)
+                    .offload_images_for_request(
+                        state,
+                        &request,
+                        task_state.current(),
+                        *limit,
+                        *size,
+                        *budget,
+                    )
                     .await?
             {
                 logical.offload_rebuilds = logical.offload_rebuilds.saturating_add(1);
