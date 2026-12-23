@@ -817,6 +817,9 @@ impl Workspace {
         &self,
         path: &WorkspacePath,
     ) -> Result<WorkspaceEntryKey, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
         let workspace = self.clone();
         let requested = path.clone();
         blocking("resolve entry key", move || {

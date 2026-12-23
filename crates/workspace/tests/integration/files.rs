@@ -520,6 +520,11 @@ async fn entry_key_lookup_matches_reads_and_guards_checked_writes() {
         .await
         .expect("read");
     assert_eq!(snapshot.entry_key(), &key);
+    let root = WorkspacePath::parse("").expect("root path");
+    assert!(matches!(
+        workspace.entry_key(&root).await,
+        Err(WorkspaceError::UnsupportedEntry)
+    ));
 
     let mode = WriteMode::Overwrite {
         expected: Some(FileRevision::from_bytes(b"old")),
