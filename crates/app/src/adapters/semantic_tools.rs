@@ -32,6 +32,7 @@ use crate::adapters::continuity_tools::{
 };
 use crate::adapters::creative_lint_tool::CheckCreativeDocumentTool;
 use crate::adapters::execution_host::collect_agent_diagnostics;
+use crate::adapters::source_import_tool::ImportNovelSourceTool;
 use crate::platform_entry::{
     LANGUAGE_MODEL_FRAME_EDGE, ReferenceCrop, crop_reference_image,
     extract_reference_video_frame_within, probe_reference_video_facts,
@@ -380,6 +381,10 @@ pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Too
                 SemanticCanvasOperation::SetViewport,
             )),
             Arc::new(ContinuityLedgerAppendTool::new(Arc::clone(&run))),
+            Arc::new(ImportNovelSourceTool::new(
+                Arc::clone(&run),
+                Weak::clone(&run.handle),
+            )),
         ]);
     }
     tools

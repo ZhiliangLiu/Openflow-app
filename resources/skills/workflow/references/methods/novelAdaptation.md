@@ -2,29 +2,30 @@
 
 The S0–S1 method for turning a novel into a series: how to store it, read it, frame the adaptation, cut episodes, and keep promises across them. Scene writing, dialogue, and review belong to `references/methods/storyDevelopment.md`; script format to `references/methods/formatRules/script.md`.
 
-**What the app does not do yet**: documents have no `source` kind, and no linter or event ledger checks an adaptation. Store the novel as `lore` documents, keep the tables below in `notes` documents under `docs/`, and check them by hand; never report a check as automatic.
+**What the app does and does not do**: `import_novel_source` splits a novel into `kind: source` documents with citable anchors and creates a coverage index. Nothing marks a chapter as read or checks the adaptation tables below: keep those tables in `notes` documents under `docs/`, check them by hand, and never report a check as automatic.
 
 ## 1. Order of work
 
-1. **Store** the text (section 2).
+1. **Import** the text (section 2).
 2. **Initial reading**: opening, first real turn, relationship reversal, crisis, ending or latest chapter. It is enough to judge category and adaptation tier, not to lock an outline.
 3. **Framing card**: state what you read and what you infer must stay untouched (people, relationships, ending), then make one `requestInput` call with up to four questions, each with the conservative default first: format and look; episode length and count; adaptation tier (section 6); voice route. Skip what the user or project already settled. One card, because these answers depend on each other and one confirmation costs the user less than four.
 4. **Art style**, only after the card, because format and look decide which SOP and which style apply. Reuse a valid project style entity as step 2 of the `workflow` skill body says.
-5. **Full coverage**: read every chapter and fill the coverage, entity, and event tables. Lock the multi-episode outline only when no chapter is unread; a late chapter can reverse who someone is or remove a scene the outline depends on. For an unfinished novel, record the last chapter read and mark the ending as a proposal.
+5. **Full coverage**: read every chapter, update the coverage index, and fill the entity and event tables. Lock the multi-episode outline only when no index row is `unread`; a late chapter can reverse who someone is or remove a scene the outline depends on. For an unfinished novel, record the last chapter read and mark the ending as a proposal.
 6. **Outline**, then the **pilot** (section 7).
 
 ## 2. Store and read the source
 
-- Split by chapter into `lore` documents (front matter per skill `protocol/doc`) under 256 KiB each (about 80,000 Chinese characters), for example `docs/source/novel-ch001-020.md` with ID `novel-ch001-020`. `read` returns at most 256 KiB per call and `grep` skips larger files, so an oversized file looks searched when it was not.
-- Give every chapter a heading with an anchor, `## Chapter 12 {#ch012}`, so a citation such as `novel-ch001-020/ch012` stays stable.
-- Copy the text unchanged with a file command, or ask the user to add the files; retyping chapters silently edits them.
-- Keep a coverage table: chapter range, document, read or unread, events found, open questions. Update it after every batch, so work can resume in a new session.
+- Ask the user to add the novel to the project as a UTF-8 `.txt` or `.md` file, then call `import_novel_source` with `title`, `sourcePath`, and a short `slug`. Use `text` only for a passage pasted into the chat; retyping chapters silently edits them.
+- The tool writes one document per chapter, `docs/source/<slug>-ch001.md`, and splits a long chapter into `-ch001-p1`, `-ch001-p2`. Text before the first chapter heading becomes `<slug>-ch000`. Compare the returned chapter list with the novel: a missed or false heading merges or splits chapters, so take chapter numbers from the titles, not from the IDs.
+- Every document starts with its line range in the original file and groups paragraphs under anchors. Cite a fact as `@{<slug>-ch001/p01}`; each anchor is the number of the first paragraph in its group, so use the anchors in the document instead of guessing one.
+- `docs/source/<slug>-index.md` lists every document with title, source lines, character count, and coverage, which starts as `unread`. After reading a document in full, change its row to `read`, so work can resume in a new session. Search hits and summaries do not count as reading.
+- An import never replaces existing files or IDs. To import a new version of the novel, use another slug and move the citations deliberately.
 
 ## 3. Entities and aliases
 
 Give each person, place, and key object one stable ID at first appearance and reuse it as the Library entity ID later. Keep one table: ID, main name, aliases with the chapter each appears in, first and last chapter, function in the story.
 
-- Merge two names only on evidence in the text (same event, explicit naming, a reveal), and cite the chapter. Suspected matches stay separate and marked unknown, because a wrong merge spreads into the script, the assets, and every shot.
+- Merge two names only on evidence in the text (same event, explicit naming, a reveal), and cite the section. Suspected matches stay separate and marked unknown, because a wrong merge spreads into the script, the assets, and every shot.
 - When the novel hides an identity, keep one ID and record who knows it from which episode; the public and revealed looks become variants (skill `asset-design`).
 
 ## 4. Cut episodes by unit of change
@@ -64,7 +65,7 @@ Give each event one decision with a reason:
 
 | Event | Source | Decision | Reason | Episode |
 |---|---|---|---|---|
-| She finds the ledger | `novel-ch001-020/ch012` | front-load | First proof that the uncle lies; the source waits 12 chapters | Ep 1 |
+| She finds the ledger | `@{novel-ch012/p07}` | front-load | First proof that the uncle lies; the source waits 12 chapters | Ep 1 |
 | Uncle's clerk follows her | new | — | Makes the uncle act before he is accused | Ep 1 |
 
 - Decisions are **keep, merge, front-load, rewrite, cut**. Every beat not in the novel is tagged **new** in this table and in the outline, so the user can tell the author's story from yours.
@@ -83,4 +84,4 @@ Three short episodes show whether a hook pays off and the next one still pulls; 
 
 ## 8. Self-check before locking the outline
 
-Check by hand and report only what fails or could not be checked: every chapter is read; every event has a decision, reason, and source or a "new" tag; every episode answers the four questions; every hook has a payoff episode, and none pays off before it is planted; no two episodes repeat a trope on three of four fields; every name resolves to one ID. Then log who knows what in the continuity notes of `references/methods/storyDevelopment.md` section 8.
+Check by hand and report only what fails or could not be checked: no row of the coverage index is `unread`; every event has a decision, reason, and source or a "new" tag; every episode answers the four questions; every hook has a payoff episode, and none pays off before it is planted; no two episodes repeat a trope on three of four fields; every name resolves to one ID. Then log who knows what in the continuity notes of `references/methods/storyDevelopment.md` section 8.
