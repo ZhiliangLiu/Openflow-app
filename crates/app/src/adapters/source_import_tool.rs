@@ -122,7 +122,7 @@ fn refuse_used_ids(
 
 fn already_exists(subject: &str) -> ToolError {
     ToolError::Failed(format!(
-        "source_import.already_exists: {subject} is already in the project and nothing was written; use the existing import or pass another slug"
+        "source_import.already_exists: {subject} is already in the project and nothing was written; use the existing import, or pass another slug for another version or when its index is missing because an earlier import stopped early"
     ))
 }
 

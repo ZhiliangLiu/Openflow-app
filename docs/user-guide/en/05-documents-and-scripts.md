@@ -33,8 +33,8 @@ Documents under `docs/*.md` can declare a semantic **document kind** and metadat
 ```yaml
 ---
 id: ep01-script
-title: Episode 1 — Rainy Inn
 kind: script
+name: Episode 1 — Rainy Inn
 ---
 ```
 
@@ -67,7 +67,7 @@ Each chapter becomes one `source` document, such as `docs/source/rainy-inn-ch001
 - A heading with no text below it, such as a volume title, is kept at the start of the next chapter.
 - Spaces and tabs at the start and end of lines are removed. Characters in the novel that would open a heading, code block, HTML block, or `@{...}` reference get a backslash in the file, so they stay plain text and cannot break the document.
 
-The import never overwrites a file or reuses an ID that is already in the project; choose another ID prefix to import a second version. Undoing an Assistant turn does not remove imported documents. A novel with so many chapters that its index would exceed 250 KB is refused; import it volume by volume.
+The import never overwrites a file or reuses an ID that is already in the project; choose another ID prefix to import a second version. Undoing an Assistant turn does not remove imported documents. If you stop an import midway, the chapters already written stay in the project without an index; delete them before importing again, or use another prefix. A novel with so many chapters that its index would exceed 250 KB is refused; import it volume by volume.
 
 ### Source Lines and Anchors
 
