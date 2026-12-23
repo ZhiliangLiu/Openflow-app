@@ -173,6 +173,7 @@ fn selector_preview(selector: &str) -> Option<String> {
         "name" => Some(t!("doc.mention.selector.name").into_owned()),
         "summary" => Some(t!("doc.mention.selector.summary").into_owned()),
         "desc" => Some(t!("doc.mention.selector.desc").into_owned()),
+        "anchor" => Some(t!("design.mention.selector.anchor").into_owned()),
         "image" => Some(t!("doc.mention.selector.image").into_owned()),
         "output" => Some(t!("doc.mention.selector.output").into_owned()),
         "first" => Some(t!("doc.mention.selector.first").into_owned()),
@@ -1403,6 +1404,7 @@ fn selector_label_from_value(selector: SelectorValue) -> SelectorLabel {
         SelectorValue::Name => SelectorLabel::Name,
         SelectorValue::Summary => SelectorLabel::Summary,
         SelectorValue::Desc => SelectorLabel::Description,
+        SelectorValue::Anchor => SelectorLabel::Anchor,
         SelectorValue::Image => SelectorLabel::Image,
         SelectorValue::Output => SelectorLabel::Output,
         SelectorValue::First => SelectorLabel::FirstFrame,
@@ -1548,6 +1550,7 @@ pub(crate) fn selector_label_text(label: SelectorLabel) -> String {
         SelectorLabel::Name => t!("doc.reference.selector.name").into_owned(),
         SelectorLabel::Summary => t!("doc.reference.selector.summary").into_owned(),
         SelectorLabel::Description => t!("doc.reference.selector.desc").into_owned(),
+        SelectorLabel::Anchor => t!("design.reference.selector.anchor").into_owned(),
         SelectorLabel::Image => t!("doc.reference.selector.image").into_owned(),
         SelectorLabel::Output => t!("doc.reference.selector.output").into_owned(),
         SelectorLabel::FirstFrame => t!("doc.reference.selector.first").into_owned(),
@@ -3813,6 +3816,7 @@ mod tests {
                 ("#name".to_owned(), "Name only".to_owned()),
                 ("#summary".to_owned(), "Summary text only".to_owned()),
                 ("#desc".to_owned(), "Description text only".to_owned()),
+                ("#anchor".to_owned(), "English anchor only".to_owned()),
                 ("#image".to_owned(), "Primary image only".to_owned()),
             ]
         );

@@ -173,6 +173,9 @@ semantic_diagnostics.project_model.ref.media_missing:
 semantic_diagnostics.project_model.ref.selector_out_of_bounds:
   en: 'The selector points outside the media'
   zh-CN: '选择器指向媒体范围之外'
+semantic_diagnostics.project_model.ref.anchor_missing:
+  en: 'The selected variant has no English anchor; fill it in below the description in the library'
+  zh-CN: '所选变体没有英文锚点，请在素材库中该变体的描述下方填写'
 semantic_diagnostics.project_model.ref.context_forbidden:
   en: 'The reference cannot be used in this context'
   zh-CN: '此上下文中不能使用该引用'

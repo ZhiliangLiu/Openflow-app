@@ -392,6 +392,27 @@ fn inspector_edits_category_variant_name_and_description(cx: &mut TestAppContext
         "<desc>Rain soaked</desc>",
     );
     assert!(text.contains("<desc>Rain soaked</desc>"));
+    wait_for_snapshot_text(
+        &handle,
+        &runtime,
+        window,
+        &inspector,
+        "entities/linxiao.xml",
+        "<desc>Rain soaked</desc>",
+    );
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.edit_anchor("a wet  stone alley", window, cx);
+        });
+    });
+    let text = wait_for_text(
+        &handle,
+        &runtime,
+        window,
+        "entities/linxiao.xml",
+        "<anchor lang=\"en\">a wet stone alley</anchor>",
+    );
+    assert!(text.contains("<desc>Rain soaked</desc>"));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

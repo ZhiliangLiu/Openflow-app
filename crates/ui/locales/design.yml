@@ -60,3 +60,120 @@ design.number.increase:
 design.option_card.media_missing:
   en: 'Image unavailable'
   zh-CN: '图片不可用'
+design.mention.selector.anchor:
+  en: 'English anchor only'
+  zh-CN: '仅引用英文锚点'
+design.reference.selector.anchor:
+  en: 'English anchor'
+  zh-CN: '英文锚点'
+design.prompt_format.minimax_h3:
+  en: 'MiniMax H3'
+  zh-CN: 'MiniMax H3'
+design.prompt_format.gemini_omni:
+  en: 'Gemini Omni'
+  zh-CN: 'Gemini Omni'
+design.prompt_format.seedance:
+  en: 'Seedance'
+  zh-CN: 'Seedance'
+design.prompt_format.generic:
+  en: 'general'
+  zh-CN: '通用'
+design.model_switch.title:
+  en: 'The new model handles this shot differently'
+  zh-CN: '新模型对此镜头的支持有所不同'
+design.model_switch.detail:
+  en: 'Your prompt and inputs are unchanged, and you can undo the switch. To adapt the prompt, open AI help and ask it to rewrite the prompt from the storyboard.'
+  zh-CN: '提示词和输入保持不变，切换可以撤销。如需调整提示词，请打开 AI 帮写，让它按分镜表重写。'
+design.model_switch.rewrite:
+  en: 'Rewrite with AI help'
+  zh-CN: '用 AI 帮写重写'
+design.model_switch.input_dropped:
+  en: '%{role} (%{count}): the new model doesn’t accept this input'
+  zh-CN: '%{role}（%{count} 个）：新模型不支持此输入'
+design.model_switch.input_limit:
+  en: '%{role}: the new model accepts at most %{limit}, so %{extra} won’t fit'
+  zh-CN: '%{role}：新模型最多支持 %{limit} 个，超出 %{extra} 个'
+design.model_switch.format_changed:
+  en: 'The prompt was written for the %{from} format; the new model expects the %{to} format'
+  zh-CN: '提示词按%{from}格式编写，新模型使用%{to}格式'
+design.model_switch.format_expected:
+  en: 'The new model expects the %{to} prompt format'
+  zh-CN: '新模型使用%{to}提示词格式'
+design.model_fit.compatible:
+  en: 'Fits this shot'
+  zh-CN: '适合此镜头'
+design.model_fit.partial:
+  en: 'Partly fits this shot'
+  zh-CN: '部分适合此镜头'
+design.model_fit.incompatible:
+  en: 'Doesn’t fit this shot'
+  zh-CN: '不适合此镜头'
+design.model_fit.not_video:
+  en: 'This model doesn’t generate video'
+  zh-CN: '此模型不能生成视频'
+design.model_fit.input_limit:
+  en: '%{role}: this shot uses %{count}, the model accepts at most %{limit}'
+  zh-CN: '%{role}：此镜头使用 %{count} 个，模型最多支持 %{limit} 个'
+design.model_fit.duration:
+  en: 'A duration of %{seconds} s isn’t supported; the model accepts %{supported} s'
+  zh-CN: '不支持 %{seconds} 秒时长，模型支持 %{supported} 秒'
+design.model_fit.chinese_dialogue_native:
+  en: 'Supports Chinese dialogue'
+  zh-CN: '支持中文对白'
+design.model_fit.chinese_dialogue_unverified:
+  en: 'Chinese dialogue is unverified on this model; check the speech in the result'
+  zh-CN: '此模型的中文对白效果未经验证，请检查生成结果中的语音'
+design.model_fit.keep_scene:
+  en: 'Keep all shots of a scene on one model for a consistent look'
+  zh-CN: '同一场景的镜头使用同一个模型，画面更一致'
+design.continuity.title:
+  en: 'Continuity'
+  zh-CN: '连续性'
+design.continuity.no_issues:
+  en: 'No issues found'
+  zh-CN: '未发现问题'
+design.continuity.issues:
+  en: '%{count} issues'
+  zh-CN: '%{count} 个问题'
+design.continuity.issues_one:
+  en: '1 issue'
+  zh-CN: '1 个问题'
+design.continuity.state_mismatch:
+  en: '%{outgoing} ends with "%{ending}", but %{incoming} starts with "%{opening}"'
+  zh-CN: '%{outgoing} 的结束状态为“%{ending}”，但 %{incoming} 的开始状态为“%{opening}”'
+design.continuity.variant_changed:
+  en: '%{entity} changes from %{outgoing_variant} in %{outgoing} to %{incoming_variant} in %{incoming}'
+  zh-CN: '%{entity} 在 %{outgoing} 中为%{outgoing_variant}，在 %{incoming} 中变为%{incoming_variant}'
+design.continuity.anchor_missing:
+  en: '%{entity} · %{variant} has no English visual anchor, so the model receives its description instead'
+  zh-CN: '%{entity} · %{variant} 没有英文视觉锚点，模型将收到其描述'
+design.continuity.join:
+  en: 'Join with the previous shot: %{join}'
+  zh-CN: '接上一镜：%{join}'
+design.continuity.join.opening:
+  en: 'opening shot'
+  zh-CN: '开场'
+design.continuity.join.continue:
+  en: 'continues the action'
+  zh-CN: '接着演'
+design.continuity.join.cut:
+  en: 'cut'
+  zh-CN: '切镜头'
+design.continuity.join.skip:
+  en: 'time skip'
+  zh-CN: '跳时间'
+design.continuity.no_states:
+  en: 'No storyboard table lists opening and ending states for this shot'
+  zh-CN: '没有分镜表写明此镜头的开始状态和结束状态'
+design.continuity.opening:
+  en: 'Opening state: %{state}'
+  zh-CN: '开始状态：%{state}'
+design.continuity.ending:
+  en: 'Ending state: %{state}'
+  zh-CN: '结束状态：%{state}'
+design.continuity.tail_frame_used:
+  en: 'The last frame of this shot is the first frame of another shot'
+  zh-CN: '此镜头的尾帧是另一镜头的首帧'
+design.continuity.variant:
+  en: 'Appearance: %{entity} · %{variant}'
+  zh-CN: '外观：%{entity} · %{variant}'

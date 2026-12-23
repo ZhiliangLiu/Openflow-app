@@ -59,6 +59,7 @@ use crate::project_transaction::AgentTurnKey;
 use crate::project_trash::journal_pending;
 use crate::project_trash::remove_trash_entry_directory;
 use crate::project_trash::stage_entity_media_trash;
+use crate::semantic_canvas::film_ordered_shots;
 use crate::*;
 
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
@@ -2602,6 +2603,18 @@ impl AppHandle {
         Ok(Arc::clone(&project.semantic))
     }
 
+    pub async fn continuity_view(&self, scope: &SymbolScope) -> Result<ContinuityView, AppError> {
+        let handle = self.clone();
+        let scope = scope.clone();
+        self.on_runtime(async move {
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let snapshot = semantic.snapshot();
+            let shots = film_ordered_shots(&workspace, snapshot.core(), &scope).await?;
+            Ok(derive_continuity(&snapshot, &shots))
+        })
+        .await
+    }
+
     pub(crate) fn semantic_workspace(&self) -> Result<(Workspace, Arc<SemanticProject>), AppError> {
         let state = self.state();
         let project = state.project()?;
@@ -5031,6 +5044,633 @@ mod tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoryboardJoin {
+    Opening,
+    Continue,
+    Cut,
+    Skip,
+}
+
+impl StoryboardJoin {
+    fn parse(cell: &str) -> Option<Self> {
+        let cell = cell.to_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|needle| cell.contains(needle));
+        if has(&["跳时间", "skip"]) {
+            Some(Self::Skip)
+        } else if has(&["接着演", "continue"]) {
+            Some(Self::Continue)
+        } else if has(&["切镜头", "cut"]) {
+            Some(Self::Cut)
+        } else if has(&["开场", "opening"]) {
+            Some(Self::Opening)
+        } else {
+            None
+        }
+    }
+
+    fn keeps_time(self) -> bool {
+        match self {
+            Self::Continue | Self::Cut => true,
+            Self::Opening | Self::Skip => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContinuityVariant {
+    entity: SymbolId,
+    entity_name: String,
+    variant: SymbolId,
+    variant_name: String,
+    anchor: Option<String>,
+    needs_anchor: bool,
+}
+
+impl ContinuityVariant {
+    pub fn entity(&self) -> &SymbolId {
+        &self.entity
+    }
+
+    pub fn entity_name(&self) -> &str {
+        &self.entity_name
+    }
+
+    pub fn variant(&self) -> &SymbolId {
+        &self.variant
+    }
+
+    pub fn variant_name(&self) -> &str {
+        &self.variant_name
+    }
+
+    pub fn anchor(&self) -> Option<&str> {
+        self.anchor.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContinuityShot {
+    node: SymbolId,
+    title: String,
+    clip: Option<String>,
+    tail_frame_used: bool,
+    join: Option<StoryboardJoin>,
+    opening: Option<String>,
+    ending: Option<String>,
+    variants: Vec<ContinuityVariant>,
+}
+
+impl ContinuityShot {
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn clip(&self) -> Option<&str> {
+        self.clip.as_deref()
+    }
+
+    pub fn tail_frame_used(&self) -> bool {
+        self.tail_frame_used
+    }
+
+    pub fn join(&self) -> Option<StoryboardJoin> {
+        self.join
+    }
+
+    pub fn opening(&self) -> Option<&str> {
+        self.opening.as_deref()
+    }
+
+    pub fn ending(&self) -> Option<&str> {
+        self.ending.as_deref()
+    }
+
+    pub fn variants(&self) -> &[ContinuityVariant] {
+        &self.variants
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContinuityIssue {
+    StateMismatch {
+        nodes: Vec<SymbolId>,
+        outgoing: String,
+        incoming: String,
+        ending: String,
+        opening: String,
+    },
+    VariantChanged {
+        nodes: Vec<SymbolId>,
+        entity_name: String,
+        outgoing: String,
+        outgoing_variant: String,
+        incoming: String,
+        incoming_variant: String,
+    },
+    AnchorMissing {
+        node: SymbolId,
+        entity_name: String,
+        variant_name: String,
+    },
+}
+
+impl ContinuityIssue {
+    pub fn involves(&self, shot: &SymbolId) -> bool {
+        match self {
+            Self::StateMismatch { nodes, .. } | Self::VariantChanged { nodes, .. } => {
+                nodes.contains(shot)
+            }
+            Self::AnchorMissing { node, .. } => node == shot,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContinuityView {
+    shots: Vec<ContinuityShot>,
+    issues: Vec<ContinuityIssue>,
+}
+
+impl ContinuityView {
+    pub fn shots(&self) -> &[ContinuityShot] {
+        &self.shots
+    }
+
+    pub fn issues(&self) -> &[ContinuityIssue] {
+        &self.issues
+    }
+
+    pub fn shot(&self, node: &SymbolId) -> Option<&ContinuityShot> {
+        self.shots.iter().find(|shot| shot.node() == node)
+    }
+
+    pub fn issues_for<'a>(
+        &'a self,
+        node: &'a SymbolId,
+    ) -> impl Iterator<Item = &'a ContinuityIssue> + 'a {
+        self.issues.iter().filter(move |issue| issue.involves(node))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StoryboardRow {
+    shot: String,
+    clip: Option<String>,
+    join: Option<StoryboardJoin>,
+    opening: Option<String>,
+    ending: Option<String>,
+}
+
+struct StoryboardColumns {
+    count: usize,
+    shot: usize,
+    clip: Option<usize>,
+    join: Option<usize>,
+    opening: usize,
+    ending: usize,
+}
+
+impl StoryboardColumns {
+    fn parse(header: &[String]) -> Option<Self> {
+        let find = |names: &[&str]| {
+            header.iter().position(|cell| {
+                let cell = cell.trim_matches('*').trim().to_lowercase();
+                names.iter().any(|name| cell.starts_with(name))
+            })
+        };
+        Some(Self {
+            count: header.len(),
+            shot: find(&["镜号", "shot"])?,
+            clip: find(&["片段", "clip", "segment"]),
+            join: find(&["接上一镜", "join"]),
+            opening: find(&["开始状态", "opening state", "start state"])?,
+            ending: find(&["结束状态", "ending state", "end state"])?,
+        })
+    }
+
+    fn row(&self, cells: &[String]) -> StoryboardRow {
+        let aligned = cells.len() == self.count;
+        let cell = |index: usize| {
+            cells
+                .get(index)
+                .filter(|_| aligned)
+                .filter(|cell| !cell.is_empty() && !cell.starts_with('{'))
+                .cloned()
+        };
+        StoryboardRow {
+            shot: cells.get(self.shot).cloned().unwrap_or_default(),
+            clip: self.clip.and_then(cell).map(|clip| {
+                clip.split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches(|character: char| {
+                        character.is_whitespace() || "`@{}".contains(character)
+                    })
+                    .to_owned()
+            }),
+            join: self
+                .join
+                .and_then(cell)
+                .and_then(|join| StoryboardJoin::parse(&join)),
+            opening: cell(self.opening),
+            ending: cell(self.ending),
+        }
+    }
+}
+
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let line = line.trim().strip_prefix('|')?;
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut characters = line.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if characters.peek() == Some(&'|') => {
+                characters.next();
+                cell.push('|');
+            }
+            '|' => cells.push(std::mem::take(&mut cell).trim().to_owned()),
+            _ => cell.push(character),
+        }
+    }
+    if !cell.trim().is_empty() {
+        cells.push(cell.trim().to_owned());
+    }
+    Some(cells)
+}
+
+fn storyboard_tables(markdown: &str) -> Vec<Vec<StoryboardRow>> {
+    let mut tables = Vec::new();
+    let mut columns: Option<StoryboardColumns> = None;
+    let mut rows = Vec::new();
+    let mut fenced = false;
+    for line in markdown.lines().chain(std::iter::once("")) {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+        }
+        let cells = if fenced { None } else { table_cells(line) };
+        let Some(cells) = cells else {
+            columns = None;
+            if !rows.is_empty() {
+                tables.push(std::mem::take(&mut rows));
+            }
+            continue;
+        };
+        let Some(layout) = &columns else {
+            columns = StoryboardColumns::parse(&cells);
+            continue;
+        };
+        let separator = cells.iter().all(|cell| {
+            cell.contains('-') && cell.chars().all(|character| "-: ".contains(character))
+        });
+        if !separator {
+            rows.push(layout.row(&cells));
+        }
+    }
+    tables
+}
+
+fn state_words(state: &str) -> BTreeSet<String> {
+    let is_han = |character: char| matches!(character, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}');
+    let mut words = BTreeSet::new();
+    let mut previous = None;
+    let mut word = String::new();
+    for character in state.to_lowercase().chars().chain(std::iter::once(' ')) {
+        if character.is_alphanumeric() && !is_han(character) {
+            word.push(character);
+        } else if word.chars().count() > 2 {
+            words.insert(std::mem::take(&mut word));
+        } else {
+            word.clear();
+        }
+        let han = Some(character).filter(|character| is_han(*character));
+        if let (Some(left), Some(right)) = (previous, han) {
+            words.insert(format!("{left}{right}"));
+        }
+        previous = han;
+    }
+    words
+}
+
+fn states_match(ending: &str, opening: &str) -> bool {
+    const CONTRASTS: [&[&[&str]]; 2] = [
+        &[
+            &["站在", "站着", "站立", "stands", "standing"],
+            &["坐", "sits", "sitting", "seated"],
+            &["躺", "lies", "lying"],
+            &["跪", "kneels", "kneeling"],
+            &["蹲", "crouches", "crouching"],
+        ],
+        &[&["左", "left"], &["右", "right"]],
+    ];
+    const SHARED_WORDS_PERCENT: usize = 20;
+    let is_reference = |state: &str| {
+        let state = state.to_lowercase();
+        !state.chars().any(char::is_alphanumeric)
+            || ["同上", "接上一镜", "承接上一镜", "same as"]
+                .iter()
+                .any(|prefix| state.starts_with(prefix))
+    };
+    if is_reference(ending) || is_reference(opening) {
+        return true;
+    }
+    let ending_words = state_words(ending);
+    let opening_words = state_words(opening);
+    let options = |state: &str, words: &BTreeSet<String>, group: &[&[&str]]| {
+        group
+            .iter()
+            .enumerate()
+            .filter(|(_, names)| {
+                names.iter().any(|name| {
+                    if name.is_ascii() {
+                        words.contains(*name)
+                    } else {
+                        state.contains(name)
+                    }
+                })
+            })
+            .map(|(index, _)| index)
+            .collect::<BTreeSet<_>>()
+    };
+    let contradicts = CONTRASTS.iter().any(|group| {
+        let left = options(ending, &ending_words, group);
+        let right = options(opening, &opening_words, group);
+        !left.is_empty() && !right.is_empty() && left.is_disjoint(&right)
+    });
+    let shorter = ending_words.len().min(opening_words.len());
+    let shared = ending_words.intersection(&opening_words).count();
+    !contradicts && shared * 100 >= shorter * SHARED_WORDS_PERCENT
+}
+
+fn continuity_variants(
+    core: &CoreSemanticSnapshot,
+    scope: &SymbolScope,
+    targets: &[Target],
+) -> Vec<ContinuityVariant> {
+    let mut found: Vec<ContinuityVariant> = Vec::new();
+    for target in targets {
+        let Ok(resolved) = project_model::resolve_in_scope(core, scope, target) else {
+            continue;
+        };
+        let Some(entity) = target.root().and_then(|root| core.row(root.as_str())) else {
+            continue;
+        };
+        if entity.category() != project_model::SymbolCategory::Entity {
+            continue;
+        }
+        let selected = core
+            .resolve_row_in_scope(scope, resolved.address())
+            .and_then(|row| row.members().first());
+        let Some(variant) = core
+            .global_rows()
+            .filter(|row| {
+                row.category() == project_model::SymbolCategory::Variant
+                    && row.root() == entity.root()
+                    && selected.is_none_or(|selected| row.members().first() == Some(selected))
+            })
+            .min_by_key(|row| {
+                let is_default = row
+                    .members()
+                    .first()
+                    .is_some_and(|member| member.as_str() == SymbolId::DEFAULT_VARIANT);
+                (!is_default, row.definition().start)
+            })
+        else {
+            continue;
+        };
+        let Some(variant_id) = variant.members().first() else {
+            continue;
+        };
+        if found
+            .iter()
+            .any(|known| known.entity() == entity.root() && known.variant() == variant_id)
+        {
+            continue;
+        }
+        found.push(ContinuityVariant {
+            entity: entity.root().clone(),
+            entity_name: entity.display_name().to_owned(),
+            variant: variant_id.clone(),
+            variant_name: variant.display_name().to_owned(),
+            anchor: variant.anchor_en().map(str::to_owned),
+            needs_anchor: matches!(
+                entity.entity_kind(),
+                Some(
+                    project_model::EntityKind::Character
+                        | project_model::EntityKind::Location
+                        | project_model::EntityKind::Prop
+                        | project_model::EntityKind::Style
+                )
+            ),
+        });
+    }
+    found
+}
+
+fn row_node<'a>(
+    row: &StoryboardRow,
+    shots: &[&'a project_model::SymbolRow],
+) -> Option<&'a SymbolId> {
+    let find = |name: &str| {
+        shots
+            .iter()
+            .copied()
+            .find(|shot| {
+                shot.root().as_str().eq_ignore_ascii_case(name)
+                    || shot.display_name().eq_ignore_ascii_case(name)
+            })
+            .map(project_model::SymbolRow::root)
+    };
+    match row.clip.as_deref().filter(|clip| !clip.is_empty()) {
+        Some(clip) => find(clip),
+        None => find(&row.shot),
+    }
+}
+
+fn derive_continuity(
+    snapshot: &SemanticSnapshot,
+    shot_rows: &[&project_model::SymbolRow],
+) -> ContinuityView {
+    let core = snapshot.core();
+    let tables = core
+        .global_rows()
+        .filter(|row| row.category() == project_model::SymbolCategory::Document)
+        .filter_map(|row| core.text(row.file()))
+        .flat_map(storyboard_tables)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|row| (row_node(&row, shot_rows), row))
+                .collect::<Vec<_>>()
+        })
+        .filter(|rows| rows.iter().any(|(node, _)| node.is_some()))
+        .collect::<Vec<_>>();
+    let inputs = shot_rows
+        .iter()
+        .map(|row| {
+            core.text(row.file())
+                .and_then(|text| {
+                    project_model::parse_generation_node(text, row.revision())
+                        .value()
+                        .map(|node| node.inputs().to_vec())
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|input| {
+                    Some((input.role().to_owned(), Target::parse(input.target()).ok()?))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut issues = Vec::new();
+    let mut shots: Vec<ContinuityShot> = Vec::new();
+    for (row, bound) in shot_rows.iter().zip(&inputs) {
+        let prompt = row.generation_prompt().unwrap_or_default();
+        let range = 0..prompt.len();
+        let targets = project_model::scan_references(prompt, from_ref(&range))
+            .filter_map(|reference| Target::parse(reference.text()).ok())
+            .chain(bound.iter().map(|(_, target)| target.clone()))
+            .collect::<Vec<_>>();
+        let states = tables
+            .iter()
+            .find_map(|rows| {
+                let own = rows
+                    .iter()
+                    .filter(|(node, _)| *node == Some(row.root()))
+                    .map(|(_, row)| row)
+                    .collect::<Vec<_>>();
+                (!own.is_empty()).then_some(own)
+            })
+            .unwrap_or_default();
+        let shot = ContinuityShot {
+            node: row.root().clone(),
+            title: row.display_name().to_owned(),
+            clip: core
+                .output_media_in(&NodeKey::new(row.scope().clone(), row.root().clone()))
+                .filter(|(_, media_type)| media_type.is_video())
+                .map(|(path, _)| path.to_owned()),
+            tail_frame_used: inputs.iter().flatten().any(|(role, target)| {
+                role == project_model::InputRole::FirstFrame.as_str()
+                    && target.root() == Some(row.root())
+                    && target.selector() == Some(project_model::SelectorValue::Last)
+            }),
+            join: states.first().and_then(|state| state.join),
+            opening: states.first().and_then(|state| state.opening.clone()),
+            ending: states.last().and_then(|state| state.ending.clone()),
+            variants: continuity_variants(core, row.scope(), &targets),
+        };
+        if let Some(previous) = shots.last()
+            && shot.join.is_none_or(StoryboardJoin::keeps_time)
+        {
+            issues.extend(changed_variants(previous, &shot));
+        }
+        if expects_english_anchor(snapshot, row) {
+            issues.extend(
+                shot.variants
+                    .iter()
+                    .filter(|variant| variant.needs_anchor && variant.anchor.is_none())
+                    .map(|variant| ContinuityIssue::AnchorMissing {
+                        node: shot.node.clone(),
+                        entity_name: variant.entity_name.clone(),
+                        variant_name: variant.variant_name.clone(),
+                    }),
+            );
+        }
+        shots.push(shot);
+    }
+    for pair in tables.iter().flat_map(|rows| rows.windows(2)) {
+        let [(outgoing_node, outgoing), (incoming_node, incoming)] = pair else {
+            continue;
+        };
+        let nodes = [outgoing_node, incoming_node]
+            .into_iter()
+            .flatten()
+            .map(|node| (*node).clone())
+            .collect::<Vec<_>>();
+        if !nodes.is_empty()
+            && incoming.join.is_none_or(StoryboardJoin::keeps_time)
+            && let (Some(ending), Some(opening)) = (&outgoing.ending, &incoming.opening)
+            && !states_match(ending, opening)
+        {
+            let issue = ContinuityIssue::StateMismatch {
+                nodes,
+                outgoing: outgoing.shot.clone(),
+                incoming: incoming.shot.clone(),
+                ending: ending.clone(),
+                opening: opening.clone(),
+            };
+            if !issues.contains(&issue) {
+                issues.push(issue);
+            }
+        }
+    }
+    ContinuityView { shots, issues }
+}
+
+fn changed_variants(outgoing: &ContinuityShot, incoming: &ContinuityShot) -> Vec<ContinuityIssue> {
+    let mut entities = BTreeSet::new();
+    incoming
+        .variants
+        .iter()
+        .filter(|variant| entities.insert(variant.entity.clone()))
+        .filter_map(|variant| {
+            let shared = incoming
+                .variants
+                .iter()
+                .any(|current| {
+                    outgoing.variants.iter().any(|before| {
+                        before.entity == variant.entity
+                            && current.entity == variant.entity
+                            && before.variant == current.variant
+                    })
+                });
+            let before = outgoing
+                .variants
+                .iter()
+                .find(|before| before.entity == variant.entity && !shared)?;
+            Some(ContinuityIssue::VariantChanged {
+                nodes: vec![outgoing.node.clone(), incoming.node.clone()],
+                entity_name: variant.entity_name.clone(),
+                outgoing: outgoing.title.clone(),
+                outgoing_variant: before.variant_name.clone(),
+                incoming: incoming.title.clone(),
+                incoming_variant: variant.variant_name.clone(),
+            })
+        })
+        .collect()
+}
+
+fn expects_english_anchor(snapshot: &SemanticSnapshot, row: &project_model::SymbolRow) -> bool {
+    let explicit = row
+        .generation_params()
+        .and_then(|params| Some((params.provider()?, params.model()?)));
+    let inherited = snapshot
+        .manifest()
+        .model_defaults()
+        .get(project_model::ModelTask::Video)
+        .map(|selection| (selection.provider(), selection.model()));
+    explicit.or(inherited).is_some_and(|(provider, model)| {
+        prefers_english_anchor(provider, model)
+    })
+}
+
+fn prefers_english_anchor(provider: &str, model: &str) -> bool {
+    let schema =
+        providers::ModelParameterSchema::new(provider, model, model, providers::MediaType::Video);
+    let syntax = schema.effective_prompt_slot_syntax();
+    syntax == providers::PromptSlotSyntax::picture_tag()
+        || syntax == providers::PromptSlotSyntax::semantic_omit()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SemanticNodeTarget {
@@ -5356,4 +5996,187 @@ fn build_generation_node_xml(
         return Err(app_error("project_model.invalid_schema"));
     }
     Ok(xml)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod continuity_tests {
+    use super::*;
+    use crate::test_support::TestAppHarness;
+
+    const LONG_HEADER: &str = "| 镜号 | 片段/生成方式 | 时长 | 接上一镜 | 画面任务 | 镜头 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n";
+    const SHORT_HEADER: &str = "| 镜号 | 时长 | 接上一镜 | 景别/角度 | 运镜 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
+
+    #[test]
+    fn storyboard_tables_accept_both_layouts_and_skip_everything_else() {
+        let markdown = format!(
+            "# Notes\n\n| Name | Note |\n| --- | --- |\n| a | b |\n\n```\n{SHORT_HEADER}| S9 | 3s | 开场 | 中景 | 固定 | 站着 | 走 | 坐下 | 无 | 无 |\n```\n\n{LONG_HEADER}| S01 | shot01 / 首帧 | 4s | 开场 | 任务 | 中景 | 林晓站在左侧 | 走 | 林晓坐在\\|右侧 | 无 | @{{lin}} |\n| S02 | {{视频节点 ID}} | 4s | 跳时间 | 任务 | 中景 | {{状态}} | 走 | 站着 | 无 | 无 |\n\n{SHORT_HEADER}| shot03 | 3s | 接着演 | 中景 | 固定 | 站着 | 走 | 坐下 | 无 | 无 |\n"
+        );
+        let tables = storyboard_tables(&markdown);
+        assert_eq!(tables.len(), 2);
+        assert_eq!(
+            tables[0],
+            [
+                StoryboardRow {
+                    shot: "S01".to_owned(),
+                    clip: Some("shot01".to_owned()),
+                    join: Some(StoryboardJoin::Opening),
+                    opening: Some("林晓站在左侧".to_owned()),
+                    ending: Some("林晓坐在|右侧".to_owned()),
+                },
+                StoryboardRow {
+                    shot: "S02".to_owned(),
+                    clip: None,
+                    join: Some(StoryboardJoin::Skip),
+                    opening: None,
+                    ending: Some("站着".to_owned()),
+                },
+            ]
+        );
+        assert_eq!(tables[1][0].shot, "shot03");
+        assert_eq!(tables[1][0].join, Some(StoryboardJoin::Continue));
+        assert_eq!(tables[1][0].opening.as_deref(), Some("站着"));
+        assert_eq!(tables[1][0].ending.as_deref(), Some("坐下"));
+    }
+
+    #[test]
+    fn states_match_unless_they_contradict_or_share_nothing() {
+        assert!(states_match("林晓站在门口左侧", "林晓站在门口，左侧，手握信封"));
+        assert!(states_match("林晓站在左侧", "同上"));
+        assert!(states_match("—", "林晓站在左侧"));
+        assert!(!states_match("林晓站在窗边", "林晓坐在窗边"));
+        assert!(!states_match("林晓在画面左侧", "林晓在画面右侧"));
+        assert!(!states_match("车灯熄灭", "人群举起雨伞"));
+        assert!(states_match(
+            "The woman stands frame left, letter in hand",
+            "The woman is standing frame left holding the letter"
+        ));
+        assert!(!states_match(
+            "The woman stands at the door",
+            "The woman sits at the door"
+        ));
+    }
+
+    #[test]
+    fn missing_anchors_matter_for_the_models_that_compile_with_them() {
+        for (provider, model, expected) in [
+            ("minimax", "minimax-h3", true),
+            ("google", "gemini-omni", true),
+            ("google", "veo-3.1", true),
+            ("volcengine", "seedance-2.0", false),
+            ("kling", "kling-v3", false),
+        ] {
+            assert_eq!(prefers_english_anchor(provider, model), expected, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn continuity_view_derives_states_variants_and_issues() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let directory = harness.data_directory().join("project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory, "Continuity"))
+            .await
+            .expect("create project");
+        let shot = |id: &str, inputs: &str, prompt: &str| {
+            format!(
+                "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"minimax\" model=\"minimax-h3\" />\n{inputs}  <prompt>{prompt}</prompt>\n</video-gen>\n"
+            )
+        };
+        let rows = format!(
+            "{LONG_HEADER}| S01 | shot01 / 文生 | 4s | 开场 | 等 | 中景 | 林晓站在门口 | 等 | 林晓站在门口 | 无 | @{{lin}} |\n| S02 | shot02 / 首帧 | 4s | 接着演 | 走 | 中景 | 林晓坐在门口 | 走 | 林晓走出画面 | 无 | @{{lin}} |\n| S03 | shot03 / 文生 | 4s | 跳时间 | 睡 | 中景 | 林晓躺在床上 | 睡 | 林晓躺在床上 | 无 | @{{lin}} |\n"
+        );
+        let board = |id: &str| {
+            format!("---\nid: {id}\nkind: storyboard\nname: {id}\n---\n\n{rows}")
+        };
+        let files = [
+            (
+                "entities/lin.xml",
+                "<entity id=\"lin\" kind=\"character\" name=\"Lin\">\n  <variant id=\"default\" name=\"Coat\">\n    <desc>Coat</desc>\n    <anchor lang=\"en\">a woman in a grey coat</anchor>\n  </variant>\n  <variant id=\"rain\" name=\"Raincoat\">\n    <desc>Raincoat</desc>\n  </variant>\n</entity>\n".to_owned(),
+            ),
+            ("canvases/main/nodes/shot01.xml", shot("shot01", "", "@{lin} waits.")),
+            (
+                "canvases/main/nodes/shot02.xml",
+                shot(
+                    "shot02",
+                    "  <inputs>\n    <ref role=\"first-frame\" target=\"shot01#last\" />\n  </inputs>\n",
+                    "@{lin/rain} walks.",
+                ),
+            ),
+            ("canvases/main/nodes/shot03.xml", shot("shot03", "", "@{lin} sleeps.")),
+            ("docs/board.md", board("board")),
+            ("docs/board-copy.md", board("board-copy")),
+        ];
+        for (path, text) in files {
+            let path = WorkspacePath::parse(path).expect("path");
+            handle
+                .write_project_file(&path, &text, None)
+                .await
+                .expect("write source");
+        }
+        let canvas = WorkspacePath::parse(INITIAL_CANVAS_PATH).expect("canvas path");
+        let revision = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("open canvas")
+            .revision()
+            .clone();
+        handle
+            .write_project_file(
+                &canvas,
+                r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Continuity","layout":{"shot01":{"position":{"x":0,"y":0}},"shot02":{"position":{"x":400,"y":0}},"shot03":{"position":{"x":800,"y":0}}},"nodes":[]}"#,
+                Some(revision),
+            )
+            .await
+            .expect("write canvas");
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let id = |value: &str| SymbolId::parse(value).expect("id");
+        let view = handle
+            .continuity_view(&SymbolScope::Canvas(id("main")))
+            .await
+            .expect("continuity");
+        assert_eq!(
+            view.shots()
+                .iter()
+                .map(|shot| shot.node().as_str())
+                .collect::<Vec<_>>(),
+            ["shot01", "shot02", "shot03"]
+        );
+        let first = view.shot(&id("shot01")).expect("first shot");
+        assert!(first.tail_frame_used());
+        assert_eq!(first.clip(), None);
+        assert_eq!(first.ending(), Some("林晓站在门口"));
+        assert_eq!(first.variants()[0].anchor(), Some("a woman in a grey coat"));
+        assert_eq!(
+            view.issues(),
+            [
+                ContinuityIssue::VariantChanged {
+                    nodes: vec![id("shot01"), id("shot02")],
+                    entity_name: "Lin".to_owned(),
+                    outgoing: "shot01".to_owned(),
+                    outgoing_variant: "Coat".to_owned(),
+                    incoming: "shot02".to_owned(),
+                    incoming_variant: "Raincoat".to_owned(),
+                },
+                ContinuityIssue::AnchorMissing {
+                    node: id("shot02"),
+                    entity_name: "Lin".to_owned(),
+                    variant_name: "Raincoat".to_owned(),
+                },
+                ContinuityIssue::StateMismatch {
+                    nodes: vec![id("shot01"), id("shot02")],
+                    outgoing: "S01".to_owned(),
+                    incoming: "S02".to_owned(),
+                    ending: "林晓站在门口".to_owned(),
+                    opening: "林晓坐在门口".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(view.issues_for(&id("shot03")).count(), 0);
+        harness.shutdown().await.expect("shutdown");
+    }
 }

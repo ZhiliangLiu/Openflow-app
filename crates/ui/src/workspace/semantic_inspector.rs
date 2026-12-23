@@ -31,6 +31,10 @@ use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
+use app::model_capability::{
+    ModelFit, ModelFitReason, ModelSwitchLoss, ShotCapabilityRequirements, ShotInputCounts,
+    VideoPromptFormat, diff_model_switch, explain_model_fit, shot_input_counts,
+};
 use app::{CanvasDocument, CancellationToken, escape_xml_attribute, escape_xml_text};
 
 use crate::canvas::candidate_strip::{
@@ -164,6 +168,11 @@ enum TitleCardFieldKind {
     Other,
 }
 
+struct ModelSwitchBaseline {
+    schema: Option<app::SemanticModelSchema>,
+    params: Vec<(String, String)>,
+}
+
 enum PendingEdit {
     Name {
         name: String,
@@ -178,9 +187,10 @@ enum PendingEdit {
         variant: String,
         name: String,
     },
-    Description {
+    VariantText {
         variant: String,
-        description: String,
+        description: Option<String>,
+        anchor: Option<String>,
     },
     DeleteVariant {
         variant: String,
@@ -750,6 +760,7 @@ pub struct SemanticInspector {
     alias_input: Entity<InputState>,
     variant_name_input: Entity<InputState>,
     description_input: Entity<TextareaState>,
+    anchor_input: Entity<TextareaState>,
     rename_input: Entity<InputState>,
     relink_search: Entity<InputState>,
     provider_select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
@@ -812,6 +823,10 @@ pub struct SemanticInspector {
     staleness: app::NodeStaleness,
     staleness_expanded: bool,
     staleness_job: Option<(CancellationToken, Task<()>)>,
+    model_switch: Option<ModelSwitchBaseline>,
+    continuity: Option<app::ContinuityView>,
+    continuity_expanded: bool,
+    continuity_task: Option<Task<()>>,
     last_frame_times: HashMap<app::WorkspacePath, Duration>,
     last_frame_job: Option<(CancellationToken, Task<()>)>,
     generation_busy: bool,
@@ -827,6 +842,7 @@ pub struct SemanticInspector {
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
     last_saved_description: String,
+    last_saved_anchor: String,
     last_saved_variant_name: String,
     broken_references: Vec<app::BrokenSemanticReference>,
     relinking: Option<usize>,
@@ -922,6 +938,11 @@ impl SemanticInspector {
                 .placeholder(t!("workspace.inspector.description_placeholder").into_owned())
                 .auto_grow(3, 8)
         });
+        let anchor_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(t!("assets.anchor.placeholder").into_owned())
+                .auto_grow(2, 4)
+        });
         let rename_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("workspace.inspector.new_id_placeholder").into_owned())
@@ -1005,6 +1026,20 @@ impl SemanticInspector {
         );
         let description_subscription = cx.subscribe_in(
             &description_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::Change => {
+                    if !this.updating_inputs {
+                        this.schedule_description_commit(window, cx);
+                    }
+                    cx.notify();
+                }
+                InputEvent::Blur => this.commit_description(window, cx),
+                InputEvent::Focus | InputEvent::PressEnter { .. } => cx.notify(),
+            },
+        );
+        let anchor_subscription = cx.subscribe_in(
+            &anchor_input,
             window,
             |this, _, event, window, cx| match event {
                 InputEvent::Change => {
@@ -1173,6 +1208,7 @@ impl SemanticInspector {
             alias_input,
             variant_name_input,
             description_input,
+            anchor_input,
             rename_input,
             relink_search,
             provider_select,
@@ -1235,6 +1271,10 @@ impl SemanticInspector {
             staleness: app::NodeStaleness::Indeterminate,
             staleness_expanded: false,
             staleness_job: None,
+            model_switch: None,
+            continuity: None,
+            continuity_expanded: false,
+            continuity_task: None,
             last_frame_times: HashMap::new(),
             last_frame_job: None,
             generation_busy: false,
@@ -1250,6 +1290,7 @@ impl SemanticInspector {
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
             last_saved_description: String::new(),
+            last_saved_anchor: String::new(),
             last_saved_variant_name: String::new(),
             broken_references: Vec::new(),
             relinking: None,
@@ -1289,6 +1330,7 @@ impl SemanticInspector {
                 alias_subscription,
                 variant_name_subscription,
                 description_subscription,
+                anchor_subscription,
                 rename_subscription,
                 relink_subscription,
                 provider_subscription,
@@ -1341,6 +1383,34 @@ impl SemanticInspector {
         cx.notify();
     }
 
+    fn live_prompt(&self, cx: &App) -> String {
+        self.prompt_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).source_text().to_owned())
+            .or_else(|| self.generation_recipe.as_ref().map(|recipe| recipe.prompt().to_owned()))
+            .unwrap_or_default()
+    }
+
+    fn prompt_help_block_reason(&self, row: &app::SymbolRow) -> Option<SharedString> {
+        if row.generation_locked() {
+            Some(t!("workspace.inspector.prompt_help.locked_reason").into_owned().into())
+        } else if self.saving || self.generation_busy {
+            Some(t!("workspace.inspector.prompt_help.busy_reason").into_owned().into())
+        } else {
+            None
+        }
+    }
+
+    fn reveal_prompt_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.prompt_help_bar.clone() else {
+            self.toggle_prompt_help(window, cx);
+            return;
+        };
+        self.prompt_help_reveal.set(true);
+        bar.update(cx, |bar, cx| bar.focus(window, cx));
+        cx.notify();
+    }
+
     fn toggle_prompt_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_title_card_recipe() {
             return;
@@ -1362,12 +1432,7 @@ impl SemanticInspector {
             return;
         }
         let node_name = row.display_name().to_owned();
-        let live_prompt = self
-            .prompt_editor
-            .as_ref()
-            .map(|editor| editor.read(cx).source_text().to_owned())
-            .or_else(|| self.generation_recipe.as_ref().map(|recipe| recipe.prompt().to_owned()))
-            .unwrap_or_default();
+        let live_prompt = self.live_prompt(cx);
         let canvas = self.current_canvas.clone();
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
@@ -1415,6 +1480,7 @@ impl SemanticInspector {
                             }
                         }
                         inspector.clear_node_prompt_draft(node, cx);
+                        inspector.model_switch = None;
                         inspector.refresh_live_preview_if_expanded(window, cx);
                     }
                     inspector.sync_prompt_proposal_diff(None, window, cx);
@@ -1660,6 +1726,7 @@ impl SemanticInspector {
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
+        self.last_saved_anchor.clear();
         self.last_saved_variant_name.clear();
         self.media_title_saving = false;
         self.media_title_generation = self.media_title_generation.wrapping_add(1);
@@ -1673,6 +1740,7 @@ impl SemanticInspector {
             input.set_value("", window, cx);
         });
         self.set_description("", window, cx);
+        self.set_anchor("", window, cx);
         match target {
             SemanticInspectorTarget::Media { node, title, path } => {
                 let workspace_path = app::WorkspacePath::parse(&path).ok();
@@ -2106,8 +2174,23 @@ impl SemanticInspector {
         self.selected.is_some()
             && self.selected_variant.is_some()
             && !self.updating_inputs
-            && self.description_input.read(cx).value().to_string().trim()
-                != self.last_saved_description.trim()
+            && (self.changed_description(cx).is_some() || self.changed_anchor(cx).is_some())
+    }
+
+    fn changed_description(&self, cx: &App) -> Option<String> {
+        let description = self
+            .description_input
+            .read(cx)
+            .value()
+            .to_string()
+            .trim()
+            .to_owned();
+        (description != self.last_saved_description.trim()).then_some(description)
+    }
+
+    fn changed_anchor(&self, cx: &App) -> Option<String> {
+        let anchor = normalized_anchor(&self.anchor_input.read(cx).value().to_string());
+        (anchor != self.last_saved_anchor).then_some(anchor)
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2143,6 +2226,7 @@ impl SemanticInspector {
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
+        self.last_saved_anchor.clear();
         self.description_source = None;
         self.last_saved_variant_name.clear();
         self.reset_generation_form();
@@ -2159,6 +2243,7 @@ impl SemanticInspector {
             input.set_value("", window, cx);
         });
         self.set_description("", window, cx);
+        self.set_anchor("", window, cx);
         self.reset_thumbnails(cx);
         self.sync_generation_ticker(cx);
         cx.notify();
@@ -3937,6 +4022,16 @@ impl SemanticInspector {
         self.commit_description(window, cx);
     }
 
+    pub fn edit_anchor(
+        &mut self,
+        anchor: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_anchor(&anchor.into(), window, cx);
+        self.commit_description(window, cx);
+    }
+
     pub fn last_error(&self) -> Option<&SharedString> {
         self.error.as_ref().or(self.rename_error.as_ref())
     }
@@ -5260,6 +5355,7 @@ impl SemanticInspector {
             .clone()
             .filter(|variant| variant_exists(&snapshot, &address, variant))
             .or_else(|| default_variant(&snapshot, &address));
+        let keep_unsaved = self.saving && self.selected_variant == variant;
         self.selected_variant = variant.clone();
         let focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
         if !focused && self.name_input.read(cx).value() != name {
@@ -5289,7 +5385,14 @@ impl SemanticInspector {
             self.relinking = None;
             self.relink_target = None;
         }
-        self.sync_variant_inputs(&snapshot, &address, variant.as_deref(), window, cx);
+        self.sync_variant_inputs(
+            &snapshot,
+            &address,
+            variant.as_deref(),
+            keep_unsaved,
+            window,
+            cx,
+        );
         self.sync_generation_inputs(&snapshot, &address, window, cx);
         if self.scratch_generation.is_some() && self.scratch_generation_selected(cx) {
             self.refresh_scratch_generation_schema(false, window, cx);
@@ -5304,6 +5407,7 @@ impl SemanticInspector {
         snapshot: &app::SemanticSnapshot,
         address: &str,
         variant: Option<&str>,
+        keep_unsaved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5317,6 +5421,11 @@ impl SemanticInspector {
             .unwrap_or_default();
         let description = variant
             .and_then(|variant| variant_description(snapshot, address, variant))
+            .unwrap_or_default();
+        let anchor = variant
+            .and_then(|variant| variant_row(snapshot, address, variant))
+            .and_then(|row| row.anchor_en())
+            .map(normalized_anchor)
             .unwrap_or_default();
         let source_text = snapshot
             .resolve_row(address)
@@ -5332,23 +5441,35 @@ impl SemanticInspector {
                 input.set_value(variant_name.clone(), window, cx);
             });
         }
-        let description_focused = self
+        let keep_description = self
             .description_input
             .read(cx)
             .focus_handle(cx)
-            .is_focused(window);
-        if !description_focused {
+            .is_focused(window)
+            || (keep_unsaved && self.changed_description(cx).is_some());
+        if !keep_description {
             if self.description_input.read(cx).value().as_ref() != description {
                 self.set_description(&description, window, cx);
             }
-            self.last_saved_description = description;
-            if let Some(source) = source_text.as_ref() {
-                self.description_source = Some(source.clone());
+            self.last_saved_description = description.clone();
+        }
+        let keep_anchor = self
+            .anchor_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || (keep_unsaved && self.changed_anchor(cx).is_some());
+        if !keep_anchor {
+            if self.anchor_input.read(cx).value().as_ref() != anchor {
+                self.set_anchor(&anchor, window, cx);
             }
-        } else if description == self.last_saved_description
-            && let Some(source) = source_text.as_ref()
+            self.last_saved_anchor = anchor.clone();
+        }
+        if description == self.last_saved_description
+            && anchor == self.last_saved_anchor
+            && let Some(source) = source_text
         {
-            self.description_source = Some(source.clone());
+            self.description_source = Some(source);
         }
         self.last_saved_variant_name = variant_name;
     }
@@ -5356,6 +5477,14 @@ impl SemanticInspector {
     fn set_description(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.updating_inputs = true;
         self.description_input.update(cx, |input, cx| {
+            input.set_value(value.to_owned(), window, cx);
+        });
+        self.updating_inputs = false;
+    }
+
+    fn set_anchor(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.updating_inputs = true;
+        self.anchor_input.update(cx, |input, cx| {
             input.set_value(value.to_owned(), window, cx);
         });
         self.updating_inputs = false;
@@ -5864,9 +5993,9 @@ impl SemanticInspector {
         let Some(variant) = self.selected_variant.clone() else {
             return;
         };
-        if self.description_input.read(cx).value().to_string().trim()
-            == self.last_saved_description.trim()
-        {
+        let description = self.changed_description(cx);
+        let anchor = self.changed_anchor(cx);
+        if description.is_none() && anchor.is_none() {
             self.finish_pending_selection(window, cx);
             return;
         }
@@ -5879,15 +6008,12 @@ impl SemanticInspector {
         let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
             return;
         };
-        let description = self
-            .description_input
-            .read(cx)
-            .value()
-            .to_string()
-            .trim()
-            .to_owned();
-        let Some((range, replacement)) = description_replacement(&source, &variant, &description)
-        else {
+        let Some((range, replacement)) = variant_text_replacement(
+            &source,
+            &variant,
+            description.as_deref(),
+            anchor.as_deref(),
+        ) else {
             self.error = Some(t!("workspace.inspector.variant_unavailable").into());
             cx.notify();
             return;
@@ -5904,9 +6030,10 @@ impl SemanticInspector {
             range,
             expected,
             replacement,
-            PendingEdit::Description {
+            PendingEdit::VariantText {
                 variant,
                 description,
+                anchor,
             },
             revision,
             window,
@@ -6093,8 +6220,19 @@ impl SemanticInspector {
             PendingEdit::VariantName { name, .. } => {
                 self.last_saved_variant_name = name;
             }
-            PendingEdit::Description { description, .. } => {
-                self.last_saved_description = description;
+            PendingEdit::VariantText {
+                variant,
+                description,
+                anchor,
+            } => {
+                if self.selected_variant.as_deref() == Some(variant.as_str()) {
+                    if let Some(description) = description {
+                        self.last_saved_description = description;
+                    }
+                    if let Some(anchor) = anchor {
+                        self.last_saved_anchor = anchor;
+                    }
+                }
                 self.description_source = Some(source.to_owned());
             }
             PendingEdit::Category { .. }
@@ -6207,6 +6345,7 @@ impl SemanticInspector {
                     &snapshot,
                     &address,
                     selected_variant.as_deref(),
+                    false,
                     window,
                     cx,
                 );
@@ -6764,6 +6903,7 @@ impl SemanticInspector {
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
+        self.last_saved_anchor.clear();
         self.last_saved_variant_name.clear();
         Toast::success(t!("workspace.inspector.deleted", name = name.to_owned()))
             .action(t!("workspace.inspector.undo"), move |_, cx| {
@@ -6939,10 +7079,16 @@ fn pending_replacement(
             let (range, _) = variant_name_attribute(source, variant)?;
             (range, escape_xml_attribute(name))
         }
-        PendingEdit::Description {
+        PendingEdit::VariantText {
             variant,
             description,
-        } => description_replacement(source, variant, description)?,
+            anchor,
+        } => variant_text_replacement(
+            source,
+            variant,
+            description.as_deref(),
+            anchor.as_deref(),
+        )?,
         PendingEdit::DeleteVariant { variant } => {
             (variant_element_range(source, variant)?, String::new())
         }
@@ -7068,11 +7214,11 @@ fn variants(snapshot: &app::SemanticSnapshot, address: &str) -> Vec<(String, Str
         .collect()
 }
 
-fn variant_description(
-    snapshot: &app::SemanticSnapshot,
+fn variant_row<'a>(
+    snapshot: &'a app::SemanticSnapshot,
     address: &str,
     variant: &str,
-) -> Option<String> {
+) -> Option<&'a app::SymbolRow> {
     let root = snapshot.resolve_row(address)?;
     snapshot
         .core()
@@ -7085,11 +7231,20 @@ fn variant_description(
                     .first()
                     .is_some_and(|id| id.as_str() == variant)
         })
-        .and_then(|row| {
-            row.description()
-                .or_else(|| row.summary())
-                .map(str::to_owned)
-        })
+}
+
+fn variant_description(
+    snapshot: &app::SemanticSnapshot,
+    address: &str,
+    variant: &str,
+) -> Option<String> {
+    variant_row(snapshot, address, variant)
+        .and_then(|row| row.description().or_else(|| row.summary()))
+        .map(str::to_owned)
+}
+
+fn normalized_anchor(anchor: &str) -> String {
+    anchor.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 struct MediaEntry {
@@ -7200,6 +7355,216 @@ fn stale_reason_key(reason: app::StaleReason) -> &'static str {
         app::StaleReason::UpstreamOutputChanged => "workspace.inspector.stale.reason.upstream",
         _ => "workspace.inspector.stale.reason.unknown",
     }
+}
+
+fn advisory_line(text: String, cx: &App) -> AnyElement {
+    let color = cx.global::<AppTheme>().colors.text.secondary;
+    typography(
+        div().w_full().min_w_0().whitespace_normal(),
+        TypographyRole::Body,
+        Size::Small,
+        cx,
+    )
+    .text_color(color)
+    .child(SharedString::from(text))
+    .into_any_element()
+}
+
+fn prompt_format_label(format: VideoPromptFormat) -> String {
+    match format {
+        VideoPromptFormat::MinimaxH3 => t!("design.prompt_format.minimax_h3"),
+        VideoPromptFormat::GeminiOmni => t!("design.prompt_format.gemini_omni"),
+        VideoPromptFormat::Seedance => t!("design.prompt_format.seedance"),
+        _ => t!("design.prompt_format.generic"),
+    }
+    .into_owned()
+}
+
+fn duration_unsupported_text(seconds: f64, supported: &str) -> String {
+    t!(
+        "design.model_fit.duration",
+        seconds = seconds,
+        supported = supported
+    )
+    .into_owned()
+}
+
+fn exclusive_inputs_text(left: &str, right: &str) -> String {
+    t!(
+        "workspace.inspector.inputs.mutually_exclusive",
+        left = input_role_label(left),
+        right = input_role_label(right)
+    )
+    .into_owned()
+}
+
+fn model_switch_lines(losses: &[ModelSwitchLoss], prompt: &str) -> Vec<String> {
+    losses
+        .iter()
+        .filter_map(|loss| match loss {
+            ModelSwitchLoss::InputDropped { role, count } => Some(
+                t!(
+                    "design.model_switch.input_dropped",
+                    role = input_role_label(role),
+                    count = count
+                )
+                .into_owned(),
+            ),
+            ModelSwitchLoss::InputLimitExceeded {
+                role,
+                limit,
+                exceeded_by,
+                ..
+            } => Some(
+                t!(
+                    "design.model_switch.input_limit",
+                    role = input_role_label(role),
+                    limit = limit,
+                    extra = exceeded_by
+                )
+                .into_owned(),
+            ),
+            ModelSwitchLoss::ExclusiveInputs { left, right } => {
+                Some(exclusive_inputs_text(left, right))
+            }
+            ModelSwitchLoss::DurationUnsupported { seconds, supported } => {
+                Some(duration_unsupported_text(*seconds, supported))
+            }
+            ModelSwitchLoss::PromptFormatChanged { .. } if prompt.trim().is_empty() => None,
+            ModelSwitchLoss::PromptFormatChanged {
+                from: Some(from),
+                to,
+            } => Some(
+                t!(
+                    "design.model_switch.format_changed",
+                    from = prompt_format_label(*from),
+                    to = prompt_format_label(*to)
+                )
+                .into_owned(),
+            ),
+            ModelSwitchLoss::PromptFormatChanged { from: None, to } => Some(
+                t!(
+                    "design.model_switch.format_expected",
+                    to = prompt_format_label(*to)
+                )
+                .into_owned(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+fn model_fit_reason_text(reason: &ModelFitReason) -> Option<String> {
+    let text = match reason {
+        ModelFitReason::NotAVideoModel => t!("design.model_fit.not_video").into_owned(),
+        ModelFitReason::InputUnsupported { role } => t!(
+            "workspace.inspector.inputs.unsupported",
+            role = input_role_label(role)
+        )
+        .into_owned(),
+        ModelFitReason::InputLimitExceeded { role, count, limit } => t!(
+            "design.model_fit.input_limit",
+            role = input_role_label(role),
+            count = count,
+            limit = limit
+        )
+        .into_owned(),
+        ModelFitReason::ExclusiveInputs { left, right } => exclusive_inputs_text(left, right),
+        ModelFitReason::DurationUnsupported { seconds, supported } => {
+            duration_unsupported_text(*seconds, supported)
+        }
+        ModelFitReason::ChineseDialogueNative => {
+            t!("design.model_fit.chinese_dialogue_native").into_owned()
+        }
+        ModelFitReason::ChineseDialogueUnverified => {
+            t!("design.model_fit.chinese_dialogue_unverified").into_owned()
+        }
+        ModelFitReason::KeepSceneOnOneModel => t!("design.model_fit.keep_scene").into_owned(),
+        _ => return None,
+    };
+    Some(text)
+}
+
+fn continuity_issue_text(issue: &app::ContinuityIssue) -> Option<String> {
+    let text = match issue {
+        app::ContinuityIssue::StateMismatch {
+            outgoing,
+            incoming,
+            ending,
+            opening,
+            ..
+        } => t!(
+            "design.continuity.state_mismatch",
+            outgoing = outgoing,
+            incoming = incoming,
+            ending = ending,
+            opening = opening
+        ),
+        app::ContinuityIssue::VariantChanged {
+            entity_name,
+            outgoing,
+            outgoing_variant,
+            incoming,
+            incoming_variant,
+            ..
+        } => t!(
+            "design.continuity.variant_changed",
+            entity = entity_name,
+            outgoing = outgoing,
+            outgoing_variant = outgoing_variant,
+            incoming = incoming,
+            incoming_variant = incoming_variant
+        ),
+        app::ContinuityIssue::AnchorMissing {
+            entity_name,
+            variant_name,
+            ..
+        } => t!(
+            "design.continuity.anchor_missing",
+            entity = entity_name,
+            variant = variant_name
+        ),
+        _ => return None,
+    };
+    Some(text.into_owned())
+}
+
+fn continuity_lines(shot: &app::ContinuityShot) -> Vec<String> {
+    let mut lines = Vec::new();
+    let join = match shot.join() {
+        Some(app::StoryboardJoin::Opening) => Some(t!("design.continuity.join.opening")),
+        Some(app::StoryboardJoin::Continue) => Some(t!("design.continuity.join.continue")),
+        Some(app::StoryboardJoin::Cut) => Some(t!("design.continuity.join.cut")),
+        Some(app::StoryboardJoin::Skip) => Some(t!("design.continuity.join.skip")),
+        _ => None,
+    };
+    lines.extend(join.map(|join| t!("design.continuity.join", join = join).into_owned()));
+    if shot.opening().is_none() && shot.ending().is_none() {
+        lines.push(t!("design.continuity.no_states").into_owned());
+    }
+    lines.extend(
+        shot.opening()
+            .map(|state| t!("design.continuity.opening", state = state).into_owned()),
+    );
+    lines.extend(
+        shot.ending()
+            .map(|state| t!("design.continuity.ending", state = state).into_owned()),
+    );
+    if shot.tail_frame_used() {
+        lines.push(t!("design.continuity.tail_frame_used").into_owned());
+    }
+    lines.extend(shot.variants().iter().map(|variant| {
+        let look = t!(
+            "design.continuity.variant",
+            entity = variant.entity_name(),
+            variant = variant.variant_name()
+        );
+        match variant.anchor() {
+            Some(anchor) => format!("{look} · {anchor}"),
+            None => look.into_owned(),
+        }
+    }));
+    lines
 }
 
 fn canonical_target(target: &str) -> String {
@@ -10521,6 +10886,25 @@ impl Render for SemanticInspector {
                     .w_full(),
             )
         });
+        let anchor_field = (has_variant
+            && matches!(
+                row.entity_kind(),
+                Some(
+                    app::EntityKind::Character
+                        | app::EntityKind::Location
+                        | app::EntityKind::Prop
+                        | app::EntityKind::Style
+                )
+            ))
+        .then(|| {
+            Field::new(t!("assets.anchor.label"))
+                .description(t!("assets.anchor.hint"))
+                .child(
+                    TextareaField::new(&self.anchor_input)
+                        .disabled(self.saving)
+                        .w_full(),
+                )
+        });
         let document_summary = (!is_generation && !is_entity)
             .then(|| row.summary().or_else(|| row.description()))
             .flatten()
@@ -10613,6 +10997,9 @@ impl Render for SemanticInspector {
             }
             if let Some(description) = description_field {
                 body = body.child(description);
+            }
+            if let Some(anchor) = anchor_field {
+                body = body.child(anchor);
             }
             if scratch_selected {
                 body = body.child(self.scratch_generation_section(window, cx));
@@ -11501,6 +11888,7 @@ impl SemanticInspector {
         self.refresh_generation_schema(window, cx);
         self.refresh_newer_source_shot(cx);
         self.refresh_staleness(cx);
+        self.refresh_continuity(cx);
         self.refresh_last_frame_times(&row, snapshot, cx);
         self.sync_title_card_preview_state(node_changed, source_signature, window, cx);
     }
@@ -11517,6 +11905,208 @@ impl SemanticInspector {
         self.staleness = app::NodeStaleness::Indeterminate;
         self.staleness_expanded = false;
         self.last_frame_times.clear();
+        self.model_switch = None;
+        self.continuity = None;
+        self.continuity_task = None;
+    }
+
+    fn refresh_continuity(&mut self, cx: &mut Context<Self>) {
+        let node = self
+            .generation_node_id()
+            .filter(|_| self.is_video_shot());
+        let Some(node) = node else {
+            self.continuity = None;
+            self.continuity_task = None;
+            return;
+        };
+        let scope = self.generation_node_key(&node, cx).scope().clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        self.continuity_task = Some(cx.spawn(async move |this, cx| {
+            let view = match handle.continuity_view(&scope).await {
+                Ok(view) => Some(view),
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "inspector continuity unavailable"
+                    );
+                    None
+                }
+            };
+            if let Err(error) = this.update(cx, |inspector, cx| {
+                if inspector.continuity != view {
+                    inspector.continuity = view;
+                    cx.notify();
+                }
+            }) {
+                logging::debug!(reason = ?error, "inspector continuity update dropped");
+            }
+        }));
+    }
+
+    fn is_video_shot(&self) -> bool {
+        self.generation_kind == Some(GenerationKind::Video) && !self.is_title_card_recipe()
+    }
+
+    fn model_switch_banner(
+        &self,
+        row: &app::SymbolRow,
+        inputs: &ShotInputCounts,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let baseline = self.model_switch.as_ref()?;
+        let schema = self.generation_schema.as_ref()?;
+        let losses = diff_model_switch(baseline.schema.as_ref(), schema, inputs, &baseline.params);
+        let lines = model_switch_lines(&losses, prompt);
+        if lines.is_empty() {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let blocked = self.prompt_help_block_reason(row);
+        let mut rewrite = action_button_sized(
+            "generation-model-switch-rewrite",
+            blocked.is_none(),
+            Size::Small,
+            cx,
+        )
+        .label(t!("design.model_switch.rewrite"))
+        .on_click(cx.listener(|inspector, _, window, cx| {
+            inspector.reveal_prompt_help(window, cx);
+        }));
+        if let Some(reason) = blocked {
+            rewrite = rewrite.tooltip(reason);
+        }
+        Some(
+            v_flex()
+                .id("generation-model-switch")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    InlineAlert::new(
+                        "generation-model-switch-alert",
+                        t!("design.model_switch.title"),
+                    )
+                    .tone(StatusTone::Warning)
+                    .detail(t!("design.model_switch.detail"))
+                    .dismissible(true)
+                    .on_close(cx.listener(|inspector, _, _, cx| {
+                        inspector.model_switch = None;
+                        cx.notify();
+                    })),
+                )
+                .children(lines.into_iter().map(|line| advisory_line(line, cx)))
+                .child(h_flex().w_full().justify_end().child(rewrite))
+                .into_any_element(),
+        )
+    }
+
+    fn model_fit_summary(
+        &self,
+        inputs: &ShotInputCounts,
+        prompt: &str,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let schema = self.generation_schema.as_ref()?;
+        let requirements =
+            ShotCapabilityRequirements::from_shot(inputs, &self.schema_params(cx), prompt);
+        let report = explain_model_fit(schema, &requirements);
+        let (tone, label) = match report.fit() {
+            ModelFit::Compatible => (StatusTone::Success, t!("design.model_fit.compatible")),
+            ModelFit::PartiallyCompatible => (StatusTone::Warning, t!("design.model_fit.partial")),
+            ModelFit::Incompatible => (StatusTone::Danger, t!("design.model_fit.incompatible")),
+        };
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        Some(
+            v_flex()
+                .id("generation-model-fit")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .gap(gap)
+                .child(StatusBadge::new(tone, label.into_owned()).id("generation-model-fit-status"))
+                .children(
+                    report
+                        .reasons()
+                        .iter()
+                        .filter_map(model_fit_reason_text)
+                        .map(|line| advisory_line(line, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn continuity_section(
+        &self,
+        row: &app::SymbolRow,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.continuity.as_ref()?;
+        let shot = view.shot(row.root())?;
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let issues = view
+            .issues_for(row.root())
+            .filter_map(continuity_issue_text)
+            .collect::<Vec<_>>();
+        let (tone, status) = if issues.is_empty() {
+            (
+                StatusTone::Success,
+                t!("design.continuity.no_issues").into_owned(),
+            )
+        } else {
+            (
+                StatusTone::Warning,
+                crate::i18n::localize_count("design.continuity.issues", issues.len()),
+            )
+        };
+        Some(
+            Disclosure::new("generation-continuity")
+                .with_size(size)
+                .expanded(self.continuity_expanded)
+                .summary(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(t!("design.continuity.title")),
+                        )
+                        .child(
+                            StatusBadge::new(tone, status).id("generation-continuity-status"),
+                        ),
+                )
+                .on_change(cx.listener(|inspector, expanded, _, cx| {
+                    inspector.continuity_expanded = *expanded;
+                    cx.notify();
+                }))
+                .child(
+                    v_flex()
+                        .id("generation-continuity-body")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .children(issues.into_iter().map(|issue| {
+                            InlineAlert::new(
+                                SharedString::from(format!("generation-continuity-{issue}")),
+                                issue,
+                            )
+                            .tone(StatusTone::Warning)
+                        }))
+                        .children(
+                            continuity_lines(shot)
+                                .into_iter()
+                                .map(|line| advisory_line(line, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn refresh_staleness(&mut self, cx: &mut Context<Self>) {
@@ -12258,7 +12848,21 @@ impl SemanticInspector {
         let node_address = self.generation_node.clone();
         let node_key = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
-        self.generation_schema = None;
+        let schema = self.generation_schema.take();
+        let on_baseline = self.model_switch.as_ref().is_none_or(|baseline| {
+            baseline.schema.as_ref().is_some_and(|schema| {
+                schema.provider() == recipe.provider() && schema.model() == recipe.model()
+            })
+        });
+        if on_baseline
+            && self.is_video_shot()
+            && (schema.is_some() || !recipe.model().is_empty())
+        {
+            self.model_switch = Some(ModelSwitchBaseline {
+                schema,
+                params: recipe.params().to_vec(),
+            });
+        }
         self.generation_schema_error = None;
         self.generation_param_inputs.clear();
         self._generation_param_subscriptions.clear();
@@ -16320,6 +16924,22 @@ impl SemanticInspector {
         )
         .into_owned();
         let recipe_dirty = self.generation_recipe_dirty(cx);
+        let (model_switch_banner, model_fit, continuity) = if self.is_video_shot() {
+            let prompt = self.live_prompt(cx);
+            let inputs = shot_input_counts(
+                snapshot,
+                row.scope(),
+                &generation_input_bindings(snapshot, row),
+                &prompt,
+            );
+            (
+                self.model_switch_banner(row, &inputs, &prompt, cx),
+                self.model_fit_summary(&inputs, &prompt, cx),
+                self.continuity_section(row, cx),
+            )
+        } else {
+            (None, None, None)
+        };
         let params_body = if title_card_model {
             self.title_card_params_body(
                 row,
@@ -16431,25 +17051,10 @@ impl SemanticInspector {
                                         )
                                         .child({
                                             let ai_help_open = self.prompt_help_bar.is_some();
-                                            let ai_help_enabled = !row.generation_locked()
-                                                && !self.saving
-                                                && !self.generation_busy;
-                                            let reason = if row.generation_locked() {
-                                                Some(SharedString::from(
-                                                    t!("workspace.inspector.prompt_help.locked_reason")
-                                                        .into_owned(),
-                                                ))
-                                            } else if self.saving || self.generation_busy {
-                                                Some(SharedString::from(
-                                                    t!("workspace.inspector.prompt_help.busy_reason")
-                                                        .into_owned(),
-                                                ))
-                                            } else {
-                                                None
-                                            };
+                                            let reason = self.prompt_help_block_reason(row);
                                             let mut button = action_button_sized(
                                                 "generation-ai-help",
-                                                ai_help_enabled,
+                                                reason.is_none(),
                                                 Size::Small,
                                                 cx,
                                             )
@@ -16604,8 +17209,11 @@ impl SemanticInspector {
                             InlineAlert::new("generation-schema-error", error)
                                 .tone(StatusTone::Warning),
                         )
-                    }),
+                    })
+                    .children(model_switch_banner)
+                    .children(model_fit),
             )
+            .children(continuity)
             .when(!title_card_model, |panel| {
                 panel.child(Field::new(t!("workspace.inspector.inputs.title")).child(inputs_panel))
             })
@@ -19043,6 +19651,88 @@ fn description_replacement(
     Some((close_start..close_start, replacement))
 }
 
+fn english_anchor_range(source: &str, body: Range<usize>) -> Option<Range<usize>> {
+    let mut search_from = body.start;
+    while let Some(offset) = source.get(search_from..body.end)?.find("<anchor") {
+        let start = search_from + offset;
+        let tag_end = find_tag_end(source, start, body.end)?;
+        let end = if source.get(start..tag_end)?.ends_with("/>") {
+            tag_end
+        } else {
+            tag_end + source.get(tag_end..body.end)?.find("</anchor>")? + "</anchor>".len()
+        };
+        if attribute_value_range(source, start, tag_end, "lang")
+            .and_then(|range| source.get(range))
+            .is_some_and(|lang| lang.trim() == "en")
+        {
+            return Some(start..end);
+        }
+        search_from = end;
+    }
+    None
+}
+
+fn anchor_replacement(source: &str, variant: &str, anchor: &str) -> Option<(Range<usize>, String)> {
+    let (_, open_end, close_end) = variant_element(source, variant)?;
+    let body = open_end..close_end - "</variant>".len();
+    let gap_before = |at: usize| {
+        let head = source.get(..at).unwrap_or_default();
+        head.get(head.trim_end().len()..).unwrap_or_default()
+    };
+    let existing = english_anchor_range(source, body.clone());
+    if anchor.is_empty() {
+        let range = existing.map_or(body.start..body.start, |range| {
+            range.start - gap_before(range.start).len()..range.end
+        });
+        return Some((range, String::new()));
+    }
+    let element = format!("<anchor lang=\"en\">{}</anchor>", escape_xml_text(anchor));
+    if let Some(range) = existing {
+        return Some((range, element));
+    }
+    let (insertion, gap) = match source.get(body.clone())?.find("<desc") {
+        Some(offset) => {
+            let start = body.start + offset;
+            let tag_end = find_tag_end(source, start, body.end)?;
+            let end = if source.get(start..tag_end)?.ends_with("/>") {
+                tag_end
+            } else {
+                tag_end + source.get(tag_end..body.end)?.find("</desc>")? + "</desc>".len()
+            };
+            (end, gap_before(start))
+        }
+        None => {
+            let content = source.get(body.clone())?;
+            let gap = content.len() - content.trim_start().len();
+            (body.start, content.get(..gap)?)
+        }
+    };
+    Some((insertion..insertion, format!("{gap}{element}")))
+}
+
+fn variant_text_replacement(
+    source: &str,
+    variant: &str,
+    description: Option<&str>,
+    anchor: Option<&str>,
+) -> Option<(Range<usize>, String)> {
+    let (start, _, end) = variant_element(source, variant)?;
+    let mut updated = source.to_owned();
+    if let Some(description) = description {
+        let (range, replacement) = description_replacement(&updated, variant, description)?;
+        updated = apply_local_edit(&updated, range, &replacement);
+    }
+    if let Some(anchor) = anchor {
+        let (range, replacement) = anchor_replacement(&updated, variant, anchor)?;
+        updated = apply_local_edit(&updated, range, &replacement);
+    }
+    let (updated_start, _, updated_end) = variant_element(&updated, variant)?;
+    Some((
+        start..end,
+        updated.get(updated_start..updated_end)?.to_owned(),
+    ))
+}
+
 fn variant_element_range(source: &str, variant: &str) -> Option<Range<usize>> {
     let (start, _, close_end) = variant_element(source, variant)?;
     let mut end = close_end;
@@ -20571,8 +21261,9 @@ mod tests {
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
         GenerationWarningKind, INPUT_THUMBNAIL_ASPECT, INPUT_THUMBNAIL_WIDTH, InputCandidateSource,
-        MediaCardSelection, MediaState, ParameterControl, PendingEdit, ResolvedMediaLabel,
-        SemanticInspector, SemanticInspectorEvent, ThumbnailRequest, add_input_menu_entries,
+        MediaCardSelection, MediaState, ModelFitReason, ModelSwitchLoss, ParameterControl,
+        PendingEdit, ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent,
+        ThumbnailRequest, VideoPromptFormat, add_input_menu_entries,
         alias_replacement, canvas_image_candidates, compact_candidate_title, compact_path,
         description_replacement, empty_state_variant, entity_name_value_range, fenced_markdown,
         generation_model_options, generation_outcome_error, generation_provider_options,
@@ -20667,6 +21358,33 @@ mod tests {
         );
         assert!(updated.contains("<desc>New</desc>"));
         assert!(updated.contains("<desc>Keep</desc>"));
+    }
+
+    #[test]
+    fn anchor_edits_insert_replace_and_remove_only_the_english_anchor() {
+        let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc>Old</desc>\n    <anchor lang=\"fr\">un manteau</anchor>\n  </variant>\n</entity>";
+        let edit = |source: &str, description: Option<&str>, anchor: &str| {
+            let (range, replacement) =
+                super::variant_text_replacement(source, "default", description, Some(anchor))
+                    .expect("variant text");
+            super::apply_local_edit(source, range, &replacement)
+        };
+        let inserted = edit(source, Some("New"), "grey & warm");
+        assert_eq!(
+            inserted,
+            source.replace(
+                "<desc>Old</desc>",
+                "<desc>New</desc>\n    <anchor lang=\"en\">grey &amp; warm</anchor>",
+            )
+        );
+        let replaced = edit(&inserted, None, "red coat");
+        assert!(replaced.contains("<anchor lang=\"en\">red coat</anchor>"));
+        assert!(!replaced.contains("grey"));
+        assert_eq!(
+            edit(&replaced, Some("Old"), ""),
+            source
+        );
+        assert_eq!(edit(source, None, ""), source);
     }
 
     #[test]
@@ -24903,6 +25621,181 @@ summary: First episode
         assert!(restored.contains("model=\"image-preview\""), "{restored}");
         assert!(restored.contains("resolution=\"768p\""), "{restored}");
         assert!(restored.contains("steps=\"99\""), "{restored}");
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn model_switch_lines_name_each_loss_and_skip_the_format_of_an_empty_prompt() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let losses = [
+            ModelSwitchLoss::InputDropped {
+                role: "audio-reference".to_owned(),
+                count: 1,
+            },
+            ModelSwitchLoss::InputLimitExceeded {
+                role: "reference-image".to_owned(),
+                previous: Some(9),
+                limit: 6,
+                exceeded_by: 2,
+            },
+            ModelSwitchLoss::DurationUnsupported {
+                seconds: 12.,
+                supported: "3–10".to_owned(),
+            },
+            ModelSwitchLoss::PromptFormatChanged {
+                from: Some(VideoPromptFormat::MinimaxH3),
+                to: VideoPromptFormat::GeminiOmni,
+            },
+        ];
+        let lines = super::model_switch_lines(&losses, "Rain.");
+        assert_eq!(
+            lines,
+            [
+                "Audio reference (1): the new model doesn’t accept this input",
+                "Reference image: the new model accepts at most 6, so 2 won’t fit",
+                "A duration of 12 s isn’t supported; the model accepts 3–10 s",
+                "The prompt was written for the MiniMax H3 format; the new model expects the Gemini Omni format",
+            ]
+        );
+        assert_eq!(super::model_switch_lines(&losses, " "), lines[..3]);
+    }
+
+    #[test]
+    fn model_fit_and_continuity_messages_name_what_differs() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            super::model_fit_reason_text(&ModelFitReason::InputLimitExceeded {
+                role: "reference-image".to_owned(),
+                count: 8,
+                limit: 6,
+            })
+            .as_deref(),
+            Some("Reference image: this shot uses 8, the model accepts at most 6")
+        );
+        let nodes = ["shot01", "shot02"]
+            .map(|id| SymbolId::parse(id).expect("id"))
+            .to_vec();
+        assert_eq!(
+            super::continuity_issue_text(&app::ContinuityIssue::StateMismatch {
+                nodes: nodes.clone(),
+                outgoing: "S01".to_owned(),
+                incoming: "S02".to_owned(),
+                ending: "stands".to_owned(),
+                opening: "sits".to_owned(),
+            })
+            .as_deref(),
+            Some("S01 ends with \"stands\", but S02 starts with \"sits\"")
+        );
+        assert_eq!(
+            super::continuity_issue_text(&app::ContinuityIssue::VariantChanged {
+                nodes: nodes.clone(),
+                entity_name: "Lin".to_owned(),
+                outgoing: "Shot 1".to_owned(),
+                outgoing_variant: "Coat".to_owned(),
+                incoming: "Shot 2".to_owned(),
+                incoming_variant: "Raincoat".to_owned(),
+            })
+            .as_deref(),
+            Some("Lin changes from Coat in Shot 1 to Raincoat in Shot 2")
+        );
+        assert_eq!(
+            super::continuity_issue_text(&app::ContinuityIssue::AnchorMissing {
+                node: nodes[1].clone(),
+                entity_name: "Lin".to_owned(),
+                variant_name: "Raincoat".to_owned(),
+            })
+            .as_deref(),
+            Some(
+                "Lin · Raincoat has no English visual anchor, so the model receives its description instead"
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    fn switching_a_video_model_shows_the_losses_until_the_switch_is_undone(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = ["minimax-h3", "gemini-omni"]
+            .map(|model| ProviderModel::new(model, model, ProviderModelType::Video))
+            .to_vec();
+        let roles = [
+            app::ReferenceRole::FirstFrame,
+            app::ReferenceRole::ReferenceImage,
+        ];
+        project.harness.install_media_provider(Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_input_roles("minimax-h3", MediaType::Video, &roles)
+                .with_input_roles("gemini-omni", MediaType::Video, &roles),
+        ));
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/clip.xml",
+            r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="minimax-h3" />
+  <prompt>A woman waits.</prompt>
+</video-gen>
+"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("clip", window, cx));
+        });
+        let settled = |model: &'static str| {
+            move |inspector: &SemanticInspector| {
+                !inspector.generation_busy
+                    && !inspector.is_saving()
+                    && inspector
+                        .generation_schema()
+                        .is_some_and(|schema| schema.model() == model)
+            }
+        };
+        wait_for_inspector(window, &project.runtime, &inspector, settled("minimax-h3"));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("generation-model-fit").is_some());
+            assert!(window.try_find("generation-model-switch").is_none());
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_generation_model("gemini-omni".to_owned(), window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, settled("gemini-omni"));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("generation-model-switch").is_some());
+            assert!(window.try_find("generation-model-switch-rewrite").is_some());
+            let inspector = inspector.read(cx);
+            assert!(inspector.prompt_help_bar.is_none());
+            assert_eq!(
+                inspector.generation_recipe().map(|recipe| recipe.prompt()),
+                Some("A woman waits.")
+            );
+        });
+        let handle = project.harness.handle();
+        project
+            .runtime
+            .block_on(handle.undo_project())
+            .expect("undo")
+            .expect("undo step");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        window.update(|_, cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        wait_for_inspector(window, &project.runtime, &inspector, settled("minimax-h3"));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("generation-model-switch").is_none());
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())

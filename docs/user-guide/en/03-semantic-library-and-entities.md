@@ -73,6 +73,21 @@ Entities support multiple **variants** so a single character or location can car
 - Openflow adds the variant before `</entity>` with a unique ID and selects it after saving. The dialog stays open with an error when the name is empty, already used, or contains control characters, so you can correct it and retry.
 - References can target either the entity as a whole (`@{lin}`) or a specific variant (`@{lin/raincoat}`).
 
+#### English visual anchor
+
+Characters, locations, props, and styles show an `English visual anchor (optional)` field below `Description`. Enter 8–20 English words that name the visible features to keep the same in every shot, such as `a woman with a low black ponytail and a grey wool coat`. Openflow stores the text in the selected variant:
+
+```xml
+<variant id="default" name="Default">
+  <desc>低马尾，灰色羊毛大衣</desc>
+  <anchor lang="en">a woman with a low black ponytail and a grey wool coat</anchor>
+</variant>
+```
+
+- Video models with an English prompt body, such as MiniMax H3 and Gemini Omni, receive the anchor verbatim wherever the prompt references the entity or variant (`@{lin}` or `@{lin/raincoat}`). Reference images are still attached as usual.
+- Without an anchor, these models receive the description instead. Other video models, and image models, always use the description.
+- Each variant has its own anchor. Clear the field to remove it.
+
 ### Cover, Primary, and Ordered Media Bindings
 
 Each variant holds an ordered list of bound media files (such as portraits, turnaround sheets, establishing shots, or voice clips):
@@ -115,6 +130,14 @@ If the AI Assistant or an external editor modifies the entity file while you hav
 - Click `Compare` (`Hide comparison` to collapse) to inspect your draft alongside the latest disk version.
 - Click `Keep mine` to overwrite disk with your Inspector edits.
 - Click `Use disk version` to discard your local edits and load the disk version.
+
+### Checking a Video Shot Before Generating
+
+For a video generation node, the Inspector compares the shot with the selected model and with the shots around it. These checks are advice: they never change the shot, choose a model, or block generation.
+
+- **Model fit**: Below `Model`, a status reads `Fits this shot`, `Partly fits this shot`, or `Doesn’t fit this shot`. The lines under it give the reasons, such as an unsupported input, too many reference images, an unsupported duration, or unverified Chinese dialogue.
+- **Switching models**: If the new model can't use something in the shot or expects a different prompt format, `The new model handles this shot differently` appears with each difference. Your prompt and inputs stay as they are, and you can undo the switch on the canvas. Click `Rewrite with AI help` to open `AI help`, then ask it to rewrite the prompt from the storyboard. The notice stays until you accept a rewritten prompt, close it, or select another object.
+- **`Continuity`**: Expand this read-only section to see the shot's opening and ending states from the storyboard table, how it joins the previous shot, and the entity variants it uses. It lists an issue when one shot's ending state doesn't match the next shot's opening state, when an entity changes variant between neighboring shots, or when a variant has no English visual anchor for a model that uses one. The section is recalculated from the project files and stores nothing.
 
 ### Inspecting Media and Scene Cards
 
@@ -162,6 +185,7 @@ Append a `#selector` to extract a specific text field, image, output artifact, o
 | `#name` | Text | Resolves to the display name of the target symbol or variant. |
 | `#summary` | Text | Resolves to the short summary of the target symbol. |
 | `#desc` | Text | Resolves to the full description text of the target entity or variant. |
+| `#anchor` | Text | Resolves to the English visual anchor of the target entity or variant for any model, without attaching a reference image. If the variant has no anchor, the description is used and a warning appears. |
 | `#image` | Image | Resolves to the primary image of the target entity or variant. |
 | `#output` | Media / Text | Resolves to the adopted output of a generation node (image, video, audio, or text). |
 | `#first` | Image (Frame) | Extracts the first frame of a video target (generation node output or direct media video). |
@@ -181,7 +205,7 @@ The `@` mention picker appears in generation prompt editors, Inspector fields, t
 - **Result list**: The picker keeps up to 200 results in a scrollable list and scrolls the selected row into view. When the results reach the limit, the last non-selectable row reads `More results, keep typing to narrow down`. Group headers such as `This canvas` separate groups and are not selectable.
 - **This canvas images**: In a generation prompt editor whose node belongs to the active canvas, the picker adds a `This canvas` group listing that canvas's image nodes (not video or audio nodes, and not images from other canvases). Each row shows the node's label, falling back to the file name, and matches label and file name with the same ranking rules, including Chinese and pinyin input. Choosing it inserts the node's direct media reference such as `@{media:imports/outfit.png}`. The group matches the node's own canvas and is omitted when the node belongs to another canvas or a scratch session.
 - **Description only**: For each visual entity candidate (`character`, `location`, `prop`, `style`, `other`; `voice` is excluded), the picker adds an adjacent row named `<name> · description only`, while keeping the plain entity candidate first. Choosing it inserts `@{entity#desc}`, or `@{entity/variant#desc}` for a variant candidate, which adds the description text without binding the entity's reference image. The preview text states that it adds the description without a reference image.
-- **Drilling down**: Press `/` or `→` on a row with children to expand its variants, media, or sections. Press `#` to open the selector list for a symbol that supports selectors. Selector rows show a localized description such as `Name only`, `Summary text only`, `Description text only`, `Primary image only`, `Generated output`, `First frame of video`, or `Last frame of video`. For video generation nodes and video media, the list also surfaces the frame templates `#t=` (`Frame at time, e.g. #t=13.5s`), `#f=` (`Frame number, e.g. #f=24`), and `#at=` (`Frame at ratio, e.g. #at=90%`). Choosing a template inserts an unclosed `@{id#t=` so you can type the value and close `}` — or press `Enter` once the value is a valid selector to insert the closed reference.
+- **Drilling down**: Press `/` or `→` on a row with children to expand its variants, media, or sections. Press `#` to open the selector list for a symbol that supports selectors. Selector rows show a localized description such as `Name only`, `Summary text only`, `Description text only`, `English anchor only`, `Primary image only`, `Generated output`, `First frame of video`, or `Last frame of video`. For video generation nodes and video media, the list also surfaces the frame templates `#t=` (`Frame at time, e.g. #t=13.5s`), `#f=` (`Frame number, e.g. #f=24`), and `#at=` (`Frame at ratio, e.g. #at=90%`). Choosing a template inserts an unclosed `@{id#t=` so you can type the value and close `}` — or press `Enter` once the value is a valid selector to insert the closed reference.
 - **Mouse navigation**: Rows with children show a trailing chevron button with the child count (`Show children`). Click it to drill into that row. When you are inside a parent or selector list, the picker header shows a `Back` button; click the button or breadcrumb, or press `←` while the filter after the last `/` or `#` is empty, to step back one level. Pressing `←` while typing a filter word moves the text caret instead.
 - **Post-chip continuation**: After inserting a closed chip such as `@{linxiao}`, type `/` or `#` immediately after it to reopen the picker at that refinement without retyping the reference. Press `Esc` to restore the original closed `@{...}` chip instead of leaving incomplete text behind.
 - **Keyboard controls**: Press `↑` or `↓` to move through candidates, `PageUp` or `PageDown` to move by one visible page, `Home` or `End` to jump to the first or last candidate, `Enter` or `Tab` to insert the selected candidate, and `Esc` to close the picker.
