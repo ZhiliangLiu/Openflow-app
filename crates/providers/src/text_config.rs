@@ -102,16 +102,14 @@ fn model_compat_with_url(
 
 fn canonical_provider(api_url: &url::Url) -> Option<&'static str> {
     let host = api_url.host_str()?.to_ascii_lowercase();
-    if host == "deepseek.com" || host.ends_with(".deepseek.com") {
-        return Some("deepseek");
-    }
     [
+        ("deepseek.com", "deepseek"),
         ("api.z.ai", "zai"),
         ("open.bigmodel.cn", "zai-coding-cn"),
         ("api.together.ai", "together"),
         ("api.together.xyz", "together"),
         ("api.moonshot.cn", "moonshotai-cn"),
-        ("api.moonshot.", "moonshotai"),
+        ("api.moonshot.ai", "moonshotai"),
         ("openrouter.ai", "openrouter"),
         ("gateway.ai.cloudflare.com", "cloudflare-ai-gateway"),
         ("integrate.api.nvidia.com", "nvidia"),
@@ -119,7 +117,10 @@ fn canonical_provider(api_url: &url::Url) -> Option<&'static str> {
         ("api.x.ai", "xai"),
     ]
     .into_iter()
-    .find(|(pattern, _)| host.contains(*pattern))
+    .find(|(domain, _)| {
+        host.strip_suffix(*domain)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+    })
     .map(|(_, provider)| provider)
 }
 
@@ -356,12 +357,23 @@ pub(crate) fn model_reasoning(
     protocol: Protocol,
 ) -> ModelReasoning {
     let matches = catalog_matches(&model.id);
-    let base = matches.iter().find(|entry| {
+    let base = matches.iter().copied().find(|entry| {
         entry.provider.eq_ignore_ascii_case(provider_id) && entry.api == protocol.as_str()
     });
-    let candidates = base
-        .map(|entry| vec![*entry])
-        .unwrap_or_else(|| matches.to_vec());
+    let candidates = if let Some(entry) = base {
+        vec![entry]
+    } else {
+        let same_protocol = matches
+            .iter()
+            .copied()
+            .filter(|entry| entry.api == protocol.as_str())
+            .collect::<Vec<_>>();
+        if same_protocol.is_empty() {
+            matches
+        } else {
+            same_protocol
+        }
+    };
     let supported = candidates
         .iter()
         .map(|entry| supported_levels(entry))
@@ -861,6 +873,52 @@ mod tests {
                 inherited_levels("openrouter", model_id).contains(&ThinkingLevel::Low),
                 "{model_id}"
             );
+        }
+    }
+
+    #[test]
+    fn custom_provider_ignores_reasoning_levels_from_other_protocols() {
+        let model_id = "deepseek/deepseek-v4.1-flash";
+        assert!(
+            catalog_matches(model_id)
+                .iter()
+                .any(|entry| entry.api == Protocol::AnthropicMessages.as_str())
+        );
+        assert_eq!(
+            inherited_levels("custom", model_id),
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::High,
+                ThinkingLevel::Max,
+            ]
+        );
+    }
+
+    #[test]
+    fn canonical_provider_matches_whole_domains_only() {
+        for (host, expected) in [
+            ("deepseek.com", Some("deepseek")),
+            ("api.deepseek.com", Some("deepseek")),
+            ("API.Z.AI", Some("zai")),
+            ("open.bigmodel.cn", Some("zai-coding-cn")),
+            ("api.together.ai", Some("together")),
+            ("api.together.xyz", Some("together")),
+            ("api.moonshot.cn", Some("moonshotai-cn")),
+            ("api.moonshot.ai", Some("moonshotai")),
+            ("openrouter.ai", Some("openrouter")),
+            ("gateway.ai.cloudflare.com", Some("cloudflare-ai-gateway")),
+            ("integrate.api.nvidia.com", Some("nvidia")),
+            ("api.ant-ling.com", Some("ant-ling")),
+            ("api.x.ai", Some("xai")),
+            ("notdeepseek.com", None),
+            ("myopenrouter.ai", None),
+            ("openrouter.ai.example.com", None),
+            ("api.moonshot.example.com", None),
+            ("fooapi.x.ai", None),
+        ] {
+            let url = url::Url::parse(&format!("https://{host}/v1")).unwrap();
+            assert_eq!(canonical_provider(&url), expected, "{host}");
         }
     }
 

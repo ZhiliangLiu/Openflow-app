@@ -45,6 +45,8 @@ fn model_limits_follow_config_then_table_then_catalog() {
     let zero = ModelConfig::new("local-model", "Local").with_output_limits(Some(0), None);
     assert_eq!(model_limits("local", &zero), ModelLimits::new(0, 0));
 
+    // The curated table still precedes per-provider catalog values, so models
+    // that already have curated limits keep the window they had before.
     let shared = ModelConfig::new("gpt-5.4", "GPT");
     for provider in ["openai", "cloudflare-ai-gateway", "github-copilot", "opencode"] {
         assert_eq!(
