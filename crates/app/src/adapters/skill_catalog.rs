@@ -15,6 +15,7 @@ use crate::builtin_assets::{
     BuiltinSkillCategory, builtin_skills, find_builtin_skill, find_builtin_skill_reference,
     is_protocol_skill,
 };
+use crate::plugin_assistant::AssistantPluginSnapshot;
 use crate::{AppHandle, PortFuture, Shared};
 
 const PROJECT_INSTRUCTIONS_PATHS: [&str; 1] = ["AGENTS.md"];
@@ -174,7 +175,7 @@ impl SkillCatalog for AppSkillCatalog {
                 };
                 collect_plugin_skills(
                     unpacked,
-                    &snapshot.plugin,
+                    &snapshot,
                     &mut seen_skills,
                     &mut resources.skills,
                     &cancel,
@@ -336,7 +337,7 @@ pub(crate) async fn read_skill_content(
         };
         match read_plugin_skill_from_root(
             unpacked,
-            &snapshot.plugin,
+            &snapshot,
             name,
             &relative_target,
             reference_path.is_some(),
@@ -458,14 +459,18 @@ fn plugin_skill_source(plugin: &PluginRef, sha256: String) -> ResourceSource {
 
 fn collect_plugin_skills(
     unpacked: &Path,
-    plugin: &PluginRef,
+    snapshot: &AssistantPluginSnapshot,
     seen: &mut HashSet<String>,
     skills: &mut Vec<SkillEntry>,
     cancel: &CancellationToken,
 ) -> Result<(), AgentError> {
+    let plugin = &snapshot.plugin;
     for (folder, directory) in plugin_skill_directories(unpacked) {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
+        }
+        if !snapshot.content_allows_skill(&folder) {
+            continue;
         }
         let skill_file = directory.join("SKILL.md");
         let Some(text) = read_plugin_text(&skill_file) else {
@@ -490,12 +495,16 @@ fn collect_plugin_skills(
 
 fn read_plugin_skill_from_root(
     unpacked: &Path,
-    plugin: &PluginRef,
+    snapshot: &AssistantPluginSnapshot,
     name: &str,
     relative_target: &str,
     has_reference: bool,
 ) -> SkillLookup {
+    let plugin = &snapshot.plugin;
     for (folder, directory) in plugin_skill_directories(unpacked) {
+        if !snapshot.content_allows_skill(&folder) {
+            continue;
+        }
         let skill_file = directory.join("SKILL.md");
         let Some(text) = read_plugin_text(&skill_file) else {
             continue;
@@ -559,6 +568,7 @@ fn read_plugin_skill_uri(
                 && snapshot
                     .switches
                     .enabled(plugins::AssistantContribution::Skills)
+                && snapshot.content_allows_skill(&folder)
         })?;
     let unpacked = snapshot.unpacked_dir.as_deref()?;
     let target_segments: Vec<String> = if has_reference {
@@ -1430,6 +1440,112 @@ mod plugin_tests {
             }
         );
         assert_eq!(duplicate.description, "Second plugin.");
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn plugin_skills_respect_content_selection() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let manifest_toml = manifest(
+            "example.selection-skills",
+            "Selection Skills Plugin",
+            "1.0.0",
+            "",
+            "skills = true\n",
+        );
+        let alpha_skill: &[u8] =
+            b"---\nname: alpha\ndescription: Alpha skill.\n---\n\n# Alpha\n";
+        let beta_skill: &[u8] = b"---\nname: beta\ndescription: Beta skill.\n---\n\n# Beta\n";
+        let alpha_reference: &[u8] = b"alpha reference\n";
+        let installed = harness
+            .install_plugin_package(v1_4_package(
+                &manifest_toml,
+                &[
+                    ("skills/alpha/SKILL.md", alpha_skill),
+                    ("skills/alpha/references/note.md", alpha_reference),
+                    ("skills/beta/SKILL.md", beta_skill),
+                ],
+            ))
+            .await
+            .expect("install");
+        let plugin = installed.plugin().clone();
+        let catalog = AppSkillCatalog::new(Arc::downgrade(&handle.0));
+        let cancel = CancellationToken::new();
+        let workspace = WorkspaceId::new();
+
+        let resources = catalog
+            .load(workspace.clone(), cancel.clone())
+            .await
+            .expect("load resources");
+        assert!(resources.skills.iter().any(|skill| skill.name == "alpha"));
+        assert!(resources.skills.iter().any(|skill| skill.name == "beta"));
+        let alpha_location = format!("plugin://{}/skills/alpha/SKILL.md", plugin.as_str());
+        let beta_location = format!("plugin://{}/skills/beta/SKILL.md", plugin.as_str());
+        assert!(
+            read_skill_content(&handle, &workspace, "alpha", None, &cancel)
+                .await
+                .expect("default alpha")
+                .is_some()
+        );
+        assert!(
+            read_skill_content(&handle, &workspace, "beta", None, &cancel)
+                .await
+                .expect("default beta")
+                .is_some()
+        );
+
+        handle
+            .0
+            .plugins
+            .state_mut()
+            .plugins
+            .get_mut(&plugin)
+            .expect("plugin")
+            .content_selection = Some(plugins::ContentSelection {
+                skills: vec!["alpha".to_owned()],
+                ..Default::default()
+            });
+
+        let resources = catalog
+            .load(workspace.clone(), cancel.clone())
+            .await
+            .expect("load filtered resources");
+        assert!(resources.skills.iter().any(|skill| skill.name == "alpha"));
+        assert!(!resources.skills.iter().any(|skill| skill.name == "beta"));
+        let alpha = read_skill_content(&handle, &workspace, "alpha", None, &cancel)
+            .await
+            .expect("selected alpha")
+            .expect("selected alpha document");
+        assert!(alpha.content.contains("# Alpha"));
+        let alpha_reference_document = read_skill_content(
+            &handle,
+            &workspace,
+            "alpha",
+            Some("references/note.md"),
+            &cancel,
+        )
+        .await
+        .expect("selected alpha reference")
+        .expect("selected alpha reference document");
+        assert_eq!(alpha_reference_document.content, "alpha reference\n");
+        let alpha_by_uri = read_skill_content(&handle, &workspace, &alpha_location, None, &cancel)
+            .await
+            .expect("selected alpha uri")
+            .expect("selected alpha uri document");
+        assert_eq!(alpha_by_uri.content, alpha.content);
+        assert!(
+            read_skill_content(&handle, &workspace, "beta", None, &cancel)
+                .await
+                .expect("hidden beta")
+                .is_none()
+        );
+        assert!(
+            read_skill_content(&handle, &workspace, &beta_location, None, &cancel)
+                .await
+                .expect("hidden beta uri")
+                .is_none()
+        );
         harness.shutdown().await.expect("shutdown");
     }
 }

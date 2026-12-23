@@ -162,6 +162,7 @@ impl Tool for PluginTool {
                         && snapshot
                             .switches
                             .enabled(plugins::AssistantContribution::Tools)
+                        && snapshot.content_allows_tool(&self.tool_name)
                         && snapshot
                             .contributions
                             .tools()
@@ -251,6 +252,9 @@ impl ToolProvider for PluginToolProvider {
                 for contribution in snapshot.contributions.tools() {
                     if cancel.is_cancelled() {
                         return Err(AgentError::Cancelled);
+                    }
+                    if !snapshot.content_allows_tool(contribution.name()) {
+                        continue;
                     }
                     if !contribution.scopes().contains(&scope) {
                         continue;
@@ -530,6 +534,75 @@ mod tests {
             .expect("unavailable output");
         assert!(unavailable.failed);
         assert!(unavailable.text_content().contains("Example Assistant"));
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn plugin_tools_respect_content_selection_for_listing_and_execution() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let plugin = install_tools_plugin(&harness).await;
+        let provider = PluginToolProvider::new(Arc::downgrade(&handle.0));
+        let main_request = || ToolRequest::new(WorkspaceId::new(), RunId::new(), ToolScope::Main);
+        let tools = provider
+            .tools(main_request(), CancellationToken::new())
+            .await
+            .expect("tools");
+        assert_eq!(tools.len(), 2);
+        let lookup_name = tool_model_name(&plugin, "lookup");
+        let write_name = tool_model_name(&plugin, "write_note");
+        let lookup = tools
+            .iter()
+            .find(|tool| tool.definition().name == lookup_name)
+            .expect("lookup tool")
+            .clone();
+        let write = tools
+            .iter()
+            .find(|tool| tool.definition().name == write_name)
+            .expect("write tool")
+            .clone();
+
+        handle
+            .0
+            .plugins
+            .state_mut()
+            .plugins
+            .get_mut(&plugin)
+            .expect("plugin")
+            .content_selection = Some(plugins::ContentSelection {
+                tools: vec!["lookup".to_owned()],
+                ..Default::default()
+            });
+
+        let tools = provider
+            .tools(main_request(), CancellationToken::new())
+            .await
+            .expect("filtered tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].definition().name, lookup_name);
+        let invocation = |name: String| ToolInvocation {
+            call_id: "call-1".to_owned(),
+            name,
+            arguments: json!({"query": "value"}),
+        };
+        let selected = lookup
+            .execute(
+                invocation(lookup_name.clone()),
+                tool_context(CancellationToken::new()),
+            )
+            .await
+            .expect("selected tool output");
+        assert!(!selected.failed);
+        assert_eq!(selected.text_content(), "tool result");
+        let disabled = write
+            .execute(
+                invocation(write_name),
+                tool_context(CancellationToken::new()),
+            )
+            .await
+            .expect("disabled tool output");
+        assert!(disabled.failed);
+        assert!(disabled.text_content().contains("Tools Plugin"));
         harness.shutdown().await.expect("shutdown");
     }
 }

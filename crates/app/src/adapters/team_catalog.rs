@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,7 @@ pub(crate) struct PluginTeamRoot {
     plugin_version: String,
     package_digest: String,
     teams_dir: PathBuf,
+    allowed_teams: Option<HashSet<String>>,
 }
 
 impl PluginTeamRoot {
@@ -35,7 +36,19 @@ impl PluginTeamRoot {
             plugin_version: plugin_version.into(),
             package_digest: package_digest.into(),
             teams_dir,
+            allowed_teams: None,
         }
+    }
+
+    pub(crate) fn with_allowed_teams(mut self, teams: Option<HashSet<String>>) -> Self {
+        self.allowed_teams = teams;
+        self
+    }
+
+    pub(crate) fn allows_team(&self, team_name: &str) -> bool {
+        self.allowed_teams
+            .as_ref()
+            .is_none_or(|teams| teams.contains(team_name))
     }
 }
 
@@ -78,6 +91,9 @@ impl WorkspaceTeamCatalog {
 
     fn plugin_team_directory(&self, team_id: &str) -> Option<(&PluginTeamRoot, PathBuf)> {
         for root in &self.plugin_teams {
+            if !root.allows_team(team_id) {
+                continue;
+            }
             let directory = root.teams_dir.join(team_id);
             if fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {
                 return Some((root, directory));
@@ -320,7 +336,7 @@ impl TeamCatalog for WorkspaceTeamCatalog {
                     let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                         continue;
                     };
-                    if !valid_plugin_segment(&name) {
+                    if !valid_plugin_segment(&name) || !root.allows_team(&name) {
                         continue;
                     }
                     directories.push((name, entry.path()));
@@ -572,4 +588,145 @@ fn root_allows(root: &str, path: &str) -> bool {
         || path
             .strip_prefix(root)
             .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+
+    fn write_plugin_team(root: &Path, name: &str, display_name: &str, instructions: &str) {
+        let directory = root.join(name);
+        fs::create_dir_all(directory.join("members")).expect("team directory");
+        let manifest = serde_json::json!({
+            "name": name,
+            "displayName": display_name,
+            "description": format!("{display_name} description"),
+            "version": "1.0.0",
+            "entry": "lead",
+            "members": {
+                "lead": {
+                    "description": "Leads",
+                    "instructions": "members/lead.md"
+                }
+            }
+        });
+        fs::write(directory.join("team.json"), manifest.to_string()).expect("team manifest");
+        fs::write(directory.join("members/lead.md"), instructions).expect("team instructions");
+    }
+
+    #[tokio::test]
+    async fn plugin_teams_respect_allowed_team_selection() {
+        let workspace_directory = tempfile::tempdir().expect("workspace directory");
+        let teams_directory = tempfile::tempdir().expect("teams directory");
+        write_plugin_team(
+            teams_directory.path(),
+            "alpha-team",
+            "Alpha Team",
+            "Alpha instructions\n",
+        );
+        write_plugin_team(
+            teams_directory.path(),
+            "beta-team",
+            "Beta Team",
+            "Beta instructions\n",
+        );
+        let workspace_id = WorkspaceId::new();
+
+        let root = WorkspaceRoot::open(workspace_directory.path())
+            .await
+            .expect("workspace root");
+        let catalog = WorkspaceTeamCatalog::new(root, workspace_id.clone()).with_plugin_teams(vec![
+            PluginTeamRoot::new(
+                "example.teams",
+                "Teams Plugin",
+                "1.0.0",
+                "digest",
+                teams_directory.path().to_path_buf(),
+            ),
+        ]);
+        let summaries = catalog
+            .list(workspace_id.clone(), CancellationToken::new())
+            .await
+            .expect("all plugin teams");
+        assert_eq!(summaries.len(), 2);
+        assert!(summaries.iter().any(|summary| summary.name == "alpha-team"));
+        assert!(summaries.iter().any(|summary| summary.name == "beta-team"));
+        let alpha = catalog
+            .load(
+                workspace_id.clone(),
+                "alpha-team".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("default alpha team");
+        assert_eq!(
+            alpha
+                .members
+                .get("lead")
+                .expect("alpha lead")
+                .instructions_content,
+            "Alpha instructions"
+        );
+        let beta = catalog
+            .load(
+                workspace_id.clone(),
+                "beta-team".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("default beta team");
+        assert_eq!(
+            beta.members
+                .get("lead")
+                .expect("beta lead")
+                .instructions_content,
+            "Beta instructions"
+        );
+
+        let allowed: HashSet<String> = ["alpha-team".to_owned()].into_iter().collect();
+        let root = WorkspaceRoot::open(workspace_directory.path())
+            .await
+            .expect("workspace root");
+        let catalog = WorkspaceTeamCatalog::new(root, workspace_id.clone()).with_plugin_teams(vec![
+            PluginTeamRoot::new(
+                "example.teams",
+                "Teams Plugin",
+                "1.0.0",
+                "digest",
+                teams_directory.path().to_path_buf(),
+            )
+            .with_allowed_teams(Some(allowed)),
+        ]);
+        let summaries = catalog
+            .list(workspace_id.clone(), CancellationToken::new())
+            .await
+            .expect("filtered plugin teams");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].name, "alpha-team");
+        let alpha = catalog
+            .load(
+                workspace_id.clone(),
+                "alpha-team".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("selected alpha team");
+        assert_eq!(
+            alpha
+                .members
+                .get("lead")
+                .expect("selected alpha lead")
+                .instructions_content,
+            "Alpha instructions"
+        );
+        let hidden = catalog
+            .load(
+                workspace_id.clone(),
+                "beta-team".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("disabled beta team");
+        assert!(matches!(hidden, AgentError::InvalidCommand(_)));
+    }
 }
