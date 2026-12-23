@@ -490,13 +490,8 @@ impl ViewportRun {
     }
 }
 
-struct ThumbnailRun {
-    started: Instant,
-}
-
 #[derive(Default)]
 struct ThumbnailState {
-    active: HashMap<ElementId, ThumbnailRun>,
     ready: HashMap<ElementId, ()>,
     failed: HashMap<ElementId, ()>,
 }
@@ -769,89 +764,63 @@ impl CanvasPerf {
         state: &MediaState,
     ) {
         let id = item.id();
-        {
-            let mut thumbnails = self.state.thumbnails.borrow_mut();
-            if matches!(state, MediaState::Ready) {
+        let source_kind = source_kind(item.source());
+        let mut thumbnails = self.state.thumbnails.borrow_mut();
+        match state {
+            MediaState::Ready => {
                 if thumbnails.ready.contains_key(id) {
                     return;
                 }
-            } else {
-                thumbnails.ready.remove(id);
-            }
-        }
-        let source_kind = source_kind(item.source());
-        if matches!(state, MediaState::Ready) {
-            let now = Instant::now();
-            let (duration, cache_hit) = {
-                let mut thumbnails = self.state.thumbnails.borrow_mut();
-                match thumbnails.active.remove(id) {
-                    Some(run) => (now.saturating_duration_since(run.started), 0),
-                    None => {
-                        let duration = presentation
-                            .and_then(|presentation| {
-                                presentation.ready_at().map(|ready| {
-                                    let start = presentation.visible_since().unwrap_or(ready);
-                                    ready.saturating_duration_since(start)
-                                })
-                            })
-                            .unwrap_or_default();
-                        (duration, 1)
-                    }
+                thumbnails.failed.remove(id);
+                thumbnails.ready.insert(id.clone(), ());
+                let decode_latency = presentation.and_then(decode_latency);
+                let duration = decode_latency.unwrap_or_default();
+                let bytes = presentation
+                    .and_then(ThumbnailPresentation::image_metadata)
+                    .map_or(0, |metadata| {
+                        let (width, height) = metadata.dimensions();
+                        u64::from(width)
+                            .saturating_mul(u64::from(height))
+                            .saturating_mul(4)
+                    });
+                if detailed() {
+                    logging::debug!(
+                        target: "canvas::perf",
+                        duration_ms = millis(duration),
+                        bytes = bytes,
+                        source_kind = source_kind,
+                        cache_hit = u64::from(decode_latency.is_none()),
+                        "canvas.perf_thumbnail"
+                    );
                 }
-            };
-            let bytes = presentation
-                .and_then(ThumbnailPresentation::image_metadata)
-                .map_or(0, |metadata| {
-                    let (width, height) = metadata.dimensions();
-                    u64::from(width)
-                        .saturating_mul(u64::from(height))
-                        .saturating_mul(4)
-                });
-            if detailed() {
-                logging::debug!(
-                    target: "canvas::perf",
-                    duration_ms = millis(duration),
-                    bytes = bytes,
-                    source_kind = source_kind,
-                    cache_hit = cache_hit,
-                    "canvas.perf_thumbnail"
-                );
-            }
-            if cache_hit == 0 {
                 self.warn_operation(PerfOperation::Thumbnail, duration, 1);
             }
-            let mut thumbnails = self.state.thumbnails.borrow_mut();
-            thumbnails.failed.remove(id);
-            thumbnails.ready.insert(id.clone(), ());
-            return;
-        }
-        if matches!(state, MediaState::Loading) {
-            let mut thumbnails = self.state.thumbnails.borrow_mut();
-            thumbnails.failed.remove(id);
-            if !thumbnails.active.contains_key(id) {
-                thumbnails.active.insert(
-                    id.clone(),
-                    ThumbnailRun {
-                        started: Instant::now(),
-                    },
-                );
+            MediaState::Loading => {
+                thumbnails.ready.remove(id);
+                thumbnails.failed.remove(id);
             }
-            return;
+            MediaState::PosterUnavailable
+            | MediaState::Broken
+            | MediaState::Missing
+            | MediaState::Unsupported(_)
+            | MediaState::TooLarge
+            | MediaState::NoPermission
+            | MediaState::RemoteBlocked => {
+                thumbnails.ready.remove(id);
+                if thumbnails.failed.contains_key(id) {
+                    return;
+                }
+                thumbnails.failed.insert(id.clone(), ());
+                if detailed() {
+                    logging::warn!(
+                        target: "canvas::perf",
+                        source_kind = source_kind,
+                        reason = state_code(state),
+                        "canvas.perf_thumbnail_failed"
+                    );
+                }
+            }
         }
-        let mut thumbnails = self.state.thumbnails.borrow_mut();
-        if thumbnails.failed.contains_key(id) {
-            return;
-        }
-        if detailed() {
-            logging::warn!(
-                target: "canvas::perf",
-                source_kind = source_kind,
-                reason = state_code(state),
-                "canvas.perf_thumbnail_failed"
-            );
-        }
-        thumbnails.active.remove(id);
-        thumbnails.failed.insert(id.clone(), ());
     }
 
     pub fn slow_operation(&self, operation: PerfOperation, duration: Duration, count: u64) {
@@ -973,6 +942,12 @@ fn source_kind(source: &MediaSource) -> u64 {
         MediaSource::ProjectFile(_) => 3,
         MediaSource::LocalFile(_) => 4,
     }
+}
+
+fn decode_latency(presentation: &ThumbnailPresentation) -> Option<Duration> {
+    let visible_since = presentation.visible_since()?;
+    let ready_at = presentation.ready_at()?;
+    Some(ready_at.saturating_duration_since(visible_since))
 }
 
 fn state_code(state: &MediaState) -> u64 {
@@ -1160,11 +1135,93 @@ impl GraphPerfSink for CanvasPerf {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use gpui_kit::RenderImage;
     use node_graph::GraphPerfSink;
 
-    use super::{CanvasPerf, FrameCounters, FrameWindow, Percentiles, RateLimiter, percentiles};
+    use super::{
+        CanvasPerf, FrameCounters, FrameWindow, Percentiles, PerfOperation, RateLimiter,
+        decode_latency, percentiles,
+    };
+    use crate::design::media::cache::ThumbnailPresentation;
+    use crate::design::media::frame::{MediaItem, MediaSource, MediaState};
+
+    fn thumbnail_item() -> MediaItem {
+        MediaItem::new(
+            "thumbnail",
+            "thumbnail.png",
+            app::AssetType::Image,
+            MediaSource::Placeholder(MediaState::Loading),
+        )
+    }
+
+    fn thumbnail_presentation(
+        visible_since: Option<Instant>,
+        ready_at: Option<Instant>,
+    ) -> ThumbnailPresentation {
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]));
+        ThumbnailPresentation::extracted(image, 1, 1).with_timing(visible_since, ready_at)
+    }
+
+    fn thumbnail_warned(perf: &CanvasPerf) -> bool {
+        perf.state
+            .operation_limiter
+            .borrow_mut()
+            .allow(PerfOperation::Thumbnail.code(), Instant::now())
+            .is_none()
+    }
+
+    #[test]
+    fn thumbnail_latency_needs_both_presentation_times() {
+        let visible = Instant::now();
+        let ready = visible + Duration::from_millis(40);
+        let latency = |visible, ready| decode_latency(&thumbnail_presentation(visible, ready));
+        assert_eq!(
+            latency(Some(visible), Some(ready)),
+            Some(Duration::from_millis(40))
+        );
+        assert_eq!(latency(Some(ready), Some(visible)), Some(Duration::ZERO));
+        assert_eq!(latency(Some(visible), None), None);
+        assert_eq!(latency(None, Some(ready)), None);
+    }
+
+    #[test]
+    fn thumbnail_warning_follows_presentation_times() {
+        let item = thumbnail_item();
+        let visible = Instant::now();
+        let slow = visible + Duration::from_secs(60);
+        for (ready_at, warned) in [(Some(slow), true), (Some(visible), false), (None, false)] {
+            let perf = CanvasPerf::new();
+            perf.record_thumbnail(&item, None, &MediaState::Loading);
+            let presentation = thumbnail_presentation(Some(visible), ready_at);
+            perf.record_thumbnail(&item, Some(&presentation), &MediaState::Ready);
+            assert_eq!(thumbnail_warned(&perf), warned);
+        }
+    }
+
+    #[test]
+    fn thumbnail_transitions_keep_one_deduplication_entry() {
+        let perf = CanvasPerf::new();
+        let item = thumbnail_item();
+        for (state, ready, failed) in [
+            (MediaState::Loading, 0, 0),
+            (MediaState::Broken, 0, 1),
+            (MediaState::Broken, 0, 1),
+            (MediaState::Ready, 1, 0),
+            (MediaState::Ready, 1, 0),
+            (MediaState::Missing, 0, 1),
+            (MediaState::Loading, 0, 0),
+        ] {
+            perf.record_thumbnail(&item, None, &state);
+            let thumbnails = perf.state.thumbnails.borrow();
+            assert_eq!(thumbnails.ready.len(), ready);
+            assert_eq!(thumbnails.failed.len(), failed);
+        }
+    }
 
     #[test]
     fn percentiles_over_a_frame_series() {

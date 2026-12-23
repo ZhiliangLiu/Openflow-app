@@ -5,7 +5,7 @@ use std::io::{BufRead, Cursor, Seek};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use app::{AppHandle, AssetPath, AssetType, WorkspacePath};
 use gpui::{
@@ -27,7 +27,6 @@ const MIN_ENTRY_CAP: usize = 64;
 const MAX_INPUT_BYTES: u64 = 104_857_600;
 const MAX_SOURCE_PIXELS: u64 = 100_000_000;
 const MAX_ALLOC: u64 = 536_870_912;
-const DECODE_DEADLINE: Duration = Duration::new(5, 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeTier {
@@ -155,6 +154,17 @@ impl ThumbnailPresentation {
         self.visible_since = None;
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_timing(
+        mut self,
+        visible_since: Option<Instant>,
+        ready_at: Option<Instant>,
+    ) -> Self {
+        self.visible_since = visible_since;
+        self.ready_at = ready_at;
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -211,10 +221,8 @@ struct Resident {
 struct RunningJob {
     key: CacheKey,
     generation: u64,
-    started: Instant,
     cancel: Arc<AtomicBool>,
     _work: Task<()>,
-    _watchdog: Task<()>,
 }
 
 struct DecodedImage {
@@ -316,11 +324,7 @@ impl ThumbnailCache {
         let resident = self.best_resident(&revision, needed);
         let state = match &resident {
             Some(_) => MediaState::Ready,
-            None => self
-                .states
-                .get(&revision)
-                .cloned()
-                .unwrap_or_else(|| fallback_state(&request.item)),
+            None => self.unready_state(&revision, &request.item),
         };
         ThumbnailPresentation {
             state,
@@ -331,6 +335,21 @@ impl ThumbnailCache {
             ready_at: resident.map(|resident| resident.ready_at),
             visible_since: self.visible_since.get(&revision).copied(),
         }
+    }
+
+    pub(crate) fn state(&self, item: &MediaItem) -> MediaState {
+        if self.has_resident_image(item) {
+            MediaState::Ready
+        } else {
+            self.unready_state(&RevisionKey::new(item), item)
+        }
+    }
+
+    fn unready_state(&self, revision: &RevisionKey, item: &MediaItem) -> MediaState {
+        self.states
+            .get(revision)
+            .cloned()
+            .unwrap_or_else(|| fallback_state(item))
     }
 
     pub fn best_contained(&self, item: &MediaItem) -> Option<ThumbnailPresentation> {
@@ -497,25 +516,11 @@ impl ThumbnailCache {
                     logging::debug!(reason = %error, "thumbnail completion dropped");
                 }
             });
-            let watchdog_key = key.clone();
-            let watchdog_cancel = cancel.clone();
-            let watchdog = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(DECODE_DEADLINE).await;
-                if !watchdog_cancel.load(Ordering::Relaxed)
-                    && let Err(error) = this.update(cx, |cache, cx| {
-                        cache.timeout(watchdog_key, generation, cx);
-                    })
-                {
-                    logging::debug!(reason = %error, "thumbnail watchdog dropped");
-                }
-            });
             self.jobs.push(RunningJob {
                 key,
                 generation,
-                started: Instant::now(),
                 cancel,
                 _work: work,
-                _watchdog: watchdog,
             });
         }
     }
@@ -618,15 +623,6 @@ impl ThumbnailCache {
             self.launch_jobs(cx);
             return;
         };
-        if job.started.elapsed() >= DECODE_DEADLINE {
-            if let Ok(decoded) = result {
-                cx.drop_image(decoded.image, None);
-            }
-            self.states.insert(key.revision, MediaState::TooLarge);
-            cx.notify();
-            self.launch_jobs(cx);
-            return;
-        }
         match result {
             Ok(decoded) => {
                 self.metadata
@@ -635,11 +631,7 @@ impl ThumbnailCache {
                     revision: key.revision.clone(),
                     rung: decoded.rung,
                 };
-                if self.states.contains_key(&key.revision) {
-                    cx.drop_image(decoded.image, None);
-                    self.launch_jobs(cx);
-                    return;
-                }
+                self.states.remove(&key.revision);
                 if let Some(existing) = self.resident.get_mut(&resolved) {
                     self.bytes_used = self.bytes_used.saturating_sub(existing.bytes);
                     let previous = std::mem::replace(&mut existing.image, decoded.image);
@@ -677,23 +669,6 @@ impl ThumbnailCache {
     fn touch(&mut self, key: &CacheKey) {
         self.order.retain(|existing| existing != key);
         self.order.push(key.clone());
-    }
-    fn timeout(&mut self, key: CacheKey, generation: u64, cx: &mut Context<Self>) {
-        let Some(position) = self
-            .jobs
-            .iter()
-            .position(|job| job.key == key && job.generation == generation)
-        else {
-            return;
-        };
-        let job = self.jobs.swap_remove(position);
-        if job.cancel.swap(true, Ordering::Relaxed) {
-            self.launch_jobs(cx);
-            return;
-        }
-        self.states.insert(key.revision, MediaState::TooLarge);
-        cx.notify();
-        self.launch_jobs(cx);
     }
 
     fn enforce_budget(&mut self) -> Vec<Arc<RenderImage>> {
@@ -1188,6 +1163,7 @@ fn map_app_error(error: &app::AppError) -> MediaState {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::time::Duration;
 
     use app::AssetType;
     use gpui::TestAppContext;
@@ -1639,10 +1615,8 @@ mod tests {
             cache.jobs.push(RunningJob {
                 key: key.clone(),
                 generation: 1,
-                started: Instant::now(),
                 cancel: cancel.clone(),
                 _work: Task::ready(()),
-                _watchdog: Task::ready(()),
             });
             cache.clear(cx);
             assert!(cache.jobs.is_empty());
@@ -1653,27 +1627,76 @@ mod tests {
         });
     }
 
+    fn running_job(key: CacheKey) -> RunningJob {
+        RunningJob {
+            key,
+            generation: 1,
+            cancel: Arc::new(AtomicBool::new(false)),
+            _work: Task::ready(()),
+        }
+    }
+
     #[gpui_kit::test]
-    fn timed_out_jobs_release_slots_immediately(cx: &mut TestAppContext) {
+    fn slow_decodes_keep_their_slots_and_are_accepted_late(cx: &mut TestAppContext) {
         let cache = cx.new(|_| cache(1024));
+        let request = request(
+            Size {
+                width: px(64.),
+                height: px(64.),
+            },
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        );
+        let slow = CacheKey {
+            revision: RevisionKey::new(&request.item),
+            rung: 0,
+        };
+        cache.update(cx, |cache, _| {
+            cache.visible = vec![request.clone()];
+            cache.jobs.push(running_job(slow.clone()));
+            for index in 1..MAX_JOBS {
+                cache
+                    .jobs
+                    .push(running_job(key(&format!("slow-{index}"), 1, 0)));
+            }
+        });
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
         cache.update(cx, |cache, cx| {
-            let key = key("stalled", 1, 128);
-            let cancel = Arc::new(AtomicBool::new(false));
-            cache.jobs.push(RunningJob {
-                key: key.clone(),
-                generation: 1,
-                started: Instant::now(),
-                cancel: cancel.clone(),
-                _work: Task::ready(()),
-                _watchdog: Task::ready(()),
-            });
-            cache.timeout(key.clone(), 1, cx);
-            assert!(cache.jobs.is_empty());
-            assert!(cancel.load(Ordering::Relaxed));
-            assert_eq!(cache.states.get(&key.revision), Some(&MediaState::TooLarge));
-            cache.complete(key.clone(), 1, None, cx);
-            assert!(cache.jobs.is_empty());
-            assert_eq!(cache.states.get(&key.revision), Some(&MediaState::TooLarge));
+            assert_eq!(cache.jobs.len(), MAX_JOBS);
+            assert_eq!(cache.state(&request.item), MediaState::Loading);
+            assert!(cache.states.is_empty());
+            cache.complete(slow.clone(), 1, Some(Ok(decode_png(1, &request))), cx);
+            assert_eq!(cache.jobs.len(), MAX_JOBS - 1);
+            assert!(cache.states.is_empty());
+            assert_eq!(cache.state(&request.item), MediaState::Ready);
+            assert!(cache.presentation(&request).image().is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn successful_decode_clears_an_earlier_failure(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1024));
+        let request = request(
+            Size {
+                width: px(64.),
+                height: px(64.),
+            },
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        );
+        let key = CacheKey {
+            revision: RevisionKey::new(&request.item),
+            rung: 0,
+        };
+        cache.update(cx, |cache, cx| {
+            cache.jobs.push(running_job(key.clone()));
+            cache.complete(key.clone(), 1, Some(Err(MediaState::TooLarge)), cx);
+            assert_eq!(cache.state(&request.item), MediaState::TooLarge);
+            cache.jobs.push(running_job(key.clone()));
+            cache.complete(key.clone(), 1, Some(Ok(decode_png(1, &request))), cx);
+            assert!(cache.states.is_empty());
+            assert_eq!(cache.state(&request.item), MediaState::Ready);
         });
     }
 
