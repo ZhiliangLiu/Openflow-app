@@ -1177,9 +1177,9 @@ The returned `tool-output { text, is-error }` becomes a normal tool result; `is-
 | Access | `Ask for approval` | `Approve for me` | `Full access` |
 | --- | --- | --- | --- |
 | `read` | No approval | No approval | No approval |
-| `write` | Ask every call | Ask every call | No approval |
+| `write` | Ask every call | Ask every call | Ask every call |
 
-`Approve for me` still asks for plugin write tools because plugin writes run outside the host sandbox, matching how commands that leave the sandbox ask under that mode. In `scheduled` scope a write tool that would require approval returns a tool error `需要用户在前台确认` without showing a prompt; with `Full access` no approval is required and the tool runs. The approval card carries the plugin id, plugin display name, tool model name, access, and an arguments preview (pretty-printed JSON limited to 4 KiB). A denied approval returns a tool error to the model; an aborted approval cancels the run as a tool interruption.
+Every mode, including `Full access`, asks for plugin write tools because plugin writes run outside the host sandbox; `Full access` skips approval only for commands. In `scheduled` scope a write tool returns a tool error `需要用户在前台确认` in every mode, without showing a prompt or running the tool. The approval card carries the plugin id, plugin display name, tool model name, access, and an arguments preview (pretty-printed JSON limited to 4 KiB). A denied approval returns a tool error to the model; an aborted approval cancels the run as a tool interruption.
 
 ### F: Slash Commands
 

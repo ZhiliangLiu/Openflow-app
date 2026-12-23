@@ -1173,10 +1173,10 @@ pub(crate) enum PluginToolApprovalOutcome {
 
 pub(crate) fn plugin_tool_approval(
     access: ToolAccess,
-    policy: AgentApprovalPolicy,
+    _policy: AgentApprovalPolicy,
     scope: ToolScope,
 ) -> PluginToolApprovalOutcome {
-    if access == ToolAccess::ReadOnly || policy == AgentApprovalPolicy::FullAccess {
+    if access == ToolAccess::ReadOnly {
         return PluginToolApprovalOutcome::Execute;
     }
     if scope == ToolScope::Scheduled {
@@ -2594,7 +2594,7 @@ mod tests {
         );
     }
     #[test]
-    fn plugin_tool_approval_follows_policy_and_access_matrix() {
+    fn mutating_plugin_tools_ask_under_every_policy() {
         use super::{PluginToolApprovalOutcome, plugin_tool_approval};
         let policies = [
             AgentApprovalPolicy::ApproveForMe,
@@ -2605,20 +2605,10 @@ mod tests {
                 plugin_tool_approval(ToolAccess::ReadOnly, policy, ToolScope::Main),
                 PluginToolApprovalOutcome::Execute
             ));
-            match policy {
-                AgentApprovalPolicy::ApproveForMe => {
-                    assert!(matches!(
-                        plugin_tool_approval(ToolAccess::Mutating, policy, ToolScope::Main),
-                        PluginToolApprovalOutcome::Ask
-                    ));
-                }
-                AgentApprovalPolicy::FullAccess => {
-                    assert!(matches!(
-                        plugin_tool_approval(ToolAccess::Mutating, policy, ToolScope::Main),
-                        PluginToolApprovalOutcome::Execute
-                    ));
-                }
-            }
+            assert!(matches!(
+                plugin_tool_approval(ToolAccess::Mutating, policy, ToolScope::Main),
+                PluginToolApprovalOutcome::Ask
+            ));
         }
     }
 
@@ -2647,7 +2637,7 @@ mod tests {
                 AgentApprovalPolicy::FullAccess,
                 ToolScope::Scheduled
             ),
-            PluginToolApprovalOutcome::Execute
+            PluginToolApprovalOutcome::ForegroundRequired
         ));
     }
 }

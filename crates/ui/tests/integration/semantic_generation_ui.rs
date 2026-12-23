@@ -773,7 +773,7 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
             assert_eq!(plan.scheduled_count(), 1);
             assert_eq!(plan.layers.len(), 1);
             assert_eq!(plan.layers[0][0].name.as_ref(), "Line");
-            assert!(!bar.pause_after_each_layer());
+            assert!(bar.pause_after_each_layer());
             bar.start_from_plan(cx);
         });
     });
@@ -866,8 +866,7 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
     advance_to(&runtime, window, &bar, RunBarPhase::Planned);
     window.update(|_, cx| {
         bar.update(cx, |bar, cx| {
-            bar.set_pause_after_each_layer(true, cx);
-            bar.start_from_plan(cx);
+            bar.start(app::CascadeMode::StepWithGate, cx);
         });
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Gate);
@@ -902,6 +901,86 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
         })
     });
     assert_eq!(provider.recorded_requests().len(), 1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn run_bar_pauses_a_multi_layer_plan_by_default(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let provider = install_text_provider(&harness, &runtime, 3);
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_text_node(&handle, &runtime);
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/next.xml",
+        r#"<text-gen id="next" name="Next">
+  <params provider="local-test" model="test-model" />
+  <prompt>continue @{line}</prompt>
+</text-gen>
+"#,
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            assert!(bar.pause_after_each_layer());
+            assert_eq!(bar.last_mode(), app::CascadeMode::StepWithGate);
+            bar.set_pause_after_each_layer(false, cx);
+            bar.set_targets(vec![canvas_node("next")], cx);
+            assert!(bar.pause_after_each_layer(), "new targets restore the default");
+            bar.set_pause_after_each_layer(false, cx);
+            bar.plan(cx);
+            assert!(bar.pause_after_each_layer(), "a new plan restores the default");
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            assert_eq!(bar.plan_view().expect("plan").layers.len(), 2);
+            bar.start_from_plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Gate);
+    window.update(|_, cx| {
+        let bar = bar.read(cx);
+        assert_eq!(bar.last_mode(), app::CascadeMode::StepWithGate);
+        assert_eq!(bar.gate().expect("gate").layer(), 0);
+    });
+    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_err(),
+        "the upstream output is not adopted without the user"
+    );
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.continue_gate(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Finished);
+    assert_eq!(
+        provider.recorded_requests().len(),
+        1,
+        "the next layer is not submitted while its upstream output is not adopted"
+    );
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.plan(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            assert_eq!(bar.plan_view().expect("replanned view").layers.len(), 2);
+            bar.set_pause_after_each_layer(false, cx);
+            bar.start_from_plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Finished);
+    window.update(|_, cx| {
+        assert_eq!(bar.read(cx).last_mode(), app::CascadeMode::Automatic);
+    });
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_ok(),
+        "a run without the pause adopts the upstream output"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
