@@ -7317,15 +7317,28 @@ mod tests {
         let referenced = "<video-gen id=\"card\" name=\"Card\"><params provider=\"openflow-local\" model=\"title-card\" /><prompt>@{hero}</prompt></video-gen>\n";
         let snapshot = update_snapshot(
             None,
-            SemanticUpdate::new().with_file(parse_source_in_scope(
-                SourceFile::new(
-                    "canvases/main/nodes/card.xml".to_owned(),
-                    "r1".to_owned(),
-                    Arc::from(referenced.as_bytes()),
-                ),
-                None,
-                SymbolScope::Global,
-            )),
+            SemanticUpdate::new()
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "entities/hero.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(
+                            "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Daily\"><desc /></variant></entity>\n"
+                                .as_bytes(),
+                        ),
+                    ),
+                    None,
+                    SymbolScope::Global,
+                ))
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/main/nodes/card.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(referenced.as_bytes()),
+                    ),
+                    None,
+                    SymbolScope::Global,
+                )),
         );
         let diagnostics = match compile(&snapshot, &node, &schema, &MediaFacts::new()) {
             CompileResult::Invalid(diagnostics) => diagnostics,
@@ -7336,7 +7349,7 @@ mod tests {
                 && diagnostic.field() == Some("prompt")
                 && diagnostic.expected()
                     == Some("title card text cannot contain references; connect the image as first-frame")
-        }));
+        }), "{diagnostics:?}");
     }
 
     fn title_card_compile_schema() -> ModelSchema {

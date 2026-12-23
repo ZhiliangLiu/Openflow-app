@@ -1731,7 +1731,7 @@ fn shot_spine_full_episode_topology_has_no_overlaps_and_is_deterministic() {
     let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
     spine_assert_no_overlaps(&positions, &sizes);
     let mut previous_y = f64::NEG_INFINITY;
-    let mut previous_x = None;
+    let mut previous_x: Option<f64> = None;
     for index in 1..=8 {
         let name = format!("shot-{index:02}");
         let position = positions[&id(&name)];

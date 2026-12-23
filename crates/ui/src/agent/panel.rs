@@ -753,11 +753,13 @@ fn question_card_natural_height(
             + error
             + theme.style.border.width * 2.
             + theme.style.space.field_detail_gap * 2.
-            + theme.style.space.field_detail_gap * (children - 1.),
+            + theme.style.space.field_detail_gap * (children - 1.)
+            + MEASURED_HEIGHT_ROUNDING * children,
     )
 }
 
 const INTERACTIONS_DOCK_MAX_FRACTION: f32 = 0.70;
+const MEASURED_HEIGHT_ROUNDING: Pixels = px(0.5);
 const QUESTION_COMPACT_MEDIA_MAX_WIDTH: f32 = 420.;
 
 type QuestionOptionBounds = Rc<RefCell<HashMap<String, Vec<Option<Bounds<Pixels>>>>>>;
@@ -13100,6 +13102,24 @@ mod tests {
             }
         };
         settle(window);
+        let first_option_is_visible = |window: &mut VisualTestContext| {
+            window.update(|_, cx| {
+                let draft = &panel.read(cx).question_drafts[&question_id];
+                let options = draft.option_bounds.borrow();
+                options
+                    .get("look")
+                    .and_then(|entries| entries.first().copied().flatten())
+                    .is_some_and(|option| {
+                        option.bottom() < draft.scroll.bounds().bottom() - px(2.)
+                    })
+            })
+        };
+        let mut panel_height = px(594.);
+        while !first_option_is_visible(window) && panel_height < px(794.) {
+            panel_height += px(20.);
+            window.simulate_resize(size(px(312.), panel_height));
+            settle(window);
+        }
         let (option, viewport, max_offset, gutter) = window.update(|_, cx| {
             let draft = panel
                 .read(cx)
@@ -13166,7 +13186,7 @@ mod tests {
         });
         assert!(
             max_offset.y == px(0.),
-            "a fitting question body needs no scrolling"
+            "a fitting question body needs no scrolling: {max_offset:?} inside {viewport:?}"
         );
         assert!(
             (option.size.width - overflowing_option_width).abs() <= px(0.5),

@@ -417,8 +417,6 @@ fn send_button_style(_running: bool, has_text: bool) -> SendButtonStyle {
     }
 }
 
-/// The editor keeps escaped Markdown, but the model, the plugins and the message bubble read the text
-/// as it was typed.
 pub(crate) fn outgoing_text(text: &str, mentions: &[PendingMention]) -> String {
     let text = unescape_markdown(text);
     let defaults = mentions
@@ -2113,7 +2111,6 @@ impl Composer {
         self.has_text(cx)
     }
 
-    /// Loads the text of a sent message, as [`outgoing_text`] returned it.
     pub(crate) fn replace_draft(
         &mut self,
         text: &str,
@@ -2134,7 +2131,6 @@ impl Composer {
         cx.notify();
     }
 
-    /// Adds back the text of a message that was not sent, as [`outgoing_text`] returned it.
     pub fn restore_draft(
         &mut self,
         text: String,

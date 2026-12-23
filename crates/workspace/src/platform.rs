@@ -259,6 +259,35 @@ impl DirectoryHandle {
         entry_info(metadata).map(Some)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pin_entry(
+        &self,
+        name: &str,
+        identity: EntryIdentity,
+    ) -> Result<Option<std::fs::File>, WorkspaceError> {
+        let descriptor = rustix::fs::openat(
+            &self.dir,
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| open_error("pin entry", error))?;
+        let pinned = std::fs::File::from(descriptor);
+        if entry_identity(&pinned)? != identity {
+            return Err(WorkspaceError::Protected);
+        }
+        Ok(Some(pinned))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn pin_entry(
+        &self,
+        _name: &str,
+        _identity: EntryIdentity,
+    ) -> Result<Option<std::fs::File>, WorkspaceError> {
+        Ok(None)
+    }
+
     pub(crate) fn open_regular_file(&self, name: &str) -> Result<std::fs::File, WorkspaceError> {
         let fd = rustix::fs::openat(
             &self.dir,

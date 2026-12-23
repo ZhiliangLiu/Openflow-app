@@ -1571,6 +1571,10 @@ fn inspector_generation_runs_with_elapsed_and_shows_result_without_reselection(
         window.render_frame(cx);
     });
     window.run_until_parked();
+    let clock_lag =
+        Instant::now().saturating_duration_since(window.background_executor.now());
+    window.background_executor.advance_clock(clock_lag);
+    window.run_until_parked();
     window
         .background_executor
         .advance_clock(Duration::from_secs(1));

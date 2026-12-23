@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, ElementId, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Interaction, TypographyRole};
@@ -199,13 +199,7 @@ fn insertion_line(target: usize, from: usize, theme: &AppTheme) -> Option<BoxSha
         Ordering::Greater => -width,
         Ordering::Equal => return None,
     };
-    Some(BoxShadow {
-        color: theme.colors.accent.default,
-        offset: point(x, Pixels::ZERO),
-        blur_radius: Pixels::ZERO,
-        spread_radius: Pixels::ZERO,
-        inset: true,
-    })
+    Some(BoxShadow::new(x, Pixels::ZERO, theme.colors.accent.default).inset())
 }
 
 fn tab_menu_id(id: &ElementId) -> ElementId {

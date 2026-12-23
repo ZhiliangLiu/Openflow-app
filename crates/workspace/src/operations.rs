@@ -54,6 +54,7 @@ pub struct DeletionTarget {
     workspace: Workspace,
     path: WorkspacePath,
     identity: EntryIdentity,
+    pinned_entry: Option<std::fs::File>,
     recursive: bool,
 }
 
@@ -63,6 +64,7 @@ impl DeletionTarget {
             workspace: self.workspace,
             path: self.path,
             identity: self.identity,
+            pinned_entry: self.pinned_entry,
             recursive: self.recursive,
         }
     }
@@ -72,6 +74,7 @@ pub struct DeletionApproval {
     workspace: Workspace,
     path: WorkspacePath,
     identity: EntryIdentity,
+    pinned_entry: Option<std::fs::File>,
     recursive: bool,
 }
 
@@ -320,10 +323,12 @@ impl Workspace {
             let (parent, leaf, parent_path) = workspace.resolve_access_parent(&requested)?;
             ensure_not_journal_ancestor(&parent, &leaf, &parent_path)?;
             let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
+            let pinned_entry = parent.pin_entry(&leaf, info.identity)?;
             Ok(DeletionTarget {
                 workspace,
                 path: requested,
                 identity: info.identity,
+                pinned_entry,
                 recursive,
             })
         })
@@ -335,6 +340,7 @@ impl Workspace {
             workspace,
             path,
             identity,
+            pinned_entry,
             recursive,
         } = approval;
         if !workspace.root().same_directory(self.root()) {
@@ -371,6 +377,7 @@ impl Workspace {
                     }
                 }
             }
+            drop(pinned_entry);
             sync_or_warn(&parent);
             log_operation(&started, "remove");
             Ok(())
@@ -508,10 +515,12 @@ impl Workspace {
             if crate::platform::directory_identity(&directory) != expected {
                 return Err(WorkspaceError::Conflict);
             }
+            let pinned_entry = parent.pin_entry(&leaf, info.identity)?;
             Ok(DeletionTarget {
                 workspace,
                 path: requested,
                 identity: info.identity,
+                pinned_entry,
                 recursive,
             })
         })
