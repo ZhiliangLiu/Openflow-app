@@ -188,6 +188,7 @@ impl ClipTrimOverride {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FilmAudioSource {
     pub node_id: String,
     pub title: String,
@@ -261,6 +262,7 @@ fn arranged_shots(shots: &[SymbolId], clip_order: &[String]) -> Vec<SymbolId> {
 }
 
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct AssembleFilmState {
     pub open: bool,
     pub timeline: Option<FilmTimeline>,

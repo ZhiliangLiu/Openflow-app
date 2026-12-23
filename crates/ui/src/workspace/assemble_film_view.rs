@@ -2528,6 +2528,9 @@ impl AssembleFilmPanel {
         .label(t!("assemble_film.mix.align_to_shot").to_string())
         .outline()
         .flex_shrink_0()
+        .when(shots.is_empty(), |button| {
+            button.tooltip(t!("assemble_film.disabled.no_selection").to_string())
+        })
         .dropdown_menu(move |menu, _, cx| {
             menu_shots.iter().fold(menu, |menu, (title, start_ms)| {
                 let panel = panel.clone();

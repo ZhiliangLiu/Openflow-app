@@ -401,11 +401,11 @@ fn attribute_or<T: FromStr>(node: Node<'_, '_>, name: &str, default: T) -> Resul
     optional_attribute(node, name).map(|value| value.unwrap_or(default))
 }
 
-pub fn serialize_film_document(doc: &FilmDocument) -> String {
-    let mut xml = format!("<film version=\"{}\">\n", doc.version);
+pub fn serialize_film_document(document: &FilmDocument) -> String {
+    let mut xml = format!("<film version=\"{}\">\n", document.version);
     for (section, nodes) in [
-        ("clip-order", &doc.clip_order),
-        ("excluded", &doc.excluded_nodes),
+        ("clip-order", &document.clip_order),
+        ("excluded", &document.excluded_nodes),
     ] {
         xml.push_str(&format!("  <{section}>\n"));
         for node in nodes {
@@ -416,7 +416,7 @@ pub fn serialize_film_document(doc: &FilmDocument) -> String {
         xml.push_str(&format!("  </{section}>\n"));
     }
     xml.push_str("  <trims>\n");
-    for trim in &doc.clip_trims {
+    for trim in &document.clip_trims {
         xml.push_str("    <trim");
         push_attribute(&mut xml, "node", &trim.node_id);
         push_attribute(&mut xml, "path", &trim.visual_path);
@@ -430,13 +430,13 @@ pub fn serialize_film_document(doc: &FilmDocument) -> String {
     push_attribute(
         &mut xml,
         "source-gain-tenths-db",
-        &doc.tracks.source_gain_tenths_db.to_string(),
+        &document.tracks.source_gain_tenths_db.to_string(),
     );
-    push_attribute(&mut xml, "source-muted", &doc.tracks.source_muted.to_string());
+    push_attribute(&mut xml, "source-muted", &document.tracks.source_muted.to_string());
     xml.push_str(">\n");
     for track in FilmAudioTrack::ALL {
         xml.push_str(&format!("    <{}>\n", track.as_str()));
-        for clip in doc.tracks.clips(track) {
+        for clip in document.tracks.clips(track) {
             push_film_audio_clip(&mut xml, clip);
         }
         xml.push_str(&format!("    </{}>\n", track.as_str()));
@@ -445,24 +445,24 @@ pub fn serialize_film_document(doc: &FilmDocument) -> String {
     push_attribute(
         &mut xml,
         "bgm-ducking",
-        &doc.mix.bgm_ducking_enabled.to_string(),
+        &document.mix.bgm_ducking_enabled.to_string(),
     );
     push_attribute(
         &mut xml,
         "bgm-ducking-tenths-db",
-        &doc.mix.bgm_ducking_tenths_db.to_string(),
+        &document.mix.bgm_ducking_tenths_db.to_string(),
     );
     push_attribute(
         &mut xml,
         "target-loudness-tenths-lufs",
-        &doc.mix
+        &document.mix
             .target_loudness_tenths_lufs
             .map_or_else(|| LOUDNESS_TARGET_OFF.to_owned(), |target| target.to_string()),
     );
     push_attribute(
         &mut xml,
         "burn-subtitles",
-        &doc.mix.burn_subtitles.to_string(),
+        &document.mix.burn_subtitles.to_string(),
     );
     xml.push_str(" />\n</film>\n");
     xml
