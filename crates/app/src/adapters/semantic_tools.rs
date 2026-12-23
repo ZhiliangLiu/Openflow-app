@@ -43,7 +43,7 @@ use crate::project_transaction::{
 };
 use crate::{
     AppError, AppHandle, PortFuture, SemanticAgentDiagnostic, SemanticAgentFix, SemanticSnapshot,
-    Shared, StateMutex,
+    Shared, StateMutex, is_binary_extension,
 };
 
 const LEGACY_MOUNT: &str = "legacy";
@@ -53,6 +53,10 @@ const MAX_VIEW_REFERENCE_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_FIND_RESULTS: usize = 500;
 const MAX_GREP_RESULTS: usize = 200;
+const MAX_GREP_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_GREP_LINE_BYTES: usize = 4 * 1024;
+const MAX_GREP_NOTE_SKIPPED_FILES: usize = 20;
+const MAX_GREP_DETAIL_SKIPPED_FILES: usize = 50;
 const MAX_CACHED_BASES: usize = 128;
 const MAX_CACHED_BASE_BYTES: usize = 2 * 1024 * 1024;
 const DEFAULT_QUERY_LIMIT: usize = 20;
@@ -650,7 +654,7 @@ impl Tool for SemanticGrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "grep",
-            "Search text file contents for a literal substring. pattern is not a regular expression: a|b matches the three characters a, | and b. path may be a project directory (searched recursively) or a single file. Skips protected paths, non-UTF-8 files and files larger than 256 KiB; returns at most 200 matches.",
+            "Search text file contents for a literal substring. pattern is not a regular expression: a|b matches the three characters a, | and b. path may be a project directory (searched recursively) or a single file. Searches UTF-8 text files up to 20 MiB, never searches protected paths, and returns at most 200 matches; long matching lines are shortened around the match. Skipped files are named with a reason, and the details report scan coverage.",
             json!({
                 "type": "object",
                 "properties": {
@@ -696,15 +700,7 @@ impl Tool for SemanticGrepTool {
                 Ok(None) | Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => false,
                 Err(error) => return Err(workspace_tool_error(error)),
             };
-            let mut scan = GrepScan {
-                workspace: &workspace,
-                needle: &needle,
-                ignore_case,
-                cancel: &context.cancel,
-                hits: Vec::new(),
-                skipped: 0,
-                truncated: false,
-            };
+            let mut scan = GrepScan::new(&workspace, &needle, ignore_case, &context.cancel);
             if root_is_file {
                 scan.scan_file(&root, is_source).await?;
             } else {
@@ -715,7 +711,10 @@ impl Tool for SemanticGrepTool {
                     }
                     let entries = match workspace.list(&directory).await {
                         Ok(entries) => entries,
-                        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+                        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
+                            scan.skip(&directory, is_source, "unreadable");
+                            continue;
+                        }
                         Err(error) => return Err(workspace_tool_error(error)),
                     };
                     for entry in entries {
@@ -740,16 +739,14 @@ impl Tool for SemanticGrepTool {
                     }
                 }
             }
-            let mut text = scan.hits.join("\n");
-            if let Some(note) = grep_note(pattern, &scan.hits, scan.skipped, scan.truncated) {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&note);
-            }
-            Ok(ToolOutput::text(text))
+            Ok(scan.into_output(pattern))
         })
     }
+}
+
+struct SkippedGrepFile {
+    path: String,
+    reason: &'static str,
 }
 
 struct GrepScan<'a> {
@@ -758,11 +755,39 @@ struct GrepScan<'a> {
     ignore_case: bool,
     cancel: &'a CancellationToken,
     hits: Vec<String>,
-    skipped: usize,
+    scanned_files: usize,
+    scanned_lines: usize,
+    skipped_files: Vec<SkippedGrepFile>,
     truncated: bool,
 }
 
-impl GrepScan<'_> {
+impl<'a> GrepScan<'a> {
+    fn new(
+        workspace: &'a Workspace,
+        needle: &'a str,
+        ignore_case: bool,
+        cancel: &'a CancellationToken,
+    ) -> Self {
+        Self {
+            workspace,
+            needle,
+            ignore_case,
+            cancel,
+            hits: Vec::new(),
+            scanned_files: 0,
+            scanned_lines: 0,
+            skipped_files: Vec::new(),
+            truncated: false,
+        }
+    }
+
+    fn skip(&mut self, path: &WorkspacePath, is_source: bool, reason: &'static str) {
+        self.skipped_files.push(SkippedGrepFile {
+            path: grep_display(path, is_source),
+            reason,
+        });
+    }
+
     async fn scan_file(
         &mut self,
         path: &WorkspacePath,
@@ -771,36 +796,49 @@ impl GrepScan<'_> {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
+        if is_binary_extension(path) {
+            self.skip(path, is_source, "binary");
+            return Ok(());
+        }
         let content = match self
             .workspace
-            .read_limited(path, MAX_READ_BYTES as u64, self.cancel)
+            .read_limited(path, MAX_GREP_FILE_BYTES, self.cancel)
             .await
         {
             Ok(content) => content,
             Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
+            Err(WorkspaceError::FileTooLarge) => {
+                self.skip(path, is_source, "too_large");
+                return Ok(());
+            }
             Err(_) => {
-                self.skipped = self.skipped.saturating_add(1);
+                self.skip(path, is_source, "unreadable");
                 return Ok(());
             }
         };
         let (bytes, _) = content.into_parts();
         let Ok(text) = String::from_utf8(bytes) else {
-            self.skipped = self.skipped.saturating_add(1);
+            self.skip(path, is_source, "non_utf8");
             return Ok(());
         };
-        let shown = if is_source {
-            migration_display(path)
-        } else {
-            path.as_str().to_owned()
-        };
+        self.scanned_files += 1;
+        let shown = grep_display(path, is_source);
         for (index, line) in text.lines().enumerate() {
-            let matched = if self.ignore_case {
-                line.to_ascii_lowercase().contains(self.needle)
+            if self.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            self.scanned_lines += 1;
+            let match_start = if self.ignore_case {
+                line.to_ascii_lowercase().find(self.needle)
             } else {
-                line.contains(self.needle)
+                line.find(self.needle)
             };
-            if matched {
-                self.hits.push(format!("{shown}:{}:{line}", index + 1));
+            if let Some(match_start) = match_start {
+                self.hits.push(format!(
+                    "{shown}:{}:{}",
+                    index + 1,
+                    grep_excerpt(line, match_start)
+                ));
                 if self.hits.len() >= MAX_GREP_RESULTS {
                     self.truncated = true;
                     return Ok(());
@@ -809,13 +847,62 @@ impl GrepScan<'_> {
         }
         Ok(())
     }
+
+    fn into_output(self, pattern: &str) -> ToolOutput {
+        let mut text = self.hits.join("\n");
+        if let Some(note) = grep_note(pattern, &self.hits, &self.skipped_files, self.truncated) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&note);
+        }
+        let skipped_files = self
+            .skipped_files
+            .iter()
+            .take(MAX_GREP_DETAIL_SKIPPED_FILES)
+            .map(|file| json!({ "path": file.path, "reason": file.reason }))
+            .collect::<Vec<_>>();
+        ToolOutput::text(text).with_details(json!({
+            "matchCount": self.hits.len(),
+            "scannedFiles": self.scanned_files,
+            "scannedLines": self.scanned_lines,
+            "skippedCount": self.skipped_files.len(),
+            "skippedFiles": skipped_files,
+            "truncated": self.truncated,
+            "coverageComplete": self.skipped_files.is_empty() && !self.truncated,
+        }))
+    }
+}
+
+fn grep_display(path: &WorkspacePath, is_source: bool) -> String {
+    if is_source {
+        migration_display(path)
+    } else {
+        path.as_str().to_owned()
+    }
+}
+
+fn grep_excerpt(line: &str, match_start: usize) -> String {
+    if line.len() <= MAX_GREP_LINE_BYTES {
+        return line.to_owned();
+    }
+    let start = line.floor_char_boundary(match_start.saturating_sub(MAX_GREP_LINE_BYTES / 4));
+    let end = line.floor_char_boundary(start.saturating_add(MAX_GREP_LINE_BYTES));
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < line.len() { "…" } else { "" };
+    format!("{prefix}{}{suffix}", &line[start..end])
 }
 
 fn path_matches_find(pattern: &str, relative: &str) -> bool {
     pattern.is_empty() || pattern == "*" || relative.to_ascii_lowercase().contains(pattern)
 }
 
-fn grep_note(pattern: &str, hits: &[String], skipped: usize, truncated: bool) -> Option<String> {
+fn grep_note(
+    pattern: &str,
+    hits: &[String],
+    skipped_files: &[SkippedGrepFile],
+    truncated: bool,
+) -> Option<String> {
     let mut notes = Vec::new();
     if hits.is_empty() && looks_like_regular_expression(pattern) {
         notes.push(format!(
@@ -823,14 +910,22 @@ fn grep_note(pattern: &str, hits: &[String], skipped: usize, truncated: bool) ->
             bounded_pattern(pattern)
         ));
     }
-    if skipped > 0 {
-        let suffix = if hits.is_empty() {
-            " Use read on a specific path to inspect one."
-        } else {
-            ""
-        };
+    if !skipped_files.is_empty() {
+        let mut names = skipped_files
+            .iter()
+            .take(MAX_GREP_NOTE_SKIPPED_FILES)
+            .map(|file| format!("{} ({})", escape_header_value(&file.path), file.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unnamed = skipped_files
+            .len()
+            .saturating_sub(MAX_GREP_NOTE_SKIPPED_FILES);
+        if unnamed > 0 {
+            names.push_str(&format!(" ... and {unnamed} more"));
+        }
         notes.push(format!(
-            "grep skipped {skipped} unreadable, non-UTF-8 or oversized file(s).{suffix}"
+            "grep skipped {} path(s): {names}",
+            skipped_files.len()
         ));
     }
     if truncated {
@@ -4735,5 +4830,170 @@ mod tests {
         assert_eq!(computed.source_mime_type.as_deref(), Some("video/mp4"));
         let rate = computed.fps.expect("derived fps");
         assert!((rate - 4.0 / 1.2).abs() < 1e-9);
+    }
+
+    async fn grep_workspace(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Workspace) {
+        let directory = tempfile::tempdir().expect("temp");
+        for (name, bytes) in files {
+            std::fs::write(directory.path().join(name), bytes).expect("fixture file");
+        }
+        let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+        (directory, Workspace::new(root))
+    }
+
+    async fn grep_files(workspace: &Workspace, pattern: &str, names: &[&str]) -> ToolOutput {
+        let cancel = CancellationToken::new();
+        let mut scan = GrepScan::new(workspace, pattern, false, &cancel);
+        for name in names {
+            let path = WorkspacePath::parse(name).expect("path");
+            scan.scan_file(&path, false).await.expect("scan");
+        }
+        scan.into_output(pattern)
+    }
+
+    #[tokio::test]
+    async fn grep_finds_multibyte_matches_across_and_past_the_read_limit() {
+        let filler = format!("{}\n", "雨".repeat(30));
+        let boundary_line = MAX_READ_BYTES / filler.len() + 1;
+        let total_lines = boundary_line * 2;
+        let mut text = String::new();
+        for line_number in 1..=total_lines {
+            if line_number == boundary_line {
+                assert!(text.len() < MAX_READ_BYTES);
+                text.push_str(&"灯塔".repeat(20));
+                text.push('\n');
+                assert!(text.len() > MAX_READ_BYTES);
+            } else if line_number == total_lines {
+                text.push_str("结尾的灯塔");
+            } else {
+                text.push_str(&filler);
+            }
+        }
+        assert!(text.len() > 300 * 1024);
+        let (_directory, workspace) = grep_workspace(&[("novel.md", text.as_bytes())]).await;
+
+        let output = grep_files(&workspace, "灯塔", &["novel.md"]).await;
+
+        assert_eq!(
+            output.text_content(),
+            format!(
+                "novel.md:{boundary_line}:{}\nnovel.md:{total_lines}:结尾的灯塔",
+                "灯塔".repeat(20)
+            )
+        );
+        assert_eq!(
+            output.details,
+            Some(json!({
+                "matchCount": 2,
+                "scannedFiles": 1,
+                "scannedLines": total_lines,
+                "skippedCount": 0,
+                "skippedFiles": [],
+                "truncated": false,
+                "coverageComplete": true,
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_names_every_skipped_file_with_its_reason() {
+        let (directory, workspace) = grep_workspace(&[
+            ("notes.txt", b"lantern\n"),
+            ("poster.png", b"lantern\n"),
+            ("raw.txt", b"lantern \xff\xfe\n"),
+        ])
+        .await;
+        std::fs::File::create(directory.path().join("huge.txt"))
+            .and_then(|file| file.set_len(MAX_GREP_FILE_BYTES + 1))
+            .expect("oversized file");
+
+        let output = grep_files(
+            &workspace,
+            "lantern",
+            &["notes.txt", "poster.png", "raw.txt", "huge.txt", "missing.txt"],
+        )
+        .await;
+
+        assert_eq!(
+            output.text_content(),
+            "notes.txt:1:lantern\n[note] grep skipped 4 path(s): poster.png (binary), raw.txt (non_utf8), huge.txt (too_large), missing.txt (unreadable)"
+        );
+        assert_eq!(
+            output.details,
+            Some(json!({
+                "matchCount": 1,
+                "scannedFiles": 1,
+                "scannedLines": 1,
+                "skippedCount": 4,
+                "skippedFiles": [
+                    { "path": "poster.png", "reason": "binary" },
+                    { "path": "raw.txt", "reason": "non_utf8" },
+                    { "path": "huge.txt", "reason": "too_large" },
+                    { "path": "missing.txt", "reason": "unreadable" },
+                ],
+                "truncated": false,
+                "coverageComplete": false,
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_reports_complete_coverage_for_clean_searches() {
+        let (_directory, workspace) =
+            grep_workspace(&[("a.txt", b"one\ntwo\n"), ("b.txt", b"three\n")]).await;
+
+        let output = grep_files(&workspace, "absent", &["a.txt", "b.txt"]).await;
+
+        assert_eq!(output.text_content(), "");
+        assert_eq!(
+            output.details,
+            Some(json!({
+                "matchCount": 0,
+                "scannedFiles": 2,
+                "scannedLines": 3,
+                "skippedCount": 0,
+                "skippedFiles": [],
+                "truncated": false,
+                "coverageComplete": true,
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_stops_at_the_match_cap_with_incomplete_coverage() {
+        let text = "lantern\n".repeat(MAX_GREP_RESULTS + 1);
+        let (_directory, workspace) = grep_workspace(&[("notes.txt", text.as_bytes())]).await;
+
+        let output = grep_files(&workspace, "lantern", &["notes.txt"]).await;
+
+        let details = output.details.expect("details");
+        assert_eq!(details["matchCount"], MAX_GREP_RESULTS);
+        assert_eq!(details["scannedLines"], MAX_GREP_RESULTS);
+        assert_eq!(details["truncated"], true);
+        assert_eq!(details["coverageComplete"], false);
+    }
+
+    #[test]
+    fn grep_note_bounds_the_named_skipped_files() {
+        let skipped_files = (0..MAX_GREP_NOTE_SKIPPED_FILES + 3)
+            .map(|index| SkippedGrepFile {
+                path: format!("media/{index}.png"),
+                reason: "binary",
+            })
+            .collect::<Vec<_>>();
+        let note = grep_note("lantern", &[], &skipped_files, false).expect("note");
+        assert!(note.contains("grep skipped 23 path(s): media/0.png (binary), "));
+        assert!(note.ends_with("media/19.png (binary) ... and 3 more"));
+    }
+
+    #[test]
+    fn grep_excerpt_keeps_the_match_of_an_oversized_line() {
+        let line = format!("{}灯塔{}", "雨".repeat(5_000), "雾".repeat(5_000));
+        let match_start = line.find("灯塔").expect("match");
+        let excerpt = grep_excerpt(&line, match_start);
+        assert!(excerpt.contains("雨灯塔雾"));
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(excerpt.len() <= MAX_GREP_LINE_BYTES + 2 * '…'.len_utf8());
+        assert_eq!(grep_excerpt("短句灯塔", 6), "短句灯塔");
     }
 }
