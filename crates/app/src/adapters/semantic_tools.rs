@@ -3778,7 +3778,7 @@ fn migration_display(path: &WorkspacePath) -> String {
     }
 }
 
-fn is_private_path(relative: &str) -> bool {
+pub(crate) fn is_private_path(relative: &str) -> bool {
     relative.split('/').any(|segment| {
         PRIVATE_SEGMENTS
             .iter()

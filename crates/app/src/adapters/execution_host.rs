@@ -25,6 +25,8 @@ use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
 
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
+#[cfg(target_os = "macos")]
+use crate::adapters::semantic_tools::is_private_path;
 use crate::adapters::semantic_tools::{AGENT_PATH_HINT, normalize_agent_path, scope_violation_hint};
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
@@ -941,8 +943,27 @@ impl ProjectExecutionHost {
 
 #[cfg(target_os = "macos")]
 fn unreadable_paths(data_root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
-    let secrets = [".ssh", ".aws", ".gnupg", ".netrc", ".config/gh"];
-    ["credentials.json", "media-connections"]
+    let secrets = [
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".netrc",
+        ".config/gh",
+        ".npmrc",
+        ".pypirc",
+        ".docker",
+        ".kube",
+        ".git-credentials",
+        ".config/gcloud",
+        ".azure",
+        ".claude",
+        ".codex",
+        ".zsh_history",
+        ".bash_history",
+        "Library/Keychains",
+        "Library/Application Support",
+    ];
+    ["credentials.json", "media-connections", "settings.json", "logs"]
         .into_iter()
         .map(|name| data_root.join(name))
         .chain(
@@ -1101,6 +1122,9 @@ impl AppWorkspaceFiles {
         let joined = segments.join("/");
         let workspace_path = WorkspacePath::parse(&joined)
             .map_err(|_| AgentError::InvalidCommand("invalid_path".to_owned()))?;
+        if is_private_path(workspace_path.as_str()) {
+            return Err(AgentError::InvalidCommand("protected_path".to_owned()));
+        }
         if for_write && is_protected_agent_path(workspace_path.as_str(), &self.protected_canvases) {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
@@ -1733,14 +1757,71 @@ mod tests {
         let expected = [
             "/data/credentials.json",
             "/data/media-connections",
+            "/data/settings.json",
+            "/data/logs",
             "/home/user/.ssh",
             "/home/user/.aws",
             "/home/user/.gnupg",
             "/home/user/.netrc",
             "/home/user/.config/gh",
+            "/home/user/.npmrc",
+            "/home/user/.pypirc",
+            "/home/user/.docker",
+            "/home/user/.kube",
+            "/home/user/.git-credentials",
+            "/home/user/.config/gcloud",
+            "/home/user/.azure",
+            "/home/user/.claude",
+            "/home/user/.codex",
+            "/home/user/.zsh_history",
+            "/home/user/.bash_history",
+            "/home/user/Library/Keychains",
+            "/home/user/Library/Application Support",
         ]
         .map(PathBuf::from);
         assert_eq!(paths, expected);
-        assert_eq!(unreadable_paths(Path::new("/data"), None), expected[..2]);
+        assert_eq!(unreadable_paths(Path::new("/data"), None), expected[..4]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn workspace_files_reject_private_directories() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = std::fs::canonicalize(temp.path()).expect("canonical root");
+        for directory in [".git", ".agent", ".openflow"] {
+            std::fs::create_dir(path.join(directory)).expect("private directory");
+            std::fs::write(path.join(directory).join("image.png"), b"private").expect("file");
+        }
+        std::fs::write(path.join("image.png"), b"public").expect("file");
+        let root = WorkspaceRoot::open(&path).await.expect("root");
+        let files = AppWorkspaceFiles {
+            root: root.clone(),
+            case_insensitive_root: true,
+            workspace: Workspace::new(root),
+            protected_canvases: HashSet::new(),
+        };
+        for relative in [
+            ".git/image.png",
+            ".agent/image.png",
+            ".openflow/image.png",
+            "./.GIT/image.png",
+            "vendor/library/.git/image.png",
+            "vendor/.Agent/image.png",
+            "vendor/.OPENFLOW",
+        ] {
+            for candidate in [PathBuf::from(relative), path.join(relative)] {
+                let error = files.read(candidate.clone()).await.expect_err("private read");
+                assert!(
+                    matches!(&error, AgentError::InvalidCommand(detail) if detail == "protected_path"),
+                    "{candidate:?}: {error}"
+                );
+                assert!(files.metadata(candidate.clone()).await.is_err());
+                assert!(files.resolve_path(&candidate, true).is_err());
+            }
+        }
+        assert_eq!(
+            files.read(PathBuf::from("image.png")).await.expect("public read"),
+            b"public"
+        );
     }
 }

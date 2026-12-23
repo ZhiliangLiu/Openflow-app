@@ -15,6 +15,8 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(root.path().join(".agent")).expect("agent directory");
+        std::fs::create_dir_all(root.path().join("canvases/main")).expect("canvas directory");
+        std::fs::write(root.path().join("canvases/main/canvas.json"), "{}").expect("canvas");
         let outside = tempfile::tempdir().expect("outside");
         std::fs::create_dir_all(outside.path().join("tmp")).expect("temporary directory");
         std::fs::write(outside.path().join("credentials.json"), "secret").expect("credentials");
@@ -29,18 +31,31 @@ impl Fixture {
         let temporary = self.outside.path().join("tmp");
         let environment = ExecutionEnvironment::new(
             self.root.path().to_path_buf(),
-            vec![self.root.path().join(".agent")],
-            temporary.clone(),
+            vec![
+                self.root.path().join(".agent"),
+                self.root.path().join("canvases/main/canvas.json"),
+            ],
+            temporary,
         )
         .with_unreadable_paths(vec![self.outside.path().join("credentials.json")]);
+        self.run_in(&environment, shell, read_only, script)
+    }
+
+    fn run_in(
+        &self,
+        environment: &ExecutionEnvironment,
+        shell: &str,
+        read_only: bool,
+        script: &str,
+    ) -> Output {
         Command::new("/usr/bin/sandbox-exec")
             .arg("-p")
-            .arg(sandbox_profile(&environment, read_only))
+            .arg(sandbox_profile(environment, read_only))
             .arg("--")
             .arg(shell)
             .arg("-c")
             .arg(script)
-            .env("TMPDIR", temporary)
+            .env("TMPDIR", &environment.temporary_directory)
             .current_dir(self.root.path())
             .output()
             .expect("sandbox-exec")
@@ -83,6 +98,66 @@ fn unreadable_paths_are_denied_in_both_modes() {
         assert!(!output.status.success(), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stdout).contains("secret"));
     }
+}
+
+#[test]
+fn credential_temporary_files_are_unreadable() {
+    let fixture = Fixture::new();
+    let secret = fixture.outside.path().join(".credentials.1234.tmp");
+    std::fs::write(&secret, "secret").expect("temporary credentials");
+    for read_only in [true, false] {
+        let output = fixture.run(read_only, &format!("cat '{}'", secret.display()));
+        assert!(!output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("secret"));
+    }
+}
+
+#[test]
+fn temporary_directory_works_inside_an_unreadable_directory() {
+    let fixture = Fixture::new();
+    let environment = ExecutionEnvironment::new(
+        fixture.root.path().to_path_buf(),
+        Vec::new(),
+        fixture.outside.path().join("tmp"),
+    )
+    .with_unreadable_paths(vec![fixture.outside.path().to_path_buf()]);
+    for read_only in [true, false] {
+        let output = fixture.run_in(
+            &environment,
+            "/bin/sh",
+            read_only,
+            "mkdir -p \"$TMPDIR/nested\" && printf hello > \"$TMPDIR/nested/file\" && cat \"$TMPDIR/nested/file\"",
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hello");
+        let output = fixture.run_in(
+            &environment,
+            "/bin/sh",
+            read_only,
+            "cat \"$TMPDIR/../credentials.json\"",
+        );
+        assert!(!output.status.success(), "{output:?}");
+    }
+}
+
+#[test]
+fn parent_directories_of_protected_files_cannot_be_renamed() {
+    let fixture = Fixture::new();
+    let canvas = fixture.root.path().join("canvases/main/canvas.json");
+    for script in [
+        "mv canvases moved",
+        "mv canvases/main canvases/moved",
+        "mv \"$PWD\" \"$TMPDIR/moved\"",
+    ] {
+        let output = fixture.run(false, script);
+        assert!(!output.status.success(), "{script}: {output:?}");
+        assert!(canvas.exists(), "{script}");
+    }
+    let output = fixture.run(
+        false,
+        "printf hello > canvases/main/draft.txt && mv canvases/main/draft.txt canvases/main/notes.txt && rm canvases/main/notes.txt",
+    );
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[test]
