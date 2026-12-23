@@ -79,7 +79,7 @@ fn run_scope_for(scope: ToolScope) -> Option<plugins::RunScope> {
         ToolScope::Main => Some(plugins::RunScope::Main),
         ToolScope::Child => Some(plugins::RunScope::Child),
         ToolScope::Scheduled => Some(plugins::RunScope::Scheduled),
-        ToolScope::Temporary | ToolScope::PromptHelp => None,
+        ToolScope::PromptHelp => None,
         _ => None,
     }
 }
@@ -411,14 +411,12 @@ mod tests {
         assert_eq!(scheduled_tools.len(), 1);
         assert_eq!(scheduled_tools[0].definition().name, write_name);
 
-        for scope in [ToolScope::PromptHelp, ToolScope::Temporary] {
-            let request = ToolRequest::new(WorkspaceId::new(), RunId::new(), scope);
-            let hidden = provider
-                .tools(request, CancellationToken::new())
-                .await
-                .expect("hidden tools");
-            assert!(hidden.is_empty());
-        }
+        let request = ToolRequest::new(WorkspaceId::new(), RunId::new(), ToolScope::PromptHelp);
+        let hidden = provider
+            .tools(request, CancellationToken::new())
+            .await
+            .expect("hidden tools");
+        assert!(hidden.is_empty());
 
         handle
             .set_plugin_assistant_contribution(

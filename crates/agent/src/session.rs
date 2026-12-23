@@ -1584,6 +1584,8 @@ pub(crate) struct SubAgentRecord {
     pub provider_id: Option<String>,
     pub model_id: Option<String>,
     pub thinking_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 enum Control {
@@ -2584,6 +2586,7 @@ mod tests {
                     provider_id: None,
                     model_id: None,
                     thinking_level: None,
+                    team: None,
                 },
                 TS2,
             )

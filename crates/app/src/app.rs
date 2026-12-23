@@ -291,7 +291,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.template_directory_unavailable",
     "app.template_file_unavailable",
     "app.template_read_unavailable",
-    "app.temporary_session_directory_cleanup_failed",
     "app.text_model_choices_skipped_a_duplicate_provider",
     "app.text_model_choices_skipped_an_invalid_provider",
     "app.title_card_drawtext_probe_failed",

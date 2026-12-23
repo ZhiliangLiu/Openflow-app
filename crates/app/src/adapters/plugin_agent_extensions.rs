@@ -702,7 +702,6 @@ fn plugin_scope(scope: ToolScope) -> Option<plugins::RunScope> {
         ToolScope::Child => Some(plugins::RunScope::Child),
         ToolScope::Scheduled => Some(plugins::RunScope::Scheduled),
         ToolScope::PromptHelp => Some(plugins::RunScope::PromptHelp),
-        ToolScope::Temporary => None,
         _ => None,
     }
 }

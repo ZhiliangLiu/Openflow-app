@@ -18,7 +18,6 @@ use crate::legacy_providers::{delete_provider, scan_providers};
 use crate::model_resolver::SettingsModelResolver;
 use crate::session_store::WorkspaceSessionStore;
 use crate::team_catalog::WorkspaceTeamCatalog;
-use crate::temporary_session::TemporaryDirectories;
 use crate::tool_provider::{RunToolProvider, ToolGrant};
 
 fn setting_value(api_key: &str) -> Value {
@@ -201,11 +200,7 @@ async fn tool_provider_enforces_scope_session_and_team_grants() {
     provider
         .register(
             fake_tool("shared"),
-            ToolGrant::new(vec![
-                ToolScope::Main,
-                ToolScope::Child,
-                ToolScope::Temporary,
-            ])
+            ToolGrant::new(vec![ToolScope::Main, ToolScope::Child])
             .with_workspace(workspace.clone()),
         )
         .expect("shared");
@@ -252,16 +247,6 @@ async fn tool_provider_enforces_scope_session_and_team_grants() {
         .map(|tool| tool.definition().name)
         .collect::<Vec<_>>();
     assert_eq!(names, vec!["main", "shared", "session"]);
-
-    let temporary = provider
-        .tools(
-            ToolRequest::new(workspace.clone(), RunId::new(), ToolScope::Temporary),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("temporary tools");
-    assert_eq!(temporary.len(), 1);
-    assert_eq!(temporary[0].definition().name, "shared");
 
     let child = provider
         .tools(
@@ -609,32 +594,6 @@ async fn file_cache_hits_expires_and_isolates_connection_revisions() {
 
     first.remove(&key).await;
     assert!(same_revision.get(&key).await.is_none());
-}
-
-#[tokio::test]
-async fn temporary_directories_create_and_remove_private_directories() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let root = workspace_root(&directory).await;
-    let directories = TemporaryDirectories::open(&root)
-        .await
-        .expect("temporary root");
-    let first = directories.create("assistant").await.expect("first");
-    let second = directories.create("assistant").await.expect("second");
-    assert!(first.path().is_dir());
-    assert!(second.path().is_dir());
-    assert_ne!(first.path(), second.path());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(first.path())
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0);
-    }
-    let path = first.path().to_path_buf();
-    first.remove().await.expect("remove");
-    assert!(!path.exists());
 }
 
 #[tokio::test]

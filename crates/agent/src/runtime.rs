@@ -13,25 +13,23 @@ use tokio::sync::{Notify, broadcast, watch};
 use crate::automation_tool::ManageAutomationTool;
 use crate::builtin_tools::{
     AgentMessageTool, GoalGetTool, GoalUpdateTool, InterruptAgentTool, ListAgentsTool, PlanTool,
-    ReportTool, SessionQuestionSink, SpawnAgentTool, WaitAgentTool,
+    ReportTool, RequestInputTool, SessionQuestionSink, SpawnAgentTool, WaitAgentTool, member_tools,
 };
 use crate::codex_tools::{
-    ApplyPatchTool, ExecCommandTool, ToolSearchTool, UpdatePlanTool, ViewImageTool, WriteStdinTool,
+    ApplyPatchTool, ExecCommandTool, UpdatePlanTool, ViewImageTool, WriteStdinTool,
 };
 use crate::compaction;
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
-    AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, ClientToolResult,
-    CommandStream, ContextBudget, ContextLimit, ContextUsage, DeliveryMode, ExecutionMode,
-    ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection,
-    PatchPhase, PluginContextView, PluginToolApproval, QuestionAnswer, QuestionRequest,
-    QuestionSink, QueueCommand, QueueOutcome, QueuedMessage, ReportView, RewriteInfo,
-    RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
-    SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary, SubAgentStatus,
-    SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle, TemporaryOptions,
-    TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContent, ToolContext, ToolError,
-    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, ToolTiming, UserMessage,
-    UserMessageDraft, UserMessageView, usage_from_value,
+    AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, CommandStream,
+    ContextBudget, ContextLimit, ContextUsage, DeliveryMode, ExecutionMode, ForkPoint,
+    ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection, PatchPhase,
+    PluginContextView, PluginToolApproval, QuestionAnswer, QuestionRequest, QuestionSink,
+    QueueCommand, QueueOutcome, QueuedMessage, ReportView, RewriteInfo, RunCompletion, RunOptions,
+    RunOutcome, RunSource, SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole,
+    SessionSnapshot, SessionSummary, SubAgentStatus, SubAgentView, ToolAccess, ToolCallView,
+    ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope,
+    ToolStatus, ToolTiming, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
 };
 use crate::extensions::{
     AssistantReply, DeliveryKind, PluginRef, PluginRewrite, RebuildReasonV15, ReplyOutcome,
@@ -75,8 +73,8 @@ const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "write_stdin",
     "apply_patch",
     "view_image",
-    "tool_search",
     "update_plan",
+    "requestInput",
     "exit_plan_mode",
     "getGoal",
     "updateGoal",
@@ -99,9 +97,7 @@ const CHILD_BUILTIN_TOOLS: &[&str] = &[
     "write_stdin",
     "apply_patch",
     "view_image",
-    "tool_search",
     "update_plan",
-    "spawn_agent",
     "send_message",
     "followup_task",
     "wait_agent",
@@ -118,7 +114,6 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "write_stdin",
     "apply_patch",
     "view_image",
-    "tool_search",
     "update_plan",
     "exit_plan_mode",
     "getGoal",
@@ -135,7 +130,6 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "memory_search",
     "memory_save",
 ];
-const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
 const PROMPT_HELP_BUILTIN_TOOLS: &[&str] = &[];
 
 fn builtin_tool_names(scope: ToolScope) -> &'static [&'static str] {
@@ -143,7 +137,6 @@ fn builtin_tool_names(scope: ToolScope) -> &'static [&'static str] {
         ToolScope::Main => MAIN_BUILTIN_TOOLS,
         ToolScope::Child => CHILD_BUILTIN_TOOLS,
         ToolScope::Scheduled => SCHEDULED_BUILTIN_TOOLS,
-        ToolScope::Temporary => TEMPORARY_BUILTIN_TOOLS,
         ToolScope::PromptHelp => PROMPT_HELP_BUILTIN_TOOLS,
     }
 }
@@ -579,10 +572,6 @@ impl SessionState {
     }
 }
 
-pub(crate) trait RunObserver: Send + Sync {
-    fn run_finished(&self, run_id: &types::RunId, outcome: &RunOutcome);
-}
-
 pub(crate) struct RunControl {
     id: types::RunId,
     cancel: types::CancellationToken,
@@ -590,24 +579,11 @@ pub(crate) struct RunControl {
     finished: AtomicBool,
     outcome_tx: watch::Sender<Option<RunOutcome>>,
     outcome_rx: watch::Receiver<Option<RunOutcome>>,
-    session: Option<Weak<SessionState>>,
-    observer: Option<Weak<dyn RunObserver>>,
+    session: Weak<SessionState>,
 }
 
 impl RunControl {
     fn new(id: types::RunId, session: &Arc<SessionState>) -> Self {
-        Self::build(id, Some(Arc::downgrade(session)), None)
-    }
-
-    pub(crate) fn observed(id: types::RunId, observer: Weak<dyn RunObserver>) -> Self {
-        Self::build(id, None, Some(observer))
-    }
-
-    fn build(
-        id: types::RunId,
-        session: Option<Weak<SessionState>>,
-        observer: Option<Weak<dyn RunObserver>>,
-    ) -> Self {
         let (outcome_tx, outcome_rx) = watch::channel(None);
         Self {
             id,
@@ -616,8 +592,7 @@ impl RunControl {
             finished: AtomicBool::new(false),
             outcome_tx,
             outcome_rx,
-            session,
-            observer,
+            session: Arc::downgrade(session),
         }
     }
 
@@ -640,7 +615,7 @@ impl RunControl {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(session) = self.session.as_ref().and_then(Weak::upgrade) {
+        if let Some(session) = self.session.upgrade() {
             let mut active = session
                 .active
                 .lock()
@@ -672,34 +647,19 @@ impl RunControl {
                 }
             }
         }
-        if let Some(observer) = self.observer.as_ref().and_then(Weak::upgrade) {
-            observer.run_finished(&self.id, &outcome);
-        }
         if self.outcome_tx.send(Some(outcome)).is_err() {
             logging::trace!("agent.no_agent_run_completion_observer");
         }
     }
 
-    pub(crate) fn stop(&self) {
-        self.cancel();
-        if !self.started.load(Ordering::SeqCst) {
-            self.finish(RunOutcome::Cancelled);
-        }
-    }
-
     fn belongs_to(&self, session: &Arc<SessionState>) -> bool {
         self.session
-            .as_ref()
-            .and_then(Weak::upgrade)
+            .upgrade()
             .is_some_and(|current| Arc::ptr_eq(&current, session))
     }
 
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
-    }
-
-    pub(crate) fn token(&self) -> types::CancellationToken {
-        self.cancel.clone()
     }
 }
 
@@ -932,14 +892,6 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
-    pub(crate) fn attach(
-        id: types::RunId,
-        control: Arc<RunControl>,
-        start: Arc<dyn Fn() -> Result<(), AgentError> + Send + Sync>,
-    ) -> Self {
-        Self { id, control, start }
-    }
-
     pub fn id(&self) -> &types::RunId {
         &self.id
     }
@@ -1041,7 +993,6 @@ impl EventStream {
 #[derive(Clone)]
 pub struct AgentRuntime {
     inner: Arc<RuntimeInner>,
-    temporary: crate::temporary::TemporaryRegistry,
 }
 
 pub(crate) struct RuntimeInner {
@@ -1066,7 +1017,6 @@ impl AgentRuntime {
                 approval_policies: SessionApprovalPolicies::default(),
                 finalizing_subagents: Mutex::new(HashSet::new()),
             }),
-            temporary: Default::default(),
         })
     }
 
@@ -1345,39 +1295,6 @@ impl AgentRuntime {
         }
         self.inner.release_runs(&state);
         Ok(removed)
-    }
-
-    pub async fn create_temporary(
-        &self,
-        options: TemporaryOptions,
-    ) -> Result<TemporaryHandle, AgentError> {
-        crate::temporary::create(self.temporary.clone(), options)
-    }
-
-    pub async fn run_temporary(
-        &self,
-        handle: &TemporaryHandle,
-        run: TemporaryRun,
-    ) -> Result<(RunHandle, TemporaryEvents), AgentError> {
-        crate::temporary::run(self.temporary.clone(), self.inner.clone(), handle, run).await
-    }
-
-    pub async fn control_temporary(
-        &self,
-        handle: &TemporaryHandle,
-        run_id: Option<types::RunId>,
-        action: TemporaryControl,
-    ) -> Result<TemporaryStatus, AgentError> {
-        crate::temporary::control(self.temporary.clone(), handle, run_id, action).await
-    }
-
-    pub async fn submit_client_tool_result(
-        &self,
-        handle: &TemporaryHandle,
-        call_id: String,
-        result: ClientToolResult,
-    ) -> Result<(), AgentError> {
-        crate::temporary::submit(self.temporary.clone(), handle, call_id, result)
     }
 
     pub async fn send(
@@ -5216,24 +5133,32 @@ impl RuntimeInner {
             }
             tools.push(tool);
         }
-        if builtin_tool_names(scope).contains(&"tool_search")
-            && names.insert("tool_search".to_owned())
+        if scope == ToolScope::Child
+            && let Some((team, member)) = team_membership(state)
         {
-            let plan_active = self.plan_active_for(state);
-            let available = tools
-                .iter()
-                .filter(|tool| {
-                    let definition = tool.definition();
-                    !(plan_active
-                        && definition.plugin.is_some()
-                        && definition.access == ToolAccess::Mutating)
-                })
-                .map(|tool| {
-                    let definition = tool.definition();
-                    (definition.name, definition.description)
-                })
-                .collect();
-            tools.push(Arc::new(ToolSearchTool::new(available)));
+            let definition = self
+                .dependencies
+                .teams
+                .load(state.handle.workspace().clone(), team, cancel.clone())
+                .await;
+            match definition {
+                Ok(definition) => {
+                    for tool in member_tools(self, state, run_id, selection, &definition, &member) {
+                        let name = tool.definition().name;
+                        if !names.insert(name.clone()) {
+                            return Err(AgentError::ToolDuplicate(name));
+                        }
+                        tools.push(tool);
+                    }
+                }
+                Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                Err(error) => {
+                    logging::warn!(
+                        error.code = error.code(),
+                        "agent.team_member_tools_unavailable"
+                    );
+                }
+            }
         }
         Ok(tools)
     }
@@ -5298,6 +5223,17 @@ impl RuntimeInner {
     }
 }
 
+fn team_membership(state: &SessionState) -> Option<(String, String)> {
+    let info = state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .document
+        .subagent_info()?;
+    let text = |key: &str| info.get(key)?.as_str().map(str::to_owned);
+    Some((text("team")?, text("name")?))
+}
+
 fn builtin_tool(
     inner: &Arc<RuntimeInner>,
     state: &Arc<SessionState>,
@@ -5354,6 +5290,7 @@ fn builtin_tool(
             Arc::downgrade(inner),
             state.clone(),
         ))),
+        "requestInput" => Some(Arc::new(RequestInputTool)),
         "exit_plan_mode" => Some(Arc::new(PlanTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
@@ -8069,8 +8006,8 @@ mod scope_tests {
                 "write_stdin",
                 "apply_patch",
                 "view_image",
-                "tool_search",
                 "update_plan",
+                "requestInput",
                 "exit_plan_mode",
                 "getGoal",
                 "updateGoal",
@@ -8096,9 +8033,7 @@ mod scope_tests {
                 "write_stdin",
                 "apply_patch",
                 "view_image",
-                "tool_search",
                 "update_plan",
-                "spawn_agent",
                 "send_message",
                 "followup_task",
                 "wait_agent",
@@ -8118,7 +8053,6 @@ mod scope_tests {
                 "write_stdin",
                 "apply_patch",
                 "view_image",
-                "tool_search",
                 "update_plan",
                 "exit_plan_mode",
                 "getGoal",
@@ -8136,7 +8070,6 @@ mod scope_tests {
                 "memory_save",
             ]
         );
-        assert!(builtin_tool_names(ToolScope::Temporary).is_empty());
     }
 }
 

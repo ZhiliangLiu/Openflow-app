@@ -432,68 +432,6 @@ fn pack_all(lines: &[String], capacity: u64) -> Vec<(String, usize)> {
     chunks
 }
 
-pub(crate) fn serialize_provider_messages(messages: &[providers::Message]) -> Vec<String> {
-    let mut names: HashMap<&str, &str> = HashMap::new();
-    for message in messages {
-        for block in &message.blocks {
-            if let providers::MessageBlock::ToolCall { id, name, .. } = block {
-                names.insert(id.as_str(), name.as_str());
-            }
-        }
-    }
-    let mut lines = Vec::new();
-    for message in messages {
-        for block in &message.blocks {
-            match block {
-                providers::MessageBlock::Text(text) => {
-                    push_entry(&mut lines, provider_role(message.role), text);
-                }
-                providers::MessageBlock::Thinking { .. } => {}
-                providers::MessageBlock::ToolCall {
-                    name, arguments, ..
-                } => {
-                    let arguments = omit_tail(&arguments.to_string(), MAX_TOOL_ARGUMENT_CHARS);
-                    lines.push(format!("[Assistant tool call] {name}({arguments})"));
-                }
-                providers::MessageBlock::ToolResult {
-                    id, text, failed, ..
-                } => {
-                    let text = omit_tail(text.trim(), MAX_TOOL_RESULT_CHARS);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let name = names.get(id.as_str()).copied().unwrap_or("tool");
-                    if *failed {
-                        lines.push(format!("[Tool result {name}, failed]: {text}"));
-                    } else {
-                        lines.push(format!("[Tool result {name}]: {text}"));
-                    }
-                }
-                providers::MessageBlock::Image { .. } => {
-                    lines.push(format!("[{}]: [image]", provider_role(message.role)));
-                }
-                providers::MessageBlock::Video { .. } => {
-                    lines.push(format!("[{}]: [video]", provider_role(message.role)));
-                }
-                providers::MessageBlock::Document { .. } => {
-                    lines.push(format!("[{}]: [document]", provider_role(message.role)));
-                }
-                _ => {}
-            }
-        }
-    }
-    lines
-}
-
-fn provider_role(role: providers::MessageRole) -> &'static str {
-    match role {
-        providers::MessageRole::User => "User",
-        providers::MessageRole::Assistant => "Assistant",
-        providers::MessageRole::Tool => "Tool",
-        _ => "Message",
-    }
-}
-
 fn omit_tail(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars {
@@ -906,42 +844,5 @@ mod tests {
         assert!(DEFAULT_INSTRUCTIONS.contains("user's language"));
         assert!(SYSTEM_PROMPT.is_ascii());
         assert!(SYSTEM_PROMPT.contains("user's language"));
-    }
-
-    #[test]
-    fn provider_serialization_drops_thinking_and_bounds_payloads() {
-        let messages = vec![
-            providers::Message::new(
-                providers::MessageRole::Assistant,
-                vec![
-                    providers::MessageBlock::thinking("SECRET THINKING".to_owned(), None),
-                    providers::MessageBlock::text("visible answer"),
-                    providers::MessageBlock::tool_call(
-                        "call-1",
-                        "exec_command",
-                        json!({"cmd": "x".repeat(1_000)}),
-                    ),
-                ],
-            ),
-            providers::Message::new(
-                providers::MessageRole::Tool,
-                vec![providers::MessageBlock::tool_result(
-                    "call-1",
-                    "y".repeat(5_000),
-                    Vec::new(),
-                    false,
-                )],
-            ),
-        ];
-        let lines = serialize_provider_messages(&messages);
-        let joined = lines.join("\n");
-        assert!(!joined.contains("SECRET THINKING"), "{joined}");
-        assert!(lines.contains(&"[Assistant]: visible answer".to_owned()));
-        assert!(
-            joined.contains("[Assistant tool call] exec_command("),
-            "{joined}"
-        );
-        assert!(joined.contains("[Tool result exec_command]: "), "{joined}");
-        assert!(joined.contains(" characters omitted]"), "{joined}");
     }
 }

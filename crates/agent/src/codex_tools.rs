@@ -125,10 +125,6 @@ pub(crate) struct ViewImageTool {
     scope: ToolScope,
 }
 
-pub(crate) struct ToolSearchTool {
-    tools: Vec<(String, String)>,
-}
-
 pub(crate) struct UpdatePlanTool {
     inner: std::sync::Weak<RuntimeInner>,
     state: Arc<SessionState>,
@@ -225,12 +221,6 @@ impl ViewImageTool {
             run_id,
             scope,
         }
-    }
-}
-
-impl ToolSearchTool {
-    pub(crate) fn new(tools: Vec<(String, String)>) -> Self {
-        Self { tools }
     }
 }
 
@@ -881,52 +871,6 @@ impl Tool for ViewImageTool {
     }
 }
 
-impl Tool for ToolSearchTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition::new(
-            "tool_search",
-            "Search the tools available in this run by name or description.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"}
-                },
-                "additionalProperties": false
-            }),
-        )
-        .with_access(ToolAccess::ReadOnly)
-        .with_execution_mode(crate::contracts::ExecutionMode::Parallel)
-    }
-
-    fn execute(
-        &self,
-        call: ToolInvocation,
-        _context: ToolContext,
-    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
-        Box::pin(async move {
-            let query = call
-                .arguments
-                .get("query")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let matches: Vec<Value> = self
-                .tools
-                .iter()
-                .filter(|(name, description)| {
-                    query.is_empty()
-                        || name.to_ascii_lowercase().contains(&query)
-                        || description.to_ascii_lowercase().contains(&query)
-                })
-                .map(|(name, description)| json!({"name": name, "description": description}))
-                .collect();
-            Ok(ToolOutput::text(
-                serde_json::to_string_pretty(&matches).unwrap_or_else(|_| "[]".to_owned()),
-            ))
-        })
-    }
-}
-
 fn update_plan_definition() -> ToolDefinition {
     ToolDefinition::new(
         "update_plan",
@@ -1419,7 +1363,6 @@ mod tests {
     use crate::contracts::{
         AgentApprovalPolicy, AgentError, ChecklistStatus, ExecutionMode, ToolAccess,
     };
-    use crate::runtime::SessionKey;
 
     struct DefinitionOnlyTool {
         definition: ToolDefinition,
@@ -2016,13 +1959,6 @@ mod tests {
             .expect("execute");
         assert!(!output.failed);
         assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
-    }
-
-    fn test_session_key(workspace: &crate::contracts::WorkspaceId, file: &str) -> SessionKey {
-        SessionKey::from_parts(
-            workspace,
-            &crate::contracts::SessionFile::parse(file).expect("session file"),
-        )
     }
 
     #[test]

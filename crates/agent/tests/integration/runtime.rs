@@ -720,23 +720,22 @@ impl Tool for CountingTool {
     }
 }
 
-struct HugeProtectedTool;
+struct LongAnswers;
 
-impl Tool for HugeProtectedTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition::new(
-            "requestInput",
-            "Return a large protected output",
-            json!({"type": "object", "properties": {}, "additionalProperties": false}),
-        )
-    }
-
-    fn execute(
+impl QuestionSink for LongAnswers {
+    fn ask(
         &self,
-        _call: ToolInvocation,
-        _context: ToolContext,
-    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
-        Box::pin(async { Ok(ToolOutput::text("protected output ".repeat(12_000))) })
+        _request: QuestionRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+        Box::pin(async {
+            let mut values = serde_json::Map::new();
+            values.insert(
+                "answer".to_owned(),
+                Value::String("protected output ".repeat(12_000)),
+            );
+            Ok(QuestionAnswer { values })
+        })
     }
 }
 
@@ -1083,7 +1082,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             providers::TextEvent::ToolCallFinished {
                 block_id: "call-1".to_owned(),
                 call_id: "call-1".to_owned(),
-                arguments: json!({}),
+                arguments: json!({"question": "Describe the scene"}),
             },
             providers::TextEvent::Finished {
                 reason: providers::FinishReason::ToolCalls,
@@ -1098,7 +1097,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             providers::TextEvent::ToolCallFinished {
                 block_id: "call-2".to_owned(),
                 call_id: "call-2".to_owned(),
-                arguments: json!({}),
+                arguments: json!({"question": "Describe the scene"}),
             },
             providers::TextEvent::Finished {
                 reason: providers::FinishReason::ToolCalls,
@@ -1123,12 +1122,9 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             },
         ],
     ]));
-    let runtime = AgentRuntime::new(dependencies_with_sessions(
-        model.clone(),
-        vec![Arc::new(HugeProtectedTool)],
-        sessions.clone(),
-    ))
-    .unwrap();
+    let mut dependencies = dependencies_with_sessions(model.clone(), Vec::new(), sessions.clone());
+    dependencies.questions = Arc::new(LongAnswers);
+    let runtime = AgentRuntime::new(dependencies).unwrap();
     let session = runtime.open_session(workspace(), None).await.unwrap();
     let handle = match runtime
         .send(

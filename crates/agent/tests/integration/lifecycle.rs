@@ -741,8 +741,8 @@ async fn tool_scope_registers_builtins_per_run() {
         "interrupt_agent",
         "stop_agent",
         "list_agents",
+        "requestInput",
         "manageAutomation",
-        "tool_search",
         "update_plan",
     ] {
         assert!(main_names.contains(name), "main missing {name}");
@@ -770,7 +770,6 @@ async fn tool_scope_registers_builtins_per_run() {
     let child_names = tool_names(&model.last_request());
     for name in [
         "hostProbe",
-        "spawn_agent",
         "send_message",
         "followup_task",
         "wait_agent",
@@ -778,7 +777,6 @@ async fn tool_scope_registers_builtins_per_run() {
         "stop_agent",
         "list_agents",
         "report",
-        "tool_search",
         "update_plan",
     ] {
         assert!(child_names.contains(name), "child missing {name}");
@@ -787,6 +785,7 @@ async fn tool_scope_registers_builtins_per_run() {
         "exit_plan_mode",
         "getGoal",
         "updateGoal",
+        "spawn_agent",
         "manageAutomation",
     ] {
         assert!(!child_names.contains(name), "child has {name}");

@@ -549,6 +549,7 @@ pub async fn build_prompt_request_with_teams(
                 provider_id: None,
                 model_id: None,
                 thinking_level: None,
+                team: None,
             };
             loaded.document.append_subagent_info(&record, timestamp)?;
         }

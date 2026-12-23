@@ -5,7 +5,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
@@ -1463,7 +1462,6 @@ pub enum ToolScope {
     Main,
     Child,
     Scheduled,
-    Temporary,
     PromptHelp,
 }
 
@@ -3013,193 +3011,6 @@ pub trait RemoteTeamPort: Send + Sync {
     ) -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>>;
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-#[non_exhaustive]
-pub struct TemporaryOptions {
-    pub workspace: Option<WorkspaceId>,
-    pub system_prompt: Option<String>,
-    pub tools: Vec<String>,
-    pub client_tools: Vec<ToolDefinition>,
-}
-
-impl TemporaryOptions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_workspace(mut self, workspace: WorkspaceId) -> Self {
-        self.workspace = Some(workspace);
-        self
-    }
-
-    pub fn with_system_prompt(mut self, system_prompt: impl Into<String>) -> Self {
-        self.system_prompt = Some(system_prompt.into());
-        self
-    }
-
-    pub fn with_tools(mut self, tools: Vec<String>) -> Self {
-        self.tools = tools;
-        self
-    }
-
-    pub fn with_client_tools(mut self, client_tools: Vec<ToolDefinition>) -> Self {
-        self.client_tools = client_tools;
-        self
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct TemporaryHandle {
-    id: String,
-}
-
-impl TemporaryHandle {
-    pub(crate) fn from_id(id: impl Into<String>) -> Self {
-        Self { id: id.into() }
-    }
-
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct TemporaryRun {
-    pub prompt: String,
-    pub images: Vec<providers::MediaInput>,
-    pub provider_id: String,
-    pub model_id: String,
-    pub thinking_level: Option<providers::ThinkingLevel>,
-    pub include_tool_results: bool,
-    pub compaction: bool,
-}
-
-impl TemporaryRun {
-    pub fn new(
-        prompt: impl Into<String>,
-        provider_id: impl Into<String>,
-        model_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            prompt: prompt.into(),
-            provider_id: provider_id.into(),
-            model_id: model_id.into(),
-            ..Self::default()
-        }
-    }
-
-    pub fn with_images(mut self, images: Vec<providers::MediaInput>) -> Self {
-        self.images = images;
-        self
-    }
-
-    pub fn with_thinking_level(mut self, thinking_level: providers::ThinkingLevel) -> Self {
-        self.thinking_level = Some(thinking_level);
-        self
-    }
-
-    pub fn with_include_tool_results(mut self, include_tool_results: bool) -> Self {
-        self.include_tool_results = include_tool_results;
-        self
-    }
-
-    pub fn with_compaction(mut self, compaction: bool) -> Self {
-        self.compaction = compaction;
-        self
-    }
-}
-
-impl Default for TemporaryRun {
-    fn default() -> Self {
-        Self {
-            prompt: String::new(),
-            images: Vec::new(),
-            provider_id: String::new(),
-            model_id: String::new(),
-            thinking_level: None,
-            include_tool_results: true,
-            compaction: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TemporaryControl {
-    Pause,
-    Resume,
-    Stop,
-    Close,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TemporaryStatus {
-    Idle,
-    Running,
-    Pausing,
-    Paused,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum ClientToolResult {
-    Completed(ToolOutput),
-    Partial(ToolOutput),
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct TemporaryToolResult {
-    pub id: String,
-    pub name: String,
-    pub output: ToolOutput,
-}
-
-impl TemporaryToolResult {
-    pub fn new(id: impl Into<String>, name: impl Into<String>, output: ToolOutput) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            output,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum TemporaryEvent {
-    ClientTool {
-        call_id: String,
-        tool_call_id: String,
-        name: String,
-        arguments: Value,
-    },
-    ToolResult(TemporaryToolResult),
-    Status(TemporaryStatus),
-    Completed {
-        text: String,
-        tool_results: Vec<TemporaryToolResult>,
-    },
-    Error {
-        error: AppError,
-    },
-}
-
-#[non_exhaustive]
-pub struct TemporaryEvents {
-    pub(crate) events: BoxStream<'static, TemporaryEvent>,
-}
-
-impl TemporaryEvents {
-    pub async fn next(&mut self) -> Option<TemporaryEvent> {
-        self.events.next().await
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPromptSnapshotRecord {
     pub sha256: String,
@@ -3873,7 +3684,6 @@ mod tests {
             ToolScope::Main,
             ToolScope::Child,
             ToolScope::Scheduled,
-            ToolScope::Temporary,
             ToolScope::PromptHelp,
         ] {
             assert_eq!(

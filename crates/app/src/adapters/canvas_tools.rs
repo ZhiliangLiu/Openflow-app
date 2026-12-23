@@ -58,7 +58,6 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                 return Ok(Vec::new());
             };
             let prompt_help = request.scope == ToolScope::PromptHelp;
-            let read_only = matches!(request.scope, ToolScope::Temporary | ToolScope::PromptHelp);
             let migration_source = self
                 .runs
                 .get(&request.run_id)
@@ -68,7 +67,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                 project_id,
                 request.run_id,
                 epoch,
-                read_only,
+                prompt_help,
                 default_canvas_path,
                 migration_source,
             ));

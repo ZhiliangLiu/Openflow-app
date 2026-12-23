@@ -29,7 +29,6 @@ impl ToolGrant {
             ToolScope::Main,
             ToolScope::Child,
             ToolScope::Scheduled,
-            ToolScope::Temporary,
         ])
     }
 

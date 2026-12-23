@@ -24,7 +24,6 @@ mod session;
 mod session_list;
 pub(crate) mod stream_gate_v1_5;
 mod team;
-mod temporary;
 #[doc(hidden)]
 pub mod test_support;
 pub(crate) mod tool_results_v1_5;
@@ -68,7 +67,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.mention_snapshot_cleanup_failed_to_remove_file",
     "agent.no_agent_run_completion_observer",
     "agent.no_agent_session_subscribers",
-    "agent.no_temporary_event_subscriber",
     "agent.peer_message_denied",
     "agent.plugin_audit_unavailable",
     "agent.plugin_context_not_recorded",
@@ -114,16 +112,10 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.team_child_record_mismatch",
     "agent.team_duplicate_member",
     "agent.team_listing_denied",
+    "agent.team_member_tools_unavailable",
     "agent.team_membership_mismatch",
     "agent.team_parent_record_missing",
     "agent.team_self_missing",
-    "agent.temporary_client_tool_call_ended_without_a_waiter",
-    "agent.temporary_client_tool_result_arrived_after_the_run_ended",
-    "agent.temporary_compaction_failed",
-    "agent.temporary_compaction_request_failed",
-    "agent.temporary_session_closed",
-    "agent.temporary_session_compacted",
-    "agent.temporary_session_created",
     "agent.tool_failed",
     "agent.unknown_tool_result_was_not_persisted",
 ])

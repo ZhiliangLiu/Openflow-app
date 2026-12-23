@@ -1079,6 +1079,53 @@ async fn local_team_entry_receives_member_instructions() {
 }
 
 #[tokio::test]
+async fn team_entry_delegates_to_members_that_get_their_own_tools() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_call(
+            "block-team",
+            "team-1",
+            "spawn_agent",
+            json!({"name": "storyboard", "task": "make a board", "team": "storyboardTeam"}),
+        ),
+        tool_call(
+            "block-delegate",
+            "delegate-1",
+            "delegate",
+            json!({"tasks": [{"member": "writer", "task": "write shot one"}]}),
+        ),
+        text_events("writer output"),
+        text_events("director output"),
+        text_events("team done"),
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        Arc::new(MemorySessions::new()),
+        Vec::new(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let outcome = drive(&runtime, &session, "use the storyboard team").await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    let offers = |index: usize, name: &str| {
+        requests[index]
+            .tools
+            .iter()
+            .any(|definition| definition.name == name)
+    };
+    for name in ["delegate", "teamResources", "requestInput"] {
+        assert!(offers(1, name), "director missing {name}");
+    }
+    assert!(!offers(1, "spawn_agent"));
+    assert!(offers(2, "teamResources"));
+    assert!(!offers(2, "delegate"));
+    assert!(request_contains(&requests[2], "write shot one"));
+}
+
+#[tokio::test]
 async fn report_rejects_forged_parent_relationship() {
     let sessions = Arc::new(MemorySessions::new());
     let workspace = workspace();

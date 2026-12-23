@@ -571,6 +571,7 @@ async fn execute_subagent_task(
                 selection,
                 context,
                 task.background,
+                Some(team_name.clone()),
             )
             .await
             {
@@ -593,6 +594,7 @@ async fn execute_subagent_task(
                 selection,
                 context,
                 task.background,
+                None,
             )
             .await
             {
@@ -763,6 +765,7 @@ async fn run_child(
     selection: ModelSelection,
     context: ToolContext,
     background: bool,
+    team: Option<String>,
 ) -> Result<TaskOutcome, AgentError> {
     let workspace = parent_state.handle.workspace().clone();
     let parent_file = parent_state.handle.file().clone();
@@ -780,6 +783,7 @@ async fn run_child(
         provider_id: Some(selection.provider_id.clone()),
         model_id: Some(selection.model_id.clone()),
         thinking_level: selection.thinking_level.map(thinking_level_name),
+        team,
     };
     let mut child_document = new_session_document(
         uuid::Uuid::new_v4().to_string(),
@@ -2096,6 +2100,7 @@ async fn mark_stopped(
         provider_id: member.provider_id.clone(),
         model_id: member.model_id.clone(),
         thinking_level: member.thinking_level.map(|level| level.as_str().to_owned()),
+        team: None,
     };
     let timestamp = now_iso(inner.dependencies.clock.as_ref());
     if let Err(error) = inner
@@ -2380,6 +2385,7 @@ impl crate::contracts::Tool for DelegateTool {
                             selection,
                             context,
                             false,
+                            Some(definition.name.clone()),
                         )
                         .await
                         {
@@ -2406,6 +2412,8 @@ impl crate::contracts::Tool for DelegateTool {
     }
 }
 
+const MAX_QUESTION_HEADER_CHARS: usize = 12;
+
 pub(crate) struct RequestInputTool;
 
 struct RequestInputArguments {
@@ -2423,34 +2431,17 @@ impl crate::contracts::Tool for RequestInputTool {
                 "properties": {
                     "question": {
                         "type": "string",
-                        "minLength": 1,
-                        "maxLength": 8000,
                         "description": "A single free-text question, or an intro line when questions is provided."
                     },
                     "questions": {
                         "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "description": "Structured questions to show the user; group related decisions into one call (max 4).",
+                        "description": "Structured questions to show the user; at most 4 per call.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "id": {
-                                    "type": "string",
-                                    "pattern": "^[a-z][a-z0-9_]{0,31}$",
-                                    "description": "Answer key; unique within the call."
-                                },
-                                "header": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 12,
-                                    "description": "Short header chip (1-12 characters)."
-                                },
-                                "question": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 2000
-                                },
+                                "id": {"type": "string", "description": "Answer key; generated when omitted."},
+                                "header": {"type": "string", "description": "Short label, at most 12 characters."},
+                                "question": {"type": "string"},
                                 "type": {
                                     "type": "string",
                                     "enum": ["choice", "text", "confirm"],
@@ -2458,53 +2449,23 @@ impl crate::contracts::Tool for RequestInputTool {
                                 },
                                 "options": {
                                     "type": "array",
-                                    "minItems": 2,
-                                    "maxItems": 6,
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "label": {
-                                                "type": "string",
-                                                "minLength": 1,
-                                                "maxLength": 60
-                                            },
-                                            "description": {
-                                                "type": "string",
-                                                "maxLength": 200,
-                                                "description": "One sentence stating the trade-off."
-                                            },
-                                            "recommended": {
-                                                "type": "boolean",
-                                                "description": "Recommended option; place it first and mark at most one for single-select."
-                                            },
-                                            "preview": {
-                                                "type": "string",
-                                                "maxLength": 4000,
-                                                "description": "Markdown preview for concrete text artifacts such as prompt drafts."
-                                            },
-                                            "media": {
-                                                "type": "string",
-                                                "description": "Single @{entity/variant} or @{node} reference for visual choices such as looks, candidates, or shots."
-                                            }
+                                            "label": {"type": "string"},
+                                            "description": {"type": "string", "description": "One sentence stating the trade-off."},
+                                            "recommended": {"type": "boolean"},
+                                            "preview": {"type": "string", "description": "Markdown preview for concrete text such as a prompt draft."},
+                                            "media": {"type": "string", "description": "Single @{entity/variant} or @{node} reference for visual choices."}
                                         },
-                                        "required": ["label"],
-                                        "additionalProperties": false
+                                        "required": ["label"]
                                     }
                                 },
-                                "multiSelect": {
-                                    "type": "boolean",
-                                    "default": false,
-                                    "description": "Allow choosing multiple options (choice only)."
-                                },
-                                "allowCustom": {
-                                    "type": "boolean",
-                                    "default": true,
-                                    "description": "Offer an Other answer; set false only when free answers are invalid."
-                                },
+                                "multiSelect": {"type": "boolean"},
+                                "allowCustom": {"type": "boolean", "description": "Offer a free answer; defaults to true."},
                                 "placeholder": {"type": "string"}
                             },
-                            "required": ["id", "header", "question"],
-                            "additionalProperties": false
+                            "required": ["question"]
                         }
                     }
                 },
@@ -2554,354 +2515,114 @@ impl crate::contracts::Tool for RequestInputTool {
 }
 
 fn parse_request_input_arguments(arguments: &Value) -> Result<RequestInputArguments, ToolError> {
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| ToolError::InvalidArguments("arguments: must be an object".to_owned()))?;
-    let question = match object.get("question") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            let question = text.trim();
-            let length = question.chars().count();
-            if !(1..=8000).contains(&length) {
-                return Err(ToolError::InvalidArguments(
-                    "question: 1-8000 characters required".to_owned(),
-                ));
-            }
-            Some(question.to_owned())
-        }
-        Some(_) => {
-            return Err(ToolError::InvalidArguments(
-                "question: 1-8000 characters required".to_owned(),
-            ));
-        }
-    };
-    let Some(questions_value) = object.get("questions") else {
-        if question.is_none() {
-            return Err(ToolError::InvalidArguments(
-                "question: required when questions is absent".to_owned(),
-            ));
-        }
-        return Ok(RequestInputArguments {
-            question,
-            fields: Vec::new(),
-        });
-    };
-    if questions_value.is_null() {
-        if question.is_none() {
-            return Err(ToolError::InvalidArguments(
-                "questions: 1-4 questions required".to_owned(),
-            ));
-        }
-        return Ok(RequestInputArguments {
-            question,
-            fields: Vec::new(),
-        });
-    }
-    let questions = questions_value
-        .as_array()
-        .ok_or_else(|| ToolError::InvalidArguments("questions: must be an array".to_owned()))?;
-    if !(1..=4).contains(&questions.len()) {
-        return Err(ToolError::InvalidArguments(
-            "questions: 1-4 questions required".to_owned(),
-        ));
-    }
-    let mut fields = Vec::with_capacity(questions.len());
+    let question = trimmed_text(arguments, "question");
+    let mut fields = Vec::new();
     let mut ids = HashSet::new();
-    for (index, value) in questions.iter().enumerate() {
-        let field = parse_request_input_question(index, value)?;
-        if !ids.insert(field.field.clone()) {
+    for (index, value) in arguments
+        .get("questions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let Some(prompt) = trimmed_text(value, "question") else {
             return Err(ToolError::InvalidArguments(format!(
-                "questions[{index}].id: duplicate question id"
+                "questions[{index}].question: required"
             )));
+        };
+        let mut id = trimmed_text(value, "id").unwrap_or_else(|| format!("question_{}", index + 1));
+        while !ids.insert(id.clone()) {
+            id = format!("{id}_{}", index + 1);
         }
-        fields.push(field);
+        fields.push(request_input_field(id, prompt, value));
+    }
+    if question.is_none() && fields.is_empty() {
+        return Err(ToolError::InvalidArguments(
+            "question or questions: required".to_owned(),
+        ));
     }
     Ok(RequestInputArguments { question, fields })
 }
 
-fn parse_request_input_question(index: usize, value: &Value) -> Result<QuestionField, ToolError> {
-    let path = format!("questions[{index}]");
-    let object = value
-        .as_object()
-        .ok_or_else(|| ToolError::InvalidArguments(format!("{path}: must be an object")))?;
-    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
-    if !is_valid_question_id(id) {
-        return Err(ToolError::InvalidArguments(format!(
-            "{path}.id: must match ^[a-z][a-z0-9_]{{0,31}}$"
-        )));
-    }
-    let header = parse_bounded_text(object.get("header"), &format!("{path}.header"), 1, 12)?;
-    let question_text =
-        parse_bounded_text(object.get("question"), &format!("{path}.question"), 1, 2000)?;
-    let raw_options = object.get("options");
-    let options_have_items = matches!(raw_options, Some(Value::Array(items)) if !items.is_empty());
-    let kind = match object.get("type") {
-        None | Some(Value::Null) => {
-            if options_have_items {
-                "choice"
-            } else {
-                "text"
-            }
-        }
-        Some(Value::String(kind)) => match kind.as_str() {
-            "choice" => "choice",
-            "text" => "text",
-            "confirm" => "confirm",
-            _ => {
-                return Err(ToolError::InvalidArguments(format!(
-                    "{path}.type: must be choice, text, or confirm"
-                )));
-            }
-        },
-        Some(_) => {
-            return Err(ToolError::InvalidArguments(format!(
-                "{path}.type: must be choice, text, or confirm"
-            )));
-        }
+fn request_input_field(id: String, prompt: String, value: &Value) -> QuestionField {
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool);
+    let options = choice_options(value);
+    let confirm = value.get("type").and_then(Value::as_str) == Some("confirm");
+    let (field_type, options) = if !options.is_empty() {
+        let field_type = if flag("multiSelect").unwrap_or(false) {
+            "checkbox"
+        } else {
+            "radio"
+        };
+        (field_type, options)
+    } else if confirm {
+        (
+            "confirm",
+            vec![QuestionOption::new("yes", ""), QuestionOption::new("no", "")],
+        )
+    } else {
+        ("textarea", Vec::new())
     };
-    let multi_select =
-        parse_optional_bool(object.get("multiSelect"), &format!("{path}.multiSelect"))?
-            .unwrap_or(false);
-    if multi_select && kind != "choice" {
-        return Err(ToolError::InvalidArguments(format!(
-            "{path}.multiSelect: only allowed for choice questions"
-        )));
-    }
-    let allow_custom =
-        parse_optional_bool(object.get("allowCustom"), &format!("{path}.allowCustom"))?
-            .unwrap_or(true);
-    let placeholder = match object.get("placeholder") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            let text = text.trim();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text.to_owned())
-            }
-        }
-        Some(_) => {
-            return Err(ToolError::InvalidArguments(format!(
-                "{path}.placeholder: must be a string"
-            )));
-        }
-    };
-    let (options, field_type) = match kind {
-        "choice" => {
-            let items: &[Value] = match raw_options {
-                Some(Value::Array(items)) => items.as_slice(),
-                None | Some(Value::Null) => &[],
-                Some(_) => {
-                    return Err(ToolError::InvalidArguments(format!(
-                        "{path}.options: 2-6 options required"
-                    )));
-                }
-            };
-            if !(2..=6).contains(&items.len()) {
-                return Err(ToolError::InvalidArguments(format!(
-                    "{path}.options: 2-6 options required"
-                )));
-            }
-            let options = parse_choice_options(&path, items, multi_select)?;
-            (
-                options,
-                if multi_select { "checkbox" } else { "radio" },
-            )
-        }
-        "confirm" => {
-            if options_forbidden(raw_options) {
-                return Err(ToolError::InvalidArguments(format!(
-                    "{path}.options: only allowed for choice questions"
-                )));
-            }
-            (
-                vec![
-                    QuestionOption::new("yes", ""),
-                    QuestionOption::new("no", ""),
-                ],
-                "confirm",
-            )
-        }
-        _ => {
-            if options_forbidden(raw_options) {
-                return Err(ToolError::InvalidArguments(format!(
-                    "{path}.options: only allowed for choice questions"
-                )));
-            }
-            (Vec::new(), "textarea")
-        }
-    };
+    let header = trimmed_text(value, "header")
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_QUESTION_HEADER_CHARS)
+        .collect::<String>();
     let mut field = QuestionField::new(id, header, field_type);
+    field.allow_custom =
+        matches!(field_type, "radio" | "checkbox") && flag("allowCustom").unwrap_or(true);
+    field.placeholder = trimmed_text(value, "placeholder").filter(|_| field_type != "confirm");
     field.options = options;
     field.required = true;
-    field.prompt = Some(question_text);
-    field.allow_custom = kind == "choice" && allow_custom;
-    field.placeholder = if kind == "confirm" { None } else { placeholder };
-    Ok(field)
+    field.prompt = Some(prompt);
+    field
 }
 
-fn parse_choice_options(
-    path: &str,
-    items: &[Value],
-    multi_select: bool,
-) -> Result<Vec<QuestionOption>, ToolError> {
+fn choice_options(value: &Value) -> Vec<QuestionOption> {
     let mut labels = HashSet::new();
-    let mut recommended_count = 0usize;
-    let mut options = Vec::with_capacity(items.len());
-    for (index, value) in items.iter().enumerate() {
-        let option_path = format!("{path}.options[{index}]");
-        let object = value.as_object().ok_or_else(|| {
-            ToolError::InvalidArguments(format!("{option_path}: must be an object"))
-        })?;
-        let label = parse_bounded_text(
-            object.get("label"),
-            &format!("{option_path}.label"),
-            1,
-            60,
-        )?;
-        if !labels.insert(label.clone()) {
-            return Err(ToolError::InvalidArguments(format!(
-                "{option_path}.label: duplicate option label"
-            )));
-        }
-        let description = parse_optional_bounded_text(
-            object.get("description"),
-            &format!("{option_path}.description"),
-            200,
-        )?;
-        let preview = parse_optional_bounded_text(
-            object.get("preview"),
-            &format!("{option_path}.preview"),
-            4000,
-        )?;
-        let recommended = parse_optional_bool(
-            object.get("recommended"),
-            &format!("{option_path}.recommended"),
-        )?
-        .unwrap_or(false);
-        if recommended {
-            recommended_count += 1;
-        }
-        let media = parse_optional_media(object.get("media"), &format!("{option_path}.media"))?;
-        options.push(QuestionOption {
-            value: label.clone(),
-            label,
-            description,
-            recommended,
-            preview,
-            media,
-            media_path: None,
-            media_missing: false,
-        });
-    }
-    if !multi_select && recommended_count > 1 {
-        return Err(ToolError::InvalidArguments(format!(
-            "{path}.options: at most one recommended option is allowed when not multiSelect"
-        )));
-    }
-    Ok(options)
-}
-
-fn is_valid_question_id(value: &str) -> bool {
-    let mut characters = value.chars();
-    let Some(first) = characters.next() else {
-        return false;
-    };
-    first.is_ascii_lowercase()
-        && value.len() <= 32
-        && characters.all(|character| {
-            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+    value
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let label = trimmed_text(option, "label")?;
+            labels.insert(label.clone()).then(|| QuestionOption {
+                value: label.clone(),
+                label,
+                description: trimmed_text(option, "description"),
+                recommended: option
+                    .get("recommended")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                preview: trimmed_text(option, "preview"),
+                media: trimmed_text(option, "media").filter(|media| is_single_reference(media)),
+                media_path: None,
+                media_missing: false,
+            })
         })
+        .collect()
 }
 
-fn parse_bounded_text(
-    value: Option<&Value>,
-    path: &str,
-    min: usize,
-    max: usize,
-) -> Result<String, ToolError> {
-    let text = value
+fn trimmed_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|text| {
-            let length = text.chars().count();
-            (min..=max).contains(&length)
-        })
-        .ok_or_else(|| {
-            ToolError::InvalidArguments(format!("{path}: {min}-{max} characters required"))
-        })?;
-    Ok(text.to_owned())
-}
-
-fn parse_optional_bounded_text(
-    value: Option<&Value>,
-    path: &str,
-    max: usize,
-) -> Result<Option<String>, ToolError> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => {
-            let text = text.trim();
-            if text.is_empty() {
-                return Ok(None);
-            }
-            if text.chars().count() > max {
-                return Err(ToolError::InvalidArguments(format!(
-                    "{path}: at most {max} characters"
-                )));
-            }
-            Ok(Some(text.to_owned()))
-        }
-        Some(_) => Err(ToolError::InvalidArguments(format!(
-            "{path}: must be a string"
-        ))),
-    }
-}
-
-fn parse_optional_bool(value: Option<&Value>, path: &str) -> Result<Option<bool>, ToolError> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(ToolError::InvalidArguments(format!(
-            "{path}: must be a boolean"
-        ))),
-    }
-}
-
-fn parse_optional_media(value: Option<&Value>, path: &str) -> Result<Option<String>, ToolError> {
-    let media = match value {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(text)) => text.trim(),
-        Some(_) => {
-            return Err(ToolError::InvalidArguments(format!(
-                "{path}: must be a single @{{...}} reference"
-            )));
-        }
-    };
-    if !is_single_reference(media) {
-        return Err(ToolError::InvalidArguments(format!(
-            "{path}: must be a single @{{...}} reference"
-        )));
-    }
-    Ok(Some(media.to_owned()))
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 fn is_single_reference(value: &str) -> bool {
-    let Some(inner) = value
+    value
         .strip_prefix("@{")
         .and_then(|rest| rest.strip_suffix('}'))
-    else {
-        return false;
-    };
-    !inner.is_empty()
-        && !inner.contains('@')
-        && !inner.contains('{')
-        && !inner.contains('}')
-        && !inner.chars().any(char::is_whitespace)
-}
-
-fn options_forbidden(raw_options: Option<&Value>) -> bool {
-    !matches!(raw_options, None | Some(Value::Null))
+        .is_some_and(|inner| {
+            !inner.is_empty()
+                && !inner
+                    .chars()
+                    .any(|character| matches!(character, '@' | '{' | '}') || character.is_whitespace())
+        })
 }
 
 fn build_request_input_result(
@@ -3037,10 +2758,6 @@ fn question_answer_value(
     })
 }
 
-#[expect(
-    dead_code,
-    reason = "member runs register these tools once the run carries the team member context"
-)]
 pub(crate) fn member_tools(
     inner: &Arc<RuntimeInner>,
     state: &Arc<SessionState>,
@@ -3207,19 +2924,6 @@ mod tests {
         }
     }
 
-    fn expect_invalid(arguments: Value, expected: &str) {
-        match parse_request_input_arguments(&arguments) {
-            Err(ToolError::InvalidArguments(message)) => {
-                assert!(
-                    message.contains(expected),
-                    "expected {expected:?} in {message:?}"
-                );
-            }
-            Err(other) => panic!("expected invalid arguments, got {other:?}"),
-            Ok(_) => panic!("expected invalid arguments"),
-        }
-    }
-
     #[test]
     fn request_input_maps_structured_questions_to_fields() {
         let parsed = parse_request_input_arguments(&structured_request()).expect("valid call");
@@ -3303,203 +3007,43 @@ mod tests {
     }
 
     #[test]
-    fn request_input_rejects_invalid_arguments_with_offending_path() {
-        expect_invalid(json!({}), "question");
-        expect_invalid(json!({"question": "   "}), "question");
-        expect_invalid(json!({"questions": "not array"}), "questions");
-        expect_invalid(
-            json!({"questions": []}),
-            "questions: 1-4 questions required",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "a", "header": "A", "question": "Q?"},
-                {"id": "b", "header": "B", "question": "Q?"},
-                {"id": "c", "header": "C", "question": "Q?"},
-                {"id": "d", "header": "D", "question": "Q?"},
-                {"id": "e", "header": "E", "question": "Q?"}
-            ]}),
-            "questions: 1-4 questions required",
-        );
-        expect_invalid(json!({"questions": ["bad"]}), "questions[0]");
-        expect_invalid(
-            json!({"questions": [{"id": "Bad", "header": "H", "question": "Q?", "type": "text"}]}),
-            "questions[0].id",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "dup", "header": "A", "question": "Q?", "type": "text"},
-                {"id": "dup", "header": "B", "question": "Q?", "type": "text"}
-            ]}),
-            "questions[1].id",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "1234567890123", "question": "Q?", "type": "text"}
-            ]}),
-            "questions[0].header",
-        );
-        expect_invalid(
-            json!({"questions": [{"id": "q", "header": "H", "question": "", "type": "text"}]}),
-            "questions[0].question",
-        );
-        expect_invalid(
-            json!({"questions": [{"id": "q", "header": "H", "question": "Q?", "type": "number"}]}),
-            "questions[0].type",
-        );
-        expect_invalid(
-            json!({"questions": [{"id": "q", "header": "H", "question": "Q?", "type": "choice"}]}),
-            "questions[0].options: 2-6 options required",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "H", "question": "Q?", "type": "choice", "options": [{"label": "Only"}]}
-            ]}),
-            "questions[0].options: 2-6 options required",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "H", "question": "Q?", "type": "text", "options": [{"label": "A"}, {"label": "B"}]}
-            ]}),
-            "questions[0].options",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "H", "question": "Q?", "type": "confirm", "options": [{"label": "A"}, {"label": "B"}]}
-            ]}),
-            "questions[0].options",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "H", "question": "Q?", "type": "choice", "options": [{"label": ""}, {"label": "B"}]}
-            ]}),
-            "questions[0].options[0].label",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "H", "question": "Q?", "type": "choice", "options": [{"label": "A"}, {"label": "A"}]}
-            ]}),
-            "questions[0].options[1].label",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "options": [{"label": "A", "description": "x".repeat(201)}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].options[0].description",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "options": [{"label": "A", "preview": "x".repeat(4001)}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].options[0].preview",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "options": [{"label": "A", "media": "not a reference"}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].options[0].media",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "options": [{"label": "A", "media": "@{a} @{b}"}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].options[0].media",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "options": [
-                        {"label": "A", "recommended": true},
-                        {"label": "B", "recommended": true}
-                    ]
-                }
-            ]}),
-            "questions[0].options",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "allowCustom": "no",
-                    "options": [{"label": "A"}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].allowCustom",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "multiSelect": "yes",
-                    "options": [{"label": "A"}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].multiSelect",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "text",
-                    "multiSelect": true
-                }
-            ]}),
-            "questions[0].multiSelect",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {
-                    "id": "q",
-                    "header": "H",
-                    "question": "Q?",
-                    "type": "choice",
-                    "options": [{"label": "A", "recommended": "yes"}, {"label": "B"}]
-                }
-            ]}),
-            "questions[0].options[0].recommended",
-        );
-        expect_invalid(
-            json!({"questions": [
-                {"id": "q", "header": "H", "question": "Q?", "type": "text", "placeholder": 4}
-            ]}),
-            "questions[0].placeholder",
-        );
+    fn request_input_repairs_loose_arguments_and_requires_question_text() {
+        let parsed = parse_request_input_arguments(&json!({"questions": [
+            {
+                "header": "A header that is far too long",
+                "question": "Pick one?",
+                "type": "text",
+                "options": [
+                    {"label": "A", "media": "not a reference"},
+                    {"label": "A"},
+                    {"label": "B"}
+                ]
+            },
+            {"id": "same", "question": "Describe?", "type": "choice"},
+            {"id": "same", "question": "Again?"}
+        ]}))
+        .expect("loose call");
+        let ids = parsed
+            .fields
+            .iter()
+            .map(|field| field.field.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["question_1", "same", "same_3"]);
+        assert_eq!(parsed.fields[0].title, "A header tha");
+        assert_eq!(parsed.fields[0].field_type, "radio");
+        assert_eq!(parsed.fields[0].options.len(), 2);
+        assert_eq!(parsed.fields[0].options[0].media, None);
+        assert_eq!(parsed.fields[1].field_type, "textarea");
+        for arguments in [
+            json!({}),
+            json!({"question": "   "}),
+            json!({"questions": [{"id": "q"}]}),
+        ] {
+            assert!(matches!(
+                parse_request_input_arguments(&arguments),
+                Err(ToolError::InvalidArguments(_))
+            ));
+        }
     }
 
     #[test]

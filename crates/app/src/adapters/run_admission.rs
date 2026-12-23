@@ -1570,7 +1570,7 @@ fn resolve_child_scope(parent: ToolScope) -> ToolScope {
     match parent {
         ToolScope::Scheduled => ToolScope::Scheduled,
         ToolScope::PromptHelp => ToolScope::PromptHelp,
-        ToolScope::Main | ToolScope::Child | ToolScope::Temporary => ToolScope::Child,
+        ToolScope::Main | ToolScope::Child => ToolScope::Child,
         _ => ToolScope::Child,
     }
 }
