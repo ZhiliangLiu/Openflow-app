@@ -80,7 +80,8 @@ const QUOTATION_MARKS: [(&str, &str); 5] = [
     ("「", "」"),
     ("『", "』"),
 ];
-const SHORT_VISUAL_TASK_CHARACTERS: usize = 4;
+const FRAME_SENTENCE_PLACEHOLDERS: [&str; 2] = ["Shot N", "S.SS"];
+const SHORT_VISUAL_TASK_LENGTH: usize = 4;
 
 pub(crate) fn prompt_help_row<'a>(
     snapshot: &'a project_model::SemanticSnapshot,
@@ -3210,7 +3211,12 @@ fn unquoted_prose(text: &str) -> String {
             let spans_lines = prose
                 .get(body..end)
                 .is_some_and(|quoted| quoted.contains('\n'));
-            if open == close && spans_lines {
+            let follows_digit = prose
+                .get(..start)
+                .is_some_and(|before| {
+                    before.ends_with(|character: char| character.is_ascii_digit())
+                });
+            if open == close && (spans_lines || follows_digit) {
                 cursor = body;
                 continue;
             }
@@ -3324,14 +3330,23 @@ fn frame_sentence_diagnostic(
         .lines()
         .nth(1)
         .is_some_and(|line| line.trim().is_empty());
-    if prompt.starts_with(opening) && followed_by_blank_line {
+    let first_line = prompt.lines().next().unwrap_or_default();
+    let has_placeholder = FRAME_SENTENCE_PLACEHOLDERS
+        .iter()
+        .any(|placeholder| first_line.contains(placeholder));
+    if prompt.starts_with(opening) && followed_by_blank_line && !has_placeholder {
         return None;
     }
+    let replacement = if sentence.contains("S.SS") {
+        " Replace N with the number of the final shot and S.SS with the exact duration in seconds."
+    } else {
+        ""
+    };
     Some(prompt_rule_diagnostic(
         "app.prompt_help_frame_line",
         "error",
         format!(
-            "The node has a frame input, so the prompt must start with this sentence, followed by one empty line: {sentence}"
+            "The node has a frame input, so the prompt must start with this sentence, followed by one empty line: {sentence}{replacement}"
         ),
         sentence,
         None,
@@ -3446,6 +3461,15 @@ fn reference_order_diagnostics(
     diagnostics
 }
 
+fn is_short_visual_task(task: &str) -> bool {
+    let length = if task.chars().any(is_cjk) {
+        task.chars().count()
+    } else {
+        task.split_whitespace().count()
+    };
+    length <= SHORT_VISUAL_TASK_LENGTH
+}
+
 fn visual_task_diagnostics(
     prompt: &str,
     prose: &str,
@@ -3460,10 +3484,10 @@ fn visual_task_diagnostics(
                     .get(*start..*start + task.len())
                     .is_none_or(|text| !text.trim().is_empty())
             })?;
-            let severity = if task.chars().count() > SHORT_VISUAL_TASK_CHARACTERS {
-                "error"
-            } else {
+            let severity = if is_short_visual_task(task) {
                 "warning"
+            } else {
+                "error"
             };
             Some(prompt_rule_diagnostic(
                 "app.prompt_help_visual_task",
@@ -4303,6 +4327,7 @@ pub(crate) async fn freeze_prompt_help_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builtin_assets::find_builtin_skill;
     use agent::{PromptDecision, PromptDecisionView, SessionMessage, ToolCallView};
 
     fn pack_input() -> PromptHelpPackInput {
@@ -5055,19 +5080,30 @@ mod tests {
 
     #[test]
     fn format_rules_survive_budget_pressure_as_a_protected_section() {
-        let mut input = pack_input();
-        input.format_rules =
-            format_rules_section(GenerationKind::Video, "", "MiniMax-H3", "studio");
-        input.references[0].description = Some("r".repeat(70_000));
-        input.templates[0].body = "t".repeat(70_000);
-        let text = build_prompt_help_pack(&input).text;
-        let body = input.format_rules.expect("format rules").body;
-        assert!(text.len() <= PROMPT_HELP_CONTEXT_BYTE_LIMIT);
-        assert!(text.contains("[truncated]"));
-        assert!(text.contains(&format!(
-            "</skill>\n<format_rules reference=\"{MINIMAX_H3_FORMAT}\" scope=\"builtin\">\n{}\n</format_rules>\n",
-            escape_text(body)
-        )));
+        for model in ["MiniMax-H3", "Seedance-2.0"] {
+            let mut input = pack_input();
+            input.skill_body = find_builtin_skill("video-prompting")
+                .expect("video prompting skill")
+                .content
+                .to_owned();
+            input.format_rules = format_rules_section(GenerationKind::Video, "", model, "studio");
+            let rules = input.format_rules.expect("format rules");
+            let section = format!(
+                "</skill>\n<format_rules reference=\"{}\" scope=\"builtin\">\n{}\n</format_rules>\n",
+                rules.reference,
+                escape_text(rules.body)
+            );
+            input.references[0].description = Some("r".repeat(20_000));
+            let text = build_prompt_help_pack(&input).text;
+            assert!(text.contains(&section), "{model}");
+            assert!(!text.contains("<omitted_sections>"), "{model}");
+            input.references[0].description = Some("r".repeat(70_000));
+            input.templates[0].body = "t".repeat(70_000);
+            let text = build_prompt_help_pack(&input).text;
+            assert!(text.len() <= PROMPT_HELP_CONTEXT_BYTE_LIMIT, "{model}");
+            assert!(text.contains("[truncated]"), "{model}");
+            assert!(text.contains(&section), "{model}");
+        }
     }
 
     fn storyboard_row(visual_task: &str) -> StoryboardRow {
@@ -5201,6 +5237,10 @@ mod tests {
         );
     }
 
+    fn filled_frame_sentence(sentence: &str) -> String {
+        sentence.replace("Shot N", "Shot 2").replace("S.SS", "6.00")
+    }
+
     #[test]
     fn frame_sentences_match_the_format_file_and_the_bound_frames() {
         let format = format_rule_for_prompt_help(MINIMAX_H3_FORMAT).expect("format rules");
@@ -5210,6 +5250,7 @@ mod tests {
             (false, true, LAST_FRAME_SENTENCE),
         ] {
             assert!(format.contains(sentence), "{sentence}");
+            let sentence = filled_frame_sentence(sentence);
             let rules = prompt_rules("MiniMax-H3", first_frame, last_frame);
             let prompt = format!("{sentence}\n\n{PLAIN_BODY}");
             assert_eq!(found_codes(&prompt, &rules, None), no_findings(), "{sentence}");
@@ -5229,7 +5270,24 @@ mod tests {
                     .contains(&finding("frame_line", "error"))
             );
         }
-        let other_frames = format!("{LAST_FRAME_SENTENCE}\n\n{PLAIN_BODY}");
+        for (first_frame, sentence) in [(true, BOTH_FRAMES_SENTENCE), (false, LAST_FRAME_SENTENCE)]
+        {
+            let rules = prompt_rules("MiniMax-H3", first_frame, true);
+            for unfilled in [
+                sentence.replace("Shot N", "Shot 2"),
+                sentence.replace("S.SS", "6.00"),
+            ] {
+                let diagnostics =
+                    check_prompt_rules(&format!("{unfilled}\n\n{PLAIN_BODY}"), &rules, None);
+                assert_eq!(diagnostics.len(), 1, "{unfilled}");
+                assert_eq!(diagnostics[0].code(), "app.prompt_help_frame_line");
+                assert!(diagnostics[0].message().contains("Replace N"));
+            }
+        }
+        let other_frames = format!(
+            "{}\n\n{PLAIN_BODY}",
+            filled_frame_sentence(LAST_FRAME_SENTENCE)
+        );
         assert_eq!(
             found_codes(&other_frames, &prompt_rules("MiniMax-H3", true, true), None),
             [finding("frame_line", "error")]
@@ -5270,6 +5328,10 @@ mod tests {
         assert_eq!(
             found_codes("a 5\" gap\n她站着 \"still\"", &omni, None),
             [finding("english_body", "error")]
+        );
+        assert_eq!(
+            found_codes("A 5\" tall sign reads \"营业中\".", &omni, None),
+            no_findings()
         );
     }
 
@@ -5352,6 +5414,12 @@ mod tests {
             ("看懂她在等人", "雨夜，她抬头。", None),
             ("末班车走了", "她说：“末班车走了。”", None),
             ("等人", "她在等人。", Some("warning")),
+            ("She waits", "Rain. She waits by the door.", Some("warning")),
+            (
+                "We understand she is waiting for him",
+                "Rain. We understand she is waiting for him.",
+                Some("error"),
+            ),
             ("", "她在等人。", None),
             ("—", "雨夜 — 她抬头。", None),
         ] {
