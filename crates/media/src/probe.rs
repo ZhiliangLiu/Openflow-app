@@ -77,6 +77,11 @@ impl ConcatSegment {
         self.end_ms().saturating_sub(self.trim_start_ms)
     }
 
+    fn picture_end_ms(&self) -> u64 {
+        self.end_ms()
+            .max(self.trim_start_ms.saturating_add(MIN_PICTURE_WINDOW_MS))
+    }
+
     fn frame_count(&self, fps: u32) -> u64 {
         let scaled = self
             .effective_duration_ms()
@@ -85,6 +90,7 @@ impl ConcatSegment {
     }
 }
 
+const MIN_PICTURE_WINDOW_MS: u64 = 100;
 const TITLE_CARD_DURATION_MIN: f64 = 0.5;
 const TITLE_CARD_DURATION_MAX: f64 = 60.0;
 const TITLE_CARD_FADE_MAX: f64 = 3.0;
@@ -920,11 +926,10 @@ pub fn build_assembled_film_ffmpeg_args(
         let mut concat_inputs = String::new();
         for (index, segment) in segments.iter().enumerate() {
             let start_s = trim_boundary_seconds(segment.trim_start_ms);
-            let end_s = trim_boundary_seconds(segment.end_ms());
+            let end_s = trim_boundary_seconds(segment.picture_end_ms());
             let frame_count = segment.frame_count(safe_fps);
-            let duration_s = frame_count as f64 / f64::from(safe_fps);
             filter_parts.push(format!(
-                "[{index}:v]trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,fps={safe_fps},scale={safe_width}:{safe_height}:force_original_aspect_ratio=decrease,pad={safe_width}:{safe_height}:(ow-iw)/2:(oh-ih)/2,tpad=stop_mode=clone:stop_duration={duration_s:.3},trim=end_frame={frame_count},setsar=1[v{index}]"
+                "[{index}:v]tpad=stop_mode=clone:stop_duration={end_s:.4},trim=start={start_s:.4}:end={end_s:.4},tpad=stop_mode=clone:stop_duration={end_s:.4},setpts=PTS-STARTPTS,fps={safe_fps},scale={safe_width}:{safe_height}:force_original_aspect_ratio=decrease,pad={safe_width}:{safe_height}:(ow-iw)/2:(oh-ih)/2,trim=end_frame={frame_count},setsar=1[v{index}]"
             ));
             concat_inputs.push_str(&format!("[v{index}]"));
         }
@@ -941,7 +946,7 @@ pub fn build_assembled_film_ffmpeg_args(
             let duration_s = segment.frame_count(safe_fps) as f64 / f64::from(safe_fps);
             match input {
                 Some(input) => filter_parts.push(format!(
-                    "[{input}:a]atrim=start={start_s:.4}:end={end_s:.4},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_dur={duration_s:.3},atrim=duration={duration_s:.3}[a{index}]"
+                    "[{input}:a]apad=whole_dur={end_s:.4},atrim=start={start_s:.4}:end={end_s:.4},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_dur={duration_s:.3},atrim=duration={duration_s:.3}[a{index}]"
                 )),
                 None => filter_parts.push(format!(
                     "aevalsrc=0|0:d={duration_s:.3}:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a{index}]"
@@ -1694,12 +1699,12 @@ mod tests {
         for profile in [AssembledFilmProfile::Export, AssembledFilmProfile::Preview] {
             let graph = filter_graph(std::slice::from_ref(&segment), profile);
             assert!(
-                graph.contains("[0:v]trim=start=0.9995:end=3.4995,setpts=PTS-STARTPTS,fps=24"),
+                graph.contains("trim=start=0.9995:end=3.4995,tpad=stop_mode=clone:stop_duration=3.4995,setpts=PTS-STARTPTS,fps=24"),
                 "{graph}"
             );
             assert!(graph.contains("trim=end_frame=60"), "{graph}");
             assert!(
-                graph.contains("[0:a]atrim=start=0.9995:end=3.4995,asetpts=PTS-STARTPTS"),
+                graph.contains("[0:a]apad=whole_dur=3.4995,atrim=start=0.9995:end=3.4995,asetpts=PTS-STARTPTS"),
                 "{graph}"
             );
             assert!(
@@ -1722,6 +1727,25 @@ mod tests {
             let start = trim_boundary_seconds(rounded_ms);
             assert!(start > 0.0 && start <= second_frame, "{fps} fps");
         }
+    }
+
+    #[test]
+    fn trims_past_the_last_picture_or_shorter_than_a_source_frame_keep_a_picture() {
+        let mut segment = video_segment("shot_01.mp4", 5000, ConcatAudio::Source);
+        segment.trim_start_ms = 4900;
+        segment.trim_end_ms = Some(4942);
+        let graph = filter_graph(&[segment], AssembledFilmProfile::Export);
+        assert!(
+            graph.starts_with(
+                "[0:v]tpad=stop_mode=clone:stop_duration=4.9995,trim=start=4.8995:end=4.9995,"
+            ),
+            "{graph}"
+        );
+        assert!(graph.contains("trim=end_frame=1,"), "{graph}");
+        assert!(
+            graph.contains("[0:a]apad=whole_dur=4.9415,atrim=start=4.8995:end=4.9415,"),
+            "{graph}"
+        );
     }
 
     #[test]
@@ -1756,7 +1780,7 @@ mod tests {
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
-                .is_some_and(|value| value.contains("[0:a]atrim=start=0.0000:end=2.9995"))
+                .is_some_and(|value| value.contains("[0:a]apad=whole_dur=2.9995,atrim=start=0.0000:end=2.9995"))
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
@@ -1931,7 +1955,7 @@ mod tests {
             "-i",
             "shot_01.mp4",
             "-filter_complex",
-            "[0:v]trim=start=0.0000:end=0.9995,setpts=PTS-STARTPTS,fps=24,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,tpad=stop_mode=clone:stop_duration=1.000,trim=end_frame=24,setsar=1[v0];[v0]concat=n=1:v=1:a=0[vout];aevalsrc=0|0:d=1.000:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[aout]",
+            "[0:v]tpad=stop_mode=clone:stop_duration=0.9995,trim=start=0.0000:end=0.9995,tpad=stop_mode=clone:stop_duration=0.9995,setpts=PTS-STARTPTS,fps=24,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,trim=end_frame=24,setsar=1[v0];[v0]concat=n=1:v=1:a=0[vout];aevalsrc=0|0:d=1.000:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[aout]",
             "-map",
             "[vout]",
             "-map",
@@ -1967,11 +1991,11 @@ mod tests {
         );
         assert!(args.iter().any(|arg| {
             arg.to_str()
-                .is_some_and(|value| value.contains("[0:a]atrim=start=0.0000:end=1.9995"))
+                .is_some_and(|value| value.contains("[0:a]apad=whole_dur=1.9995,atrim=start=0.0000:end=1.9995"))
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
-                .is_some_and(|value| value.contains("[1:a]atrim=start=0.0000:end=0.9995"))
+                .is_some_and(|value| value.contains("[1:a]apad=whole_dur=0.9995,atrim=start=0.0000:end=0.9995"))
         }));
         assert_eq!(
             args.iter().filter(|arg| arg.to_str() == Some("-i")).count(),

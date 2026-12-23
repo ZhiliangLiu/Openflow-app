@@ -141,7 +141,7 @@ pub enum TrimStep {
     Milliseconds(i64),
 }
 
-pub fn frames_to_ms(frames: u64, fps: u32) -> u64 {
+fn frames_to_ms(frames: u64, fps: u32) -> u64 {
     let fps = u64::from(fps.max(1));
     (frames.saturating_mul(1000) + fps / 2) / fps
 }
@@ -160,7 +160,7 @@ impl TrimStep {
 
 impl ClipTrimOverride {
     pub fn stepped(self, edge: TrimEdge, step: TrimStep, full_ms: u64, fps: u32) -> Self {
-        let one_frame = frames_to_ms(1, fps);
+        let one_frame = 1000u64.div_ceil(u64::from(fps.max(1)));
         let end = self.trim_end_ms.unwrap_or(full_ms).min(full_ms);
         match edge {
             TrimEdge::Start => Self {
@@ -471,6 +471,24 @@ mod tests {
         assert_eq!(trim.trim_end_ms, Some(900));
         trim = trim.stepped(TrimEdge::End, TrimStep::Milliseconds(100), 1_000, 24);
         assert_eq!(trim.trim_end_ms, None);
+    }
+
+    #[test]
+    fn trim_limits_keep_a_whole_frame_when_frame_times_round_down() {
+        let five_frames =
+            ClipTrimOverride::default().stepped(TrimEdge::End, TrimStep::Frames(-25), 1_000, 30);
+        assert_eq!(five_frames.trim_end_ms, Some(167));
+        let last_frame =
+            five_frames.stepped(TrimEdge::Start, TrimStep::Milliseconds(5_000), 1_000, 30);
+        assert_eq!(last_frame.trim_start_ms, 133);
+        let one_frame = ClipTrimOverride {
+            trim_start_ms: 0,
+            trim_end_ms: Some(42),
+        };
+        assert_eq!(
+            one_frame.stepped(TrimEdge::Start, TrimStep::Frames(1), u64::MAX, 24),
+            one_frame
+        );
     }
 
     #[test]

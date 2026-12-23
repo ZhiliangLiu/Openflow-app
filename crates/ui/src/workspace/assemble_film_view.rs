@@ -38,9 +38,7 @@ use crate::i18n::localize_error;
 use crate::layout::HeightClass;
 use crate::shell::menu_and_window::OpenSettings;
 use crate::state::{AppState, AppStateEvent};
-use crate::workspace::assemble_film::{
-    AssembleFilmState, ClipTrimOverride, TrimEdge, TrimStep, frames_to_ms,
-};
+use crate::workspace::assemble_film::{AssembleFilmState, ClipTrimOverride, TrimEdge, TrimStep};
 
 const ASSEMBLE_THUMBNAIL_WIDTH: Pixels = px(64.);
 const ASSEMBLE_MEDIA_ASPECT: f32 = 16.0 / 9.0;
@@ -1370,12 +1368,14 @@ impl AssembleFilmPanel {
                     })),
             );
         }
-        if clip.suggested_head_trim_frames > 0 && trim.trim_start_ms == 0 {
+        let suggestion = trim.stepped(
+            TrimEdge::Start,
+            TrimStep::Frames(i64::from(clip.suggested_head_trim_frames)),
+            full_ms.unwrap_or(u64::MAX),
+            fps,
+        );
+        if clip.suggested_head_trim_frames > 0 && trim.trim_start_ms == 0 && suggestion != trim {
             let suggestion_clip = clip.clone();
-            let suggestion = ClipTrimOverride {
-                trim_start_ms: frames_to_ms(u64::from(clip.suggested_head_trim_frames), fps),
-                ..trim
-            };
             summary = summary.child(
                 button("suggestion", cx)
                     .label(t!("assemble_film.trim.duplicate_frame").to_string())
