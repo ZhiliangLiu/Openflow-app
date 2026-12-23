@@ -139,7 +139,7 @@ Plugin prompt sections, request context, and plugin context items count toward t
 
 Plugins with **Panels and actions** add host-rendered declarative controls in three slots. Plugin panels cannot inject HTML, scripts, styles, or arbitrary URLs.
 
-- **Sidebar pages**: Plugin sidebar pages appear as icon buttons in the conversation header; hovering shows `<title> (from <plugin>)`. Selecting one opens a panel above the conversation with the page title, `From <plugin>`, and a `Close plugin panel` button; selecting the header button again closes it.
+- **Sidebar pages**: Plugin sidebar pages appear as toggle chips labeled with the page title in the conversation header; hovering shows `<title> (from <plugin>)`. Selecting one opens a panel above the conversation with the page title, `From <plugin>`, and a `Close plugin panel` button; selecting the header toggle again closes it.
 - **Composer accessories**: Plugin accessories render in a wrapping row at the top of the composer frame, above your text field. While loading they show `Checking with plugins…`; an empty accessory shows `This plugin panel has no content yet.`; a failed render shows `Plugin surface unavailable` with a `Retry` action.
 - **Message actions**: Each plugin message action adds an icon-only button to the message's action row alongside the host controls, with the tooltip `<title> (from <plugin>)` and the title as its accessible label. Selecting it opens the plugin panel above the conversation; selecting it again or using `Close plugin panel` closes it.
 
