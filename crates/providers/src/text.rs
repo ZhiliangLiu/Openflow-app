@@ -12,7 +12,7 @@ use types::CancellationToken;
 use url::{Host, Url};
 
 use crate::contracts::*;
-use crate::text_config::{ModelCompat, model_compat};
+use crate::text_config::{ModelCompat, model_compat_for_config};
 
 const DEFAULT_MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
 const DEFAULT_MAX_REQUEST_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
@@ -54,7 +54,7 @@ pub(crate) async fn stream(
     request.tools = portable_tools(request.tools);
     let limits = model_limits(&client.config.id, &model);
     let reasoning = model_reasoning(&client.config.id, &model, client.config.protocol);
-    let compat = model_compat(&client.config.id, &model.id, client.config.protocol);
+    let compat = model_compat_for_config(&client.config, &model.id);
     let mut files = deepseek_endpoint(&client.config, client.allow_loopback_deepseek)
         .map(|endpoint| DeepSeekFiles::new(client.config.protocol, endpoint));
     if files.is_some() {
@@ -655,7 +655,7 @@ fn apply_chat_thinking(
     let format = compat.thinking_format.as_deref();
     if level == ThinkingLevel::Off {
         match format {
-            Some("deepseek") => {
+            Some("deepseek" | "ant-ling") => {
                 body.insert("thinking".to_owned(), json!({ "type": "disabled" }));
             }
             Some("zai") => {
@@ -694,7 +694,7 @@ fn apply_chat_thinking(
         return;
     };
     match format {
-        Some("deepseek") => {
+        Some("deepseek" | "ant-ling") => {
             body.insert("thinking".to_owned(), json!({ "type": "enabled" }));
             if compat.supports_reasoning_effort {
                 body.insert("reasoning_effort".to_owned(), Value::String(wire));
@@ -3948,6 +3948,65 @@ mod tests {
         .unwrap();
         assert_eq!(high.get("reasoning"), Some(&json!({ "effort": "high" })));
         assert!(high.get("include").is_some());
+    }
+
+    fn catalog_body(
+        provider_id: &str,
+        api_url: &str,
+        protocol: Protocol,
+        model_id: &str,
+        level: ThinkingLevel,
+    ) -> Value {
+        let model = ModelConfig::new(model_id, model_id);
+        let config = ProviderConfig::new(provider_id, Url::parse(api_url).unwrap(), protocol)
+            .with_models(vec![model.clone()]);
+        build_body(
+            &config,
+            &TextRequest::new(model_id, Vec::new()).with_thinking_level(Some(level)),
+            &model_limits(provider_id, &model),
+            &model_reasoning(provider_id, &model, protocol),
+            &model_compat_for_config(&config, model_id),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deepseek_flash_requests_carry_the_selected_effort() {
+        for model_id in ["deepseek-v4.1-flash", "deepseek-flash"] {
+            for (level, effort) in [(ThinkingLevel::Low, "low"), (ThinkingLevel::High, "high")] {
+                let body = catalog_body(
+                    "deepseek",
+                    "https://api.deepseek.com/v1",
+                    Protocol::OpenAiCompletions,
+                    model_id,
+                    level,
+                );
+                assert_eq!(body["thinking"], json!({ "type": "enabled" }), "{model_id}");
+                assert_eq!(body["reasoning_effort"], effort, "{model_id}");
+            }
+        }
+    }
+
+    #[test]
+    fn openai_responses_off_sends_the_none_effort_except_for_copilot() {
+        let openai = catalog_body(
+            "openai",
+            "https://api.openai.com/v1",
+            Protocol::OpenAiResponses,
+            "gpt-5.4",
+            ThinkingLevel::Off,
+        );
+        assert_eq!(openai["reasoning"], json!({ "effort": "none" }));
+
+        let copilot = catalog_body(
+            "github-copilot",
+            "https://api.githubcopilot.com",
+            Protocol::OpenAiResponses,
+            "gpt-6-luna",
+            ThinkingLevel::Off,
+        );
+        assert_no_thinking_fields(&copilot, "copilot responses off");
     }
 
     #[test]

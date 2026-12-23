@@ -246,6 +246,28 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_flash_exposes_the_low_choice_and_pro_does_not() {
+        let config = provider("deepseek", Vec::new());
+        for (model_id, has_low) in [
+            ("deepseek-v4.1-flash", true),
+            ("deepseek-flash", true),
+            ("deepseek-v4-pro", false),
+        ] {
+            let model = ModelConfig::new(model_id, "DeepSeek");
+            let parameters = descriptors_for_model(&config, &model);
+            let thinking = parameters
+                .iter()
+                .find(|descriptor| descriptor.id == "thinking")
+                .expect("thinking parameter");
+            assert_eq!(
+                thinking.choices.iter().any(|choice| choice == "low"),
+                has_low,
+                "{model_id}"
+            );
+        }
+    }
+
+    #[test]
     fn omits_thinking_when_reasoning_is_disabled() {
         let config = provider("acme", Vec::new());
         let model = ModelConfig::new("deepseek-v4.1-flash", "DeepSeek")

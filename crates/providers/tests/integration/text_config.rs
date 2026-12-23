@@ -45,8 +45,6 @@ fn model_limits_follow_config_then_table_then_catalog() {
     let zero = ModelConfig::new("local-model", "Local").with_output_limits(Some(0), None);
     assert_eq!(model_limits("local", &zero), ModelLimits::new(0, 0));
 
-    // The curated table still precedes per-provider catalog values, so models
-    // that already have curated limits keep the window they had before.
     let shared = ModelConfig::new("gpt-5.4", "GPT");
     for provider in ["openai", "cloudflare-ai-gateway", "github-copilot", "opencode"] {
         assert_eq!(
@@ -130,6 +128,35 @@ fn unknown_reasoning_defaults_to_off_low_medium_high() {
             .contains_key(&ThinkingLevel::Off)
     );
     assert!(!reasoning.force_adaptive_thinking);
+}
+
+#[test]
+fn deepseek_flash_inherits_low_while_pro_omits_it() {
+    for (model_id, has_low) in [
+        ("deepseek-flash", true),
+        ("deepseek-v4.1-flash", true),
+        ("deepseek-v4-pro", false),
+    ] {
+        let model = ModelConfig::new(model_id, "DeepSeek");
+        let reasoning = model_reasoning("deepseek", &model, Protocol::OpenAiCompletions);
+        assert_eq!(
+            reasoning.levels.contains(&ThinkingLevel::Low),
+            has_low,
+            "{model_id}"
+        );
+        assert_eq!(
+            reasoning
+                .wire_values
+                .get(&ThinkingLevel::Low)
+                .map(String::as_str),
+            has_low.then_some("low"),
+            "{model_id}"
+        );
+        assert!(
+            reasoning.levels.contains(&ThinkingLevel::High),
+            "{model_id}"
+        );
+    }
 }
 
 #[test]

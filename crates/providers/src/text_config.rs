@@ -29,21 +29,31 @@ pub struct ModelCompat {
 }
 
 pub fn model_compat(provider_id: &str, model_id: &str, protocol: Protocol) -> ModelCompat {
+    model_compat_with_url(provider_id, model_id, protocol, None)
+}
+
+pub(crate) fn model_compat_for_config(config: &ProviderConfig, model_id: &str) -> ModelCompat {
+    model_compat_with_url(&config.id, model_id, config.protocol, Some(&config.api_url))
+}
+
+fn model_compat_with_url(
+    provider_id: &str,
+    model_id: &str,
+    protocol: Protocol,
+    api_url: Option<&url::Url>,
+) -> ModelCompat {
     let api = protocol.as_str();
-    let entry = CATALOG
-        .iter()
-        .find(|entry| {
-            entry.id == model_id
-                && entry.provider.eq_ignore_ascii_case(provider_id)
-                && entry.api == api
+    let detected = detect_compat(provider_id, api_url, protocol);
+    let find_entry = |provider: &str, id: &str| {
+        CATALOG.iter().find(|entry| {
+            entry.id == id && entry.provider.eq_ignore_ascii_case(provider) && entry.api == api
         })
+    };
+    let entry = find_entry(provider_id, model_id)
+        .or_else(|| find_entry(api_url.and_then(canonical_provider)?, model_id))
         .or_else(|| {
             let (prefix, suffix) = model_id.split_once('/')?;
-            CATALOG.iter().find(|entry| {
-                entry.id == suffix
-                    && entry.provider.eq_ignore_ascii_case(prefix)
-                    && entry.api == api
-            })
+            find_entry(prefix, suffix)
         })
         .or_else(|| {
             CATALOG.iter().find(|entry| {
@@ -60,25 +70,103 @@ pub fn model_compat(provider_id: &str, model_id: &str, protocol: Protocol) -> Mo
                     && entry.requires_reasoning_content_on_assistant_messages
             })
         });
-    if let Some(entry) = entry {
-        return ModelCompat {
-            max_tokens_field: entry
-                .max_tokens_field
-                .clone()
-                .unwrap_or_else(|| "max_tokens".to_owned()),
-            supports_reasoning_effort: entry.supports_reasoning_effort,
-            requires_reasoning_content_on_assistant_messages: entry
-                .requires_reasoning_content_on_assistant_messages,
-            thinking_format: entry.thinking_format.clone(),
-            supports_usage_in_streaming: entry.supports_usage_in_streaming,
-            force_adaptive_thinking: entry.force_adaptive_thinking,
-        };
+    let Some(entry) = entry else {
+        return detected;
+    };
+    ModelCompat {
+        max_tokens_field: entry
+            .max_tokens_field
+            .clone()
+            .unwrap_or(detected.max_tokens_field),
+        supports_reasoning_effort: entry
+            .supports_reasoning_effort
+            .unwrap_or(detected.supports_reasoning_effort),
+        requires_reasoning_content_on_assistant_messages: entry
+            .requires_reasoning_content_on_assistant_messages
+            || detected.requires_reasoning_content_on_assistant_messages,
+        thinking_format: entry
+            .thinking_format
+            .clone()
+            .map(|format| {
+                if format == "ant-ling" {
+                    "deepseek".to_owned()
+                } else {
+                    format
+                }
+            })
+            .or(detected.thinking_format),
+        supports_usage_in_streaming: entry.supports_usage_in_streaming,
+        force_adaptive_thinking: entry.force_adaptive_thinking,
     }
+}
+
+fn canonical_provider(api_url: &url::Url) -> Option<&'static str> {
+    let host = api_url.host_str()?.to_ascii_lowercase();
+    if host == "deepseek.com" || host.ends_with(".deepseek.com") {
+        return Some("deepseek");
+    }
+    [
+        ("api.z.ai", "zai"),
+        ("open.bigmodel.cn", "zai-coding-cn"),
+        ("api.together.ai", "together"),
+        ("api.together.xyz", "together"),
+        ("api.moonshot.cn", "moonshotai-cn"),
+        ("api.moonshot.", "moonshotai"),
+        ("openrouter.ai", "openrouter"),
+        ("gateway.ai.cloudflare.com", "cloudflare-ai-gateway"),
+        ("integrate.api.nvidia.com", "nvidia"),
+        ("api.ant-ling.com", "ant-ling"),
+        ("api.x.ai", "xai"),
+    ]
+    .into_iter()
+    .find(|(pattern, _)| host.contains(*pattern))
+    .map(|(_, provider)| provider)
+}
+
+fn detect_compat(provider_id: &str, api_url: Option<&url::Url>, protocol: Protocol) -> ModelCompat {
+    let canonical = api_url.and_then(canonical_provider);
+    let is_provider =
+        |id: &str| provider_id.eq_ignore_ascii_case(id) || canonical.is_some_and(|name| name == id);
+    let is_deepseek = is_provider("deepseek");
+    let is_zai = is_provider("zai") || is_provider("zai-coding-cn");
+    let is_together = is_provider("together");
+    let is_moonshot = is_provider("moonshotai") || is_provider("moonshotai-cn");
+    let is_openrouter = is_provider("openrouter");
+    let is_cloudflare_ai_gateway = is_provider("cloudflare-ai-gateway");
+    let is_nvidia = is_provider("nvidia");
+    let is_ant_ling = is_provider("ant-ling");
+    let is_grok = is_provider("xai");
+    let is_github_copilot = is_provider("github-copilot");
+    let (supports_reasoning_effort, requires_reasoning_content, thinking_format) = match protocol {
+        Protocol::OpenAiCompletions => (
+            !is_grok
+                && !is_zai
+                && !is_moonshot
+                && !is_together
+                && !is_cloudflare_ai_gateway
+                && !is_nvidia
+                && !is_ant_ling,
+            is_deepseek,
+            if is_deepseek || is_ant_ling {
+                Some("deepseek")
+            } else if is_zai {
+                Some("zai")
+            } else if is_together {
+                Some("together")
+            } else if is_openrouter {
+                Some("openrouter")
+            } else {
+                None
+            },
+        ),
+        Protocol::OpenAiResponses => (!is_github_copilot, false, None),
+        Protocol::AnthropicMessages => (false, false, None),
+    };
     ModelCompat {
         max_tokens_field: "max_tokens".to_owned(),
-        supports_reasoning_effort: false,
-        requires_reasoning_content_on_assistant_messages: false,
-        thinking_format: None,
+        supports_reasoning_effort,
+        requires_reasoning_content_on_assistant_messages: requires_reasoning_content,
+        thinking_format: thinking_format.map(str::to_owned),
         supports_usage_in_streaming: true,
         force_adaptive_thinking: false,
     }
@@ -103,7 +191,7 @@ struct CatalogEntry {
     #[serde(default)]
     max_tokens_field: Option<String>,
     #[serde(default)]
-    supports_reasoning_effort: bool,
+    supports_reasoning_effort: Option<bool>,
     #[serde(default)]
     requires_reasoning_content_on_assistant_messages: bool,
     #[serde(default)]
@@ -687,6 +775,7 @@ mod tests {
             Protocol::OpenAiCompletions,
         );
         assert!(deepseek.requires_reasoning_content_on_assistant_messages);
+        assert!(deepseek.supports_reasoning_effort);
         assert_eq!(deepseek.thinking_format.as_deref(), Some("deepseek"));
 
         let openrouter = crate::model_compat(
@@ -701,9 +790,167 @@ mod tests {
         assert!(!unknown.requires_reasoning_content_on_assistant_messages);
         assert_eq!(unknown.thinking_format, None);
         assert_eq!(unknown.max_tokens_field, "max_tokens");
-        assert!(!unknown.supports_reasoning_effort);
+        assert!(unknown.supports_reasoning_effort);
         assert!(unknown.supports_usage_in_streaming);
         assert!(!unknown.force_adaptive_thinking);
+    }
+
+    fn inherited_levels(provider_id: &str, model_id: &str) -> Vec<ThinkingLevel> {
+        model_reasoning(
+            provider_id,
+            &ModelConfig::new(model_id, model_id),
+            Protocol::OpenAiCompletions,
+        )
+        .levels
+    }
+
+    fn compat_at(
+        provider_id: &str,
+        api_url: &str,
+        model_id: &str,
+        protocol: Protocol,
+    ) -> ModelCompat {
+        let config = ProviderConfig::new(provider_id, url::Url::parse(api_url).unwrap(), protocol);
+        model_compat_for_config(&config, model_id)
+    }
+
+    #[test]
+    fn deepseek_flash_offers_low_thinking_and_pro_does_not() {
+        for model_id in ["deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-pro"] {
+            let compat = model_compat("deepseek", model_id, Protocol::OpenAiCompletions);
+            assert!(compat.supports_reasoning_effort, "{model_id}");
+            assert!(
+                compat.requires_reasoning_content_on_assistant_messages,
+                "{model_id}"
+            );
+            assert_eq!(
+                compat.thinking_format.as_deref(),
+                Some("deepseek"),
+                "{model_id}"
+            );
+        }
+        for model_id in [
+            "deepseek-flash",
+            "deepseek-v4.1-flash",
+            "deepseek-v4-1-flash-260910",
+            "deepseek-v4-flash-ga-260731",
+            "deepseek-v4-flash-260425",
+        ] {
+            assert!(
+                inherited_levels("deepseek", model_id).contains(&ThinkingLevel::Low),
+                "{model_id}"
+            );
+        }
+        for model_id in [
+            "deepseek-v4-pro",
+            "deepseek-v4-pro-ga-260813",
+            "deepseek-v4-pro-260425",
+        ] {
+            let levels = inherited_levels("deepseek", model_id);
+            assert!(!levels.contains(&ThinkingLevel::Low), "{model_id}");
+            assert!(levels.contains(&ThinkingLevel::High), "{model_id}");
+        }
+        for model_id in ["deepseek/deepseek-flash", "deepseek/deepseek-v4.1-flash"] {
+            let compat = model_compat("openrouter", model_id, Protocol::OpenAiCompletions);
+            assert_eq!(
+                compat.thinking_format.as_deref(),
+                Some("openrouter"),
+                "{model_id}"
+            );
+            assert!(
+                inherited_levels("openrouter", model_id).contains(&ThinkingLevel::Low),
+                "{model_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_reasoning_effort_support_is_explicit_for_openai_protocols() {
+        assert!(!CATALOG.is_empty());
+        for entry in CATALOG.iter() {
+            assert_eq!(
+                entry.supports_reasoning_effort.is_some(),
+                entry.api != Protocol::AnthropicMessages.as_str(),
+                "{}/{}",
+                entry.provider,
+                entry.id
+            );
+        }
+        for (provider_id, model_id, protocol, expected) in [
+            ("openai", "gpt-5.4", Protocol::OpenAiResponses, true),
+            ("xai", "grok-4.3", Protocol::OpenAiResponses, true),
+            ("github-copilot", "gpt-5.4", Protocol::OpenAiResponses, false),
+            ("moonshotai", "kimi-k2.6", Protocol::OpenAiCompletions, false),
+            ("moonshotai", "kimi-k3", Protocol::OpenAiCompletions, true),
+            ("zai", "glm-4.7", Protocol::OpenAiCompletions, false),
+            ("zai", "glm-5.3", Protocol::OpenAiCompletions, true),
+            ("custom", "zai/glm-4.7", Protocol::OpenAiCompletions, false),
+            ("xai", "unknown-model", Protocol::OpenAiCompletions, false),
+            ("nvidia", "unknown-model", Protocol::OpenAiCompletions, false),
+        ] {
+            assert_eq!(
+                model_compat(provider_id, model_id, protocol).supports_reasoning_effort,
+                expected,
+                "{provider_id}/{model_id}"
+            );
+        }
+        let together = model_compat(
+            "together",
+            "MiniMaxAI/MiniMax-M2.7",
+            Protocol::OpenAiCompletions,
+        );
+        assert_eq!(together.thinking_format.as_deref(), Some("together"));
+        assert!(!together.supports_reasoning_effort);
+    }
+
+    #[test]
+    fn custom_providers_detect_compat_from_the_api_host() {
+        for api_url in ["https://api.x.ai/v1", "https://integrate.api.nvidia.com/v1"] {
+            let compat = compat_at(
+                "custom",
+                api_url,
+                "unknown-model",
+                Protocol::OpenAiCompletions,
+            );
+            assert!(!compat.supports_reasoning_effort, "{api_url}");
+            assert_eq!(compat.thinking_format, None, "{api_url}");
+        }
+
+        let deepseek = compat_at(
+            "custom",
+            "https://api.deepseek.com/v1",
+            "unknown-model",
+            Protocol::OpenAiCompletions,
+        );
+        assert!(deepseek.supports_reasoning_effort);
+        assert!(deepseek.requires_reasoning_content_on_assistant_messages);
+        assert_eq!(deepseek.thinking_format.as_deref(), Some("deepseek"));
+
+        let lookalike = compat_at(
+            "custom",
+            "https://notdeepseek.com/v1",
+            "unknown-model",
+            Protocol::OpenAiCompletions,
+        );
+        assert_eq!(lookalike.thinking_format, None);
+
+        let zai = compat_at(
+            "custom",
+            "https://api.z.ai/api/paas/v4",
+            "glm-5.3",
+            Protocol::OpenAiCompletions,
+        );
+        assert!(zai.supports_reasoning_effort);
+        assert_eq!(zai.thinking_format.as_deref(), Some("zai"));
+
+        let relay = compat_at(
+            "my-relay",
+            "https://relay.example.com/v1",
+            "deepseek/deepseek-flash",
+            Protocol::OpenAiCompletions,
+        );
+        assert!(relay.supports_reasoning_effort);
+        assert_eq!(relay.thinking_format.as_deref(), Some("deepseek"));
     }
 
     #[test]
