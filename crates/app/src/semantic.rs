@@ -54,7 +54,6 @@ use workspace::WorkspacePath;
 use workspace::WorkspaceRoot;
 use workspace::WriteMode;
 
-use crate::model_capability::VideoPromptFormat;
 use crate::project_transaction::AgentEditError;
 use crate::project_transaction::AgentTurnKey;
 use crate::project_trash::journal_pending;
@@ -5602,13 +5601,16 @@ fn derive_continuity(
             && let (Some(ending), Some(opening)) = (&outgoing.ending, &incoming.opening)
             && !states_match(ending, opening)
         {
-            issues.push(ContinuityIssue::StateMismatch {
+            let issue = ContinuityIssue::StateMismatch {
                 nodes,
                 outgoing: outgoing.shot.clone(),
                 incoming: incoming.shot.clone(),
                 ending: ending.clone(),
                 opening: opening.clone(),
-            });
+            };
+            if !issues.contains(&issue) {
+                issues.push(issue);
+            }
         }
     }
     ContinuityView { shots, issues }
@@ -5657,8 +5659,16 @@ fn expects_english_anchor(snapshot: &SemanticSnapshot, row: &project_model::Symb
         .get(project_model::ModelTask::Video)
         .map(|selection| (selection.provider(), selection.model()));
     explicit.or(inherited).is_some_and(|(provider, model)| {
-        VideoPromptFormat::for_model(model, model, provider).expects_english_anchor()
+        prefers_english_anchor(provider, model)
     })
+}
+
+fn prefers_english_anchor(provider: &str, model: &str) -> bool {
+    let schema =
+        providers::ModelParameterSchema::new(provider, model, model, providers::MediaType::Video);
+    let syntax = schema.effective_prompt_slot_syntax();
+    syntax == providers::PromptSlotSyntax::picture_tag()
+        || syntax == providers::PromptSlotSyntax::semantic_omit()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6046,6 +6056,19 @@ mod continuity_tests {
         ));
     }
 
+    #[test]
+    fn missing_anchors_matter_for_the_models_that_compile_with_them() {
+        for (provider, model, expected) in [
+            ("minimax", "minimax-h3", true),
+            ("google", "gemini-omni", true),
+            ("google", "veo-3.1", true),
+            ("volcengine", "seedance-2.0", false),
+            ("kling", "kling-v3", false),
+        ] {
+            assert_eq!(prefers_english_anchor(provider, model), expected, "{model}");
+        }
+    }
+
     #[tokio::test]
     async fn continuity_view_derives_states_variants_and_issues() {
         let harness = TestAppHarness::start().await.expect("harness");
@@ -6060,6 +6083,12 @@ mod continuity_tests {
             format!(
                 "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"minimax\" model=\"minimax-h3\" />\n{inputs}  <prompt>{prompt}</prompt>\n</video-gen>\n"
             )
+        };
+        let rows = format!(
+            "{LONG_HEADER}| S01 | shot01 / 文生 | 4s | 开场 | 等 | 中景 | 林晓站在门口 | 等 | 林晓站在门口 | 无 | @{{lin}} |\n| S02 | shot02 / 首帧 | 4s | 接着演 | 走 | 中景 | 林晓坐在门口 | 走 | 林晓走出画面 | 无 | @{{lin}} |\n| S03 | shot03 / 文生 | 4s | 跳时间 | 睡 | 中景 | 林晓躺在床上 | 睡 | 林晓躺在床上 | 无 | @{{lin}} |\n"
+        );
+        let board = |id: &str| {
+            format!("---\nid: {id}\nkind: storyboard\nname: {id}\n---\n\n{rows}")
         };
         let files = [
             (
@@ -6076,12 +6105,8 @@ mod continuity_tests {
                 ),
             ),
             ("canvases/main/nodes/shot03.xml", shot("shot03", "", "@{lin} sleeps.")),
-            (
-                "docs/board.md",
-                format!(
-                    "{LONG_HEADER}| S01 | shot01 / 文生 | 4s | 开场 | 等 | 中景 | 林晓站在门口 | 等 | 林晓站在门口 | 无 | @{{lin}} |\n| S02 | shot02 / 首帧 | 4s | 接着演 | 走 | 中景 | 林晓坐在门口 | 走 | 林晓走出画面 | 无 | @{{lin}} |\n| S03 | shot03 / 文生 | 4s | 跳时间 | 睡 | 中景 | 林晓躺在床上 | 睡 | 林晓躺在床上 | 无 | @{{lin}} |\n"
-                ),
-            ),
+            ("docs/board.md", board("board")),
+            ("docs/board-copy.md", board("board-copy")),
         ];
         for (path, text) in files {
             let path = WorkspacePath::parse(path).expect("path");

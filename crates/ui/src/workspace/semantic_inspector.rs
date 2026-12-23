@@ -12849,7 +12849,6 @@ impl SemanticInspector {
         let node_key = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         let schema = self.generation_schema.take();
-        // Keep the first model until the prompt is rewritten: the shot was written for that one.
         let on_baseline = self.model_switch.as_ref().is_none_or(|baseline| {
             baseline.schema.as_ref().is_some_and(|schema| {
                 schema.provider() == recipe.provider() && schema.model() == recipe.model()

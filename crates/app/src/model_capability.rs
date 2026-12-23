@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use project_model::{
-    GenerationKind, InputBinding, MediaType, ResolvedTarget, SelectorValue,
-    SymbolCategory, SymbolScope, Target, parse_target, scan_references, selector_text,
+    GenerationKind, InputBinding, MediaType, ResolvedTarget, SelectorValue, SymbolCategory,
+    SymbolScope, parse_target, scan_references, selector_text,
 };
 
 use crate::SemanticSnapshot;
@@ -12,8 +12,10 @@ use crate::platform_entry::{SemanticModelParameter, SemanticModelSchema};
 const FIRST_FRAME: &str = "first-frame";
 const LAST_FRAME: &str = "last-frame";
 const REFERENCE_IMAGE: &str = "reference-image";
+const STYLE_REFERENCE: &str = "style-reference";
 const REFERENCE_VIDEO: &str = "reference-video";
 const AUDIO_REFERENCE: &str = "audio-reference";
+const LIP_SYNC_AUDIO: &str = "lip-sync-audio";
 const SPEECH_CUES: [&str; 13] = [
     "says", "said", "speaks", "asks", "whispers", "shouts", "replies", "voiceover", "说", "问",
     "喊", "台词", "旁白",
@@ -40,13 +42,6 @@ impl VideoPromptFormat {
             Some(_) | None => Self::Generic,
         }
     }
-
-    pub fn expects_english_anchor(self) -> bool {
-        match self {
-            Self::MinimaxH3 | Self::GeminiOmni => true,
-            Self::Seedance | Self::Generic => false,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -55,8 +50,10 @@ pub struct ShotCapabilityRequirements {
     pub has_first_frame: bool,
     pub has_last_frame: bool,
     pub reference_image_count: usize,
+    pub style_reference_count: usize,
     pub reference_video_count: usize,
     pub audio_reference_count: usize,
+    pub lip_sync_audio_count: usize,
     pub has_dialogue: bool,
     pub is_chinese_dialogue: bool,
     pub duration_seconds: Option<f64>,
@@ -74,21 +71,25 @@ impl ShotCapabilityRequirements {
             has_first_frame: count(FIRST_FRAME) > 0,
             has_last_frame: count(LAST_FRAME) > 0,
             reference_image_count: count(REFERENCE_IMAGE),
+            style_reference_count: count(STYLE_REFERENCE),
             reference_video_count: count(REFERENCE_VIDEO),
             audio_reference_count: count(AUDIO_REFERENCE),
+            lip_sync_audio_count: count(LIP_SYNC_AUDIO),
             has_dialogue: !lines.is_empty(),
             is_chinese_dialogue: lines.iter().any(|line| line.chars().any(is_han)),
             duration_seconds: shot_duration(parameters),
         }
     }
 
-    fn input_counts(&self) -> [(&'static str, usize); 5] {
+    fn input_counts(&self) -> [(&'static str, usize); 7] {
         [
             (FIRST_FRAME, usize::from(self.has_first_frame)),
             (LAST_FRAME, usize::from(self.has_last_frame)),
             (REFERENCE_IMAGE, self.reference_image_count),
+            (STYLE_REFERENCE, self.style_reference_count),
             (REFERENCE_VIDEO, self.reference_video_count),
             (AUDIO_REFERENCE, self.audio_reference_count),
+            (LIP_SYNC_AUDIO, self.lip_sync_audio_count),
         ]
     }
 }
@@ -301,30 +302,34 @@ pub fn shot_input_counts(
     inputs: &[InputBinding],
     prompt: &str,
 ) -> ShotInputCounts {
-    let resolve = |target: &Target| {
-        project_model::resolve_in_scope(snapshot.core(), scope, target).ok()
+    let resolve = |text: &str| {
+        let target = parse_target(text).ok()?;
+        project_model::resolve_in_scope(snapshot.core(), scope, &target).ok()
     };
     let mut slots = BTreeSet::new();
+    let mut explicit_visual_owners = BTreeSet::new();
     for binding in inputs.iter().filter(|input| input.role() != "sequence") {
-        let key = parse_target(binding.target())
-            .ok()
-            .and_then(|target| resolve(&target))
-            .map_or_else(|| binding.target().to_owned(), |target| slot_key(&target));
+        let resolved = resolve(binding.target());
+        explicit_visual_owners.extend(resolved.iter().flat_map(entity_media_owners));
+        let key = resolved.map_or_else(
+            || binding.target().to_owned(),
+            |resolved| slot_key(&resolved),
+        );
         slots.insert((binding.role().to_owned(), key));
     }
-    let frames_bound = slots
-        .iter()
-        .any(|(role, _)| role == FIRST_FRAME || role == LAST_FRAME);
     let range = 0..prompt.len();
-    for reference in scan_references(prompt, std::slice::from_ref(&range)) {
-        let Ok(target) = parse_target(reference.text()) else {
-            continue;
-        };
-        let Some(resolved) = resolve(&target) else {
-            continue;
-        };
-        if let Some(role) = prompt_reference_role(&target, &resolved, frames_bound) {
-            slots.insert((role.to_owned(), slot_key(&resolved)));
+    let references = scan_references(prompt, std::slice::from_ref(&range))
+        .filter_map(|reference| resolve(reference.text()))
+        .collect::<Vec<_>>();
+    explicit_visual_owners.extend(references.iter().flat_map(entity_media_owners));
+    for resolved in &references {
+        let shown_explicitly = resolved.target().selector().is_none()
+            && resolved
+                .media()
+                .is_some_and(|media| !media.media_type().is_audio())
+            && explicit_visual_owners.contains(resolved.address());
+        if !shown_explicitly && let Some(role) = prompt_reference_role(resolved) {
+            slots.insert((role.to_owned(), slot_key(resolved)));
         }
     }
     let mut counts = ShotInputCounts::new();
@@ -334,19 +339,27 @@ pub fn shot_input_counts(
     counts
 }
 
-fn prompt_reference_role(
-    target: &Target,
-    resolved: &ResolvedTarget,
-    frames_bound: bool,
-) -> Option<&'static str> {
-    match resolved.category() {
-        SymbolCategory::Entity
-        | SymbolCategory::Variant
-        | SymbolCategory::Media
-        | SymbolCategory::GenerationNode => {}
+fn entity_media_owners(resolved: &ResolvedTarget) -> Vec<String> {
+    let is_visual_media = resolved.category() == SymbolCategory::Media
+        && resolved
+            .media()
+            .is_some_and(|media| !media.media_type().is_audio());
+    let Some(root) = resolved.source_symbol().filter(|_| is_visual_media) else {
+        return Vec::new();
+    };
+    let variant = resolved.target().members().first();
+    std::iter::once(root.as_str().to_owned())
+        .chain(variant.map(|variant| format!("{}/{}", root.as_str(), variant.as_str())))
+        .collect()
+}
+
+fn prompt_reference_role(resolved: &ResolvedTarget) -> Option<&'static str> {
+    let is_entity = match resolved.category() {
+        SymbolCategory::Entity | SymbolCategory::Variant => true,
+        SymbolCategory::Media | SymbolCategory::GenerationNode => false,
         _ => return None,
-    }
-    match target.selector() {
+    };
+    match resolved.target().selector() {
         Some(
             SelectorValue::Image
             | SelectorValue::First
@@ -367,10 +380,10 @@ fn prompt_reference_role(
         }
     })?;
     match media_type {
-        MediaType::Audio => Some(AUDIO_REFERENCE),
-        _ if frames_bound => None,
-        MediaType::Image => Some(REFERENCE_IMAGE),
-        MediaType::Video => Some(REFERENCE_VIDEO),
+        MediaType::Audio if is_entity => Some(AUDIO_REFERENCE),
+        MediaType::Audio => Some(LIP_SYNC_AUDIO),
+        MediaType::Video if !is_entity => Some(REFERENCE_VIDEO),
+        MediaType::Image | MediaType::Video => Some(REFERENCE_IMAGE),
         _ => None,
     }
 }
@@ -710,6 +723,24 @@ mod tests {
                 to: VideoPromptFormat::MinimaxH3,
             }]
         );
+        let unsupported = counts(&[(STYLE_REFERENCE, 1), (LIP_SYNC_AUDIO, 1)]);
+        let report = explain_model_fit(
+            &minimax,
+            &ShotCapabilityRequirements::from_shot(&unsupported, &[], ""),
+        );
+        assert_eq!(report.fit(), ModelFit::PartiallyCompatible);
+        assert_eq!(
+            report.reasons(),
+            [
+                ModelFitReason::InputUnsupported {
+                    role: STYLE_REFERENCE.to_owned(),
+                },
+                ModelFitReason::InputUnsupported {
+                    role: LIP_SYNC_AUDIO.to_owned(),
+                },
+                ModelFitReason::KeepSceneOnOneModel,
+            ]
+        );
         let mixed = counts(&[(FIRST_FRAME, 1), (REFERENCE_IMAGE, 1)]);
         assert_eq!(
             explain_model_fit(
@@ -752,7 +783,14 @@ mod tests {
         );
         assert_eq!(
             count(&[bound(FIRST_FRAME, "lin")], "@{zhou} walks."),
-            counts(&[(FIRST_FRAME, 1)])
+            counts(&[(FIRST_FRAME, 1), (REFERENCE_IMAGE, 1)])
+        );
+        assert_eq!(
+            count(
+                &[bound(FIRST_FRAME, "lin/default/front")],
+                "@{lin} speaks over @{media:imports/line.mp3}.",
+            ),
+            counts(&[(FIRST_FRAME, 1), (LIP_SYNC_AUDIO, 1)])
         );
         harness.shutdown().await.expect("shutdown");
     }
