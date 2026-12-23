@@ -1936,7 +1936,10 @@ impl SemanticInspector {
                         card.loading = false;
                         card.error = None;
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        card.loading = false;
+                        card.error = None;
+                    }
                     Err(error) => {
                         card.loading = false;
                         card.error = Some(crate::i18n::localize_error(&error).message.into());
@@ -23265,6 +23268,48 @@ summary: First episode
                 .as_ref()
                 .and_then(app::MediaFileInfo::size_bytes)
                 == Some(changed.len() as u64)
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_cards_finish_loading_when_a_refresh_finds_the_same_file(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let bytes = crate::bench_fixtures::generated_png(9, 320, 200);
+        write_media_fixture(&project, "media/imports/photo.png", bytes.as_ref());
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_target(
+                    SemanticInspectorTarget::Media {
+                        node: "media-card".to_owned(),
+                        title: "photo.png".to_owned(),
+                        path: "media/imports/photo.png".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            media_card(inspector).details.is_some()
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.media_file_changed("media/imports/photo.png", window, cx);
+                inspector.refresh_media_card(window, cx);
+                assert!(media_card(inspector).loading);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !media_card(inspector).loading
         });
         project
             .runtime
