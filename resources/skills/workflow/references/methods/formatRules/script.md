@@ -90,7 +90,7 @@ One `Episode N` section per episode; scene numbers restart from 1 in each episod
 
 ## 7. Pre-handoff self-check
 
-Save the script and run `check_creative_document` with its path, or pass the unsaved draft as `text`. It covers scene headers and scene numbering, a `Cast:` that differs from `Characters:`, single lines over 38 characters (D01), `△` lines over 80 (V02), camera and post-production tags, and a character or location spelled two ways, also against the project's other scripts. Do not count characters or search for names by hand.
+Save the script and run `check_creative_document` with its path, or pass the unsaved draft as `text`. It covers the form of numbered scene headers, scene numbering, a `Cast:` that differs from `Characters:`, single lines over 38 characters (D01), `△` lines over 80 (V02), camera and post-production tags, and likely misspellings of a character or location name (one character apart), also against the project's other scripts. Do not count characters by hand.
 
 Fix its errors and run it again. Its warnings are hints, not a pass line, because the story may be denser or quieter when it needs to be: split a long `△` into clearer performance or shot emphasis, and test-read a long line to confirm room for voice acting, breathing, and the other party's reaction. A clean result does not mean the drama is good.
 
@@ -98,14 +98,15 @@ It does not check the following, so read for them:
 
 | Number | Check | Handling |
 |---|---|---|
+| S01 | Every scene has a header that starts with its scene number | Add one if missing; without the number the check reads the line as part of the scene above |
 | F01 | Every scene has `Characters:` | Fill it in |
 | F02 | Every scene has `Cast:` | Fill it in from `Characters:` |
 | V01 | There are `△` lines | If the whole episode has no `△`, add visible basis for performance, space, or transition |
 | D02 | Parenthetical tone in the line body | Change to a visible action, or move it after the character name |
 
-Also compare the script with the asset table: a location has the same name in both (word for word—"fourth-floor corridor" and "fourth-floor corridor of Building 7" count as two names), and numbers such as house numbers and order numbers use the same notation (do not mix spelled-out words and Arabic numerals).
+Also check two things. The same character has one name throughout the film; the check does not recognize an alias or another form of address. The script agrees with the asset table: a location has the same name in both (word for word—"fourth-floor corridor" and "fourth-floor corridor of Building 7" count as two names), and numbers such as house numbers and order numbers use the same notation (do not mix spelled-out words and Arabic numerals).
 
-When submitting the script, write the self-check result on a new line after the script body, for example "Self-check: check_creative_document found no errors and one D01 warning, kept because the line is a shouted list; F01 and F02 present in all four scenes; V01 every scene has △ lines; D02 unchecked". Give a reason for each finding you keep, and write "unchecked" for what you did not read. This line does not go into the script body.
+When submitting the script, write the self-check result on a new line after the script body, for example "Self-check: check_creative_document found no errors and one D01 warning, kept because the line is a shouted list; S01, F01 and F02 present in all four scenes; V01 every scene has △ lines; D02 unchecked". Give a reason for each finding you keep, and write "unchecked" for what you did not read. This line does not go into the script body.
 
 ## 8. Example
 

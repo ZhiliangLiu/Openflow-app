@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 use std::ops::Range;
 use std::slice::from_ref;
 
@@ -1363,7 +1364,7 @@ fn check_dialogue_coverage(
             let hits = cells
                 .iter()
                 .flat_map(|(row, cell)| {
-                    std::iter::repeat_n(*row, spoken_count(cell, line, &distinct))
+                    iter::repeat_n(*row, spoken_count(cell, line, &distinct))
                 })
                 .collect::<Vec<_>>();
             let text = line.text();
@@ -1531,7 +1532,7 @@ fn character_names(snapshot: &SemanticSnapshot) -> Vec<CharacterName> {
                 && row.entity_kind() == Some(EntityKind::Character)
         })
         .flat_map(|row| {
-            std::iter::once((row.display_name(), false))
+            iter::once((row.display_name(), false))
                 .chain(row.aliases().iter().map(|alias| (alias.as_str(), true)))
                 .map(|(text, is_alias)| CharacterName {
                     text: text.to_owned(),

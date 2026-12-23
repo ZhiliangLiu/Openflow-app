@@ -4,7 +4,7 @@ Sentence-level rules for any generation prompt in S4 (video, asset images). Bloc
 
 This method owns sentence-level prose rules: executable verbs, measurable facts, constants, context isolation, positive phrasing, current trigger-word priors, and length. Model syntax and compiled examples live in skill `video-prompting`; image reference forms, editing contract, character naming, and the literal visual language table live in skill `image-prompting`; reference syntax and input roles live in skills `protocol/mentions` and `protocol/gen-node`. Load them directly only when in scope; pointers are conditional.
 
-Before handing off a prompt, run `check_creative_document` on its node file, or pass the unsaved prompt as `text`. It finds character names outside dialogue, wording that points to another clip, cut times that do not increase, the fixed trigger words of section 6, and a prompt over `maxCharacters`, so do not search or count by hand.
+Before handing off a prompt, run `check_creative_document` on its node file, or pass the unsaved prompt as `text`. It finds character names outside dialogue, wording that points to another clip, cut times that do not increase, the fixed trigger words of section 6, and a prompt over `maxCharacters`, so do not search for those or count by hand.
 
 ## 1. Two kinds of material: executable verbs and measurable facts
 
@@ -29,7 +29,7 @@ Style guidance goes into asset image prompts through the Library style entity or
 
 The model has no prior context. A word pointing to earlier text brings in the people, objects, and location of that shot.
 
-- Do not point back with words such as **again, continue from the previous shot, same as above**. To continue, write the required state out in full.
+- Do not put in the body: **before, again, same as just now, continue, continue from the previous shot, same as above, as previously stated**. To continue, write the required state out in full. `check_creative_document` finds only fixed phrases such as `same as above`, so read for single words such as `before` and `again`.
 - Attach only references that appear in this shot; every referenced item must appear in this shot; the same reference appears only once in the list (duplication makes generation refuse to start). Reference forms, selectors, and input roles follow skills `image-prompting`, `video-prompting`, and `protocol/mentions`.
 - Scene numbers, episode numbers, script headers, and revision notes stay in the working document and do not enter the body; mixed-in annotations are drawn by the model.
 - Write the complete opening and ending state for every clip: at second 0 and in the last second, where everyone is, which way they face, what is in their hands, and who touches whom. When continuing an adopted opening image or previous clip, derive that opening state from the inspected actual frame or sampled ending using skill `continuity`; this section covers only writing the sealed prompt text.

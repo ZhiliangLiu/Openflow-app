@@ -83,6 +83,20 @@ For example, ask the Assistant to continue `shot01` while two characters are sti
 
 Unique inline changes use the single-span edit action, including separate inline changes across files; complete-line changes across files can use an `Apply patch` file patch. Project writes take effect directly and can be undone; if you changed the same place at the same time, the Assistant receives the conflict and the latest content instead of overwriting your edit. Text search matches literal content and can target a single file or directory. After writing, the Assistant checks tool results, omitted diagnostics, and whether the intended targets changed. A clean diagnostics result does not by itself prove that the structure or content is correct, so review the changes before accepting them.
 
+### Script, Storyboard, and Prompt Checks
+
+The Assistant has a built-in read-only tool, `check_creative_document`, that finds mechanical errors in a script, a storyboard, or the prompt of a generation node. It applies fixed rules without calling a model, so the same text in the same project always gives the same result. You can ask for it directly, for example: "Check `docs/ep01-storyboard.md` against its script". It is also available in prompt help sessions.
+
+| Document | What it checks |
+| :--- | :--- |
+| Script (`kind: script` in the front matter) | Scene header form and numbering, `出场人物` / `Cast` that differs from `人物` / `Characters`, dialogue lines over 38 characters, `△` action lines over 80 characters, camera and post-production tags such as `[BGM]`, and likely misspellings of character or location names (one character apart), also across the project's other scripts |
+| Storyboard (`kind: storyboard` in the front matter) | Missing columns, unreadable durations, clips over the length limit, a total more than 10% off the target, `接着演` / `Continue` rows whose opening state is empty or does not match the row above, `@{...}` references that do not resolve, and scripted dialogue left out or repeated |
+| Prompt (generation node `.xml`) | Character names outside dialogue, wording that points to another clip such as `same as above`, cut times that do not increase, trigger words such as `softly` or `god rays`, and, when the Assistant supplies a limit, prompt length |
+
+- **Results**: Each finding gives its line and is an error or a warning. The result also lists checks that were skipped because something was missing, such as a target duration or a script.
+- **Storyboard inputs**: The script defaults to the first one the storyboard references, the target comes from a line such as `目标时长：50 秒` or `Target duration: 50 s`, and the clip limit is 15 seconds. Name another script, target, or limit in your message when these do not fit.
+- **Limits**: The tool does not change files, start generation, or judge the writing. A result without findings does not mean that the work is good, and a warning can be a deliberate choice.
+
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
 The unified composer uses one concise placeholder (`Ask anything · @ reference, / skill`) that works for both new and continuing conversations, keeping both the `@` reference and `/` skill cues visible on one line in narrow panels. It supports rich structured context and grows with your message up to eight lines; longer text scrolls inside the input and a vertical scrollbar appears.
