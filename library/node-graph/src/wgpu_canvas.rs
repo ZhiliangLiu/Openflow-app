@@ -1,4 +1,7 @@
 use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use bytemuck::Pod;
 use bytemuck::Zeroable;
@@ -270,45 +273,113 @@ pub(crate) fn choose_adapter_index(
     None
 }
 
-pub(crate) struct WgpuCanvasRenderer {
-    pub(crate) adapter_name: String,
+enum SharedInitState<T> {
+    Uninitialized,
+    Initializing,
+    Ready(Option<Arc<T>>),
+}
+
+pub(crate) enum SharedInitPoll<T> {
+    Uninitialized,
+    Pending,
+    Ready(Option<Arc<T>>),
+}
+
+struct SharedContextCell<T> {
+    state: Mutex<SharedInitState<T>>,
+    ready: Condvar,
+}
+
+impl<T> SharedContextCell<T> {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SharedInitState::Uninitialized),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn poll(&self) -> SharedInitPoll<T> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state {
+            SharedInitState::Uninitialized => SharedInitPoll::Uninitialized,
+            SharedInitState::Initializing => SharedInitPoll::Pending,
+            SharedInitState::Ready(value) => SharedInitPoll::Ready(value.clone()),
+        }
+    }
+
+    fn get_or_init(&self, init: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            let uninitialized = match &*state {
+                SharedInitState::Uninitialized => true,
+                SharedInitState::Initializing => false,
+                SharedInitState::Ready(value) => return value.clone(),
+            };
+            if uninitialized {
+                break;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *state = SharedInitState::Initializing;
+        drop(state);
+        let mut guard = SharedInitGuard {
+            cell: self,
+            completed: false,
+        };
+        let value = init().map(Arc::new);
+        guard.completed = true;
+        drop(guard);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = SharedInitState::Ready(value.clone());
+        self.ready.notify_all();
+        value
+    }
+}
+
+struct SharedInitGuard<'a, T> {
+    cell: &'a SharedContextCell<T>,
+    completed: bool,
+}
+
+impl<T> Drop for SharedInitGuard<'_, T> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let mut state = self
+            .cell
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = SharedInitState::Ready(None);
+        self.cell.ready.notify_all();
+    }
+}
+
+pub(crate) struct SharedWgpuContext {
+    adapter_name: String,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     grid_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     card_pipeline: wgpu::RenderPipeline,
     circle_pipeline: wgpu::RenderPipeline,
-    edge_buffer: Option<ReusableInstanceBuffer>,
-    card_buffer: Option<ReusableInstanceBuffer>,
-    circle_buffer: Option<ReusableInstanceBuffer>,
-    dynamic_edge_buffer: Option<ReusableInstanceBuffer>,
-    dynamic_card_buffer: Option<ReusableInstanceBuffer>,
-    dynamic_circle_buffer: Option<ReusableInstanceBuffer>,
-    uploaded_scene_key: Option<u64>,
-    uploaded_dynamic_key: Option<u64>,
-    uploaded_edge_bytes: u64,
-    uploaded_edge_count: u32,
-    uploaded_card_bytes: u64,
-    uploaded_card_count: u32,
-    uploaded_circle_bytes: u64,
-    uploaded_circle_count: u32,
-    uploaded_dynamic_edge_bytes: u64,
-    uploaded_dynamic_edge_count: u32,
-    uploaded_dynamic_card_bytes: u64,
-    uploaded_dynamic_card_count: u32,
-    uploaded_dynamic_circle_bytes: u64,
-    uploaded_dynamic_circle_count: u32,
-    upload_count: u64,
-    target: Option<OffscreenTarget>,
 }
 
-impl WgpuCanvasRenderer {
-    pub(crate) fn try_new_hardware(preferred_device_name: Option<&str>) -> Option<Self> {
-        Self::try_new(preferred_device_name, false)
-    }
-
+impl SharedWgpuContext {
     fn try_new(preferred_device_name: Option<&str>, allow_software_adapter: bool) -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let enumerated = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
@@ -370,39 +441,24 @@ impl WgpuCanvasRenderer {
             source: wgpu::ShaderSource::Wgsl(SHADER_SOURCE.into()),
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("openflow-canvas-uniforms"),
-            size: std::mem::size_of::<CanvasUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("openflow-canvas-uniform-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("openflow-canvas-uniform-bind-group"),
-            layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let uniform_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("openflow-canvas-uniform-layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("openflow-canvas-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&uniform_bind_group_layout)],
             immediate_size: 0,
         });
 
@@ -545,12 +601,89 @@ impl WgpuCanvasRenderer {
             adapter_name: info.name.clone(),
             device,
             queue,
-            uniform_buffer,
-            uniform_bind_group,
+            uniform_bind_group_layout,
             grid_pipeline,
             edge_pipeline,
             card_pipeline,
             circle_pipeline,
+        })
+    }
+}
+
+static HARDWARE_CONTEXT: OnceLock<SharedContextCell<SharedWgpuContext>> = OnceLock::new();
+
+fn hardware_context_cell() -> &'static SharedContextCell<SharedWgpuContext> {
+    HARDWARE_CONTEXT.get_or_init(|| SharedContextCell::new())
+}
+
+pub(crate) struct WgpuCanvasRenderer {
+    shared: Arc<SharedWgpuContext>,
+    uniform_buffer: wgpu::Buffer,
+    uniform_bind_group: wgpu::BindGroup,
+    edge_buffer: Option<ReusableInstanceBuffer>,
+    card_buffer: Option<ReusableInstanceBuffer>,
+    circle_buffer: Option<ReusableInstanceBuffer>,
+    dynamic_edge_buffer: Option<ReusableInstanceBuffer>,
+    dynamic_card_buffer: Option<ReusableInstanceBuffer>,
+    dynamic_circle_buffer: Option<ReusableInstanceBuffer>,
+    uploaded_scene_key: Option<u64>,
+    uploaded_dynamic_key: Option<u64>,
+    uploaded_edge_bytes: u64,
+    uploaded_edge_count: u32,
+    uploaded_card_bytes: u64,
+    uploaded_card_count: u32,
+    uploaded_circle_bytes: u64,
+    uploaded_circle_count: u32,
+    uploaded_dynamic_edge_bytes: u64,
+    uploaded_dynamic_edge_count: u32,
+    uploaded_dynamic_card_bytes: u64,
+    uploaded_dynamic_card_count: u32,
+    uploaded_dynamic_circle_bytes: u64,
+    uploaded_dynamic_circle_count: u32,
+    upload_count: u64,
+    target: Option<OffscreenTarget>,
+}
+
+impl WgpuCanvasRenderer {
+    pub(crate) fn poll_cached_hardware() -> SharedInitPoll<SharedWgpuContext> {
+        hardware_context_cell().poll()
+    }
+
+    pub(crate) fn warm_hardware_cache(preferred_device_name: Option<&str>) {
+        let _initialized = hardware_context_cell().get_or_init(|| {
+            SharedWgpuContext::try_new(preferred_device_name, false)
+        });
+    }
+
+    pub(crate) fn adapter_name(&self) -> &str {
+        self.shared.adapter_name.as_str()
+    }
+
+    #[cfg(test)]
+    fn try_new(preferred_device_name: Option<&str>, allow_software_adapter: bool) -> Option<Self> {
+        let shared = SharedWgpuContext::try_new(preferred_device_name, allow_software_adapter)?;
+        Some(Self::from_shared(Arc::new(shared)))
+    }
+
+    pub(crate) fn from_shared(shared: Arc<SharedWgpuContext>) -> Self {
+        let uniform_buffer = shared.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("openflow-canvas-uniforms"),
+            size: std::mem::size_of::<CanvasUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniform_bind_group = shared.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("openflow-canvas-uniform-bind-group"),
+            layout: &shared.uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            shared,
+            uniform_buffer,
+            uniform_bind_group,
             edge_buffer: None,
             card_buffer: None,
             circle_buffer: None,
@@ -573,7 +706,7 @@ impl WgpuCanvasRenderer {
             uploaded_dynamic_circle_count: 0,
             upload_count: 0,
             target: None,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -591,30 +724,30 @@ impl WgpuCanvasRenderer {
         self.ensure_target(width, height);
         let target = self.target.as_ref()?;
 
-        self.queue
+        self.shared.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&input.uniforms));
 
         if self.uploaded_scene_key != Some(input.scene_key) {
             self.uploaded_edge_bytes = ReusableInstanceBuffer::upload(
                 &mut self.edge_buffer,
-                &self.device,
-                &self.queue,
+                &self.shared.device,
+                &self.shared.queue,
                 "openflow-canvas-edges",
                 input.edges,
             );
             self.uploaded_edge_count = input.edges.len() as u32;
             self.uploaded_card_bytes = ReusableInstanceBuffer::upload(
                 &mut self.card_buffer,
-                &self.device,
-                &self.queue,
+                &self.shared.device,
+                &self.shared.queue,
                 "openflow-canvas-cards",
                 input.cards,
             );
             self.uploaded_card_count = input.cards.len() as u32;
             self.uploaded_circle_bytes = ReusableInstanceBuffer::upload(
                 &mut self.circle_buffer,
-                &self.device,
-                &self.queue,
+                &self.shared.device,
+                &self.shared.queue,
                 "openflow-canvas-circles",
                 input.circles,
             );
@@ -625,19 +758,19 @@ impl WgpuCanvasRenderer {
         } else {
             ReusableInstanceBuffer::patch_items(
                 &self.edge_buffer,
-                &self.queue,
+                &self.shared.queue,
                 overlay.static_edge_patches,
                 self.uploaded_edge_bytes,
             );
             ReusableInstanceBuffer::patch_items(
                 &self.card_buffer,
-                &self.queue,
+                &self.shared.queue,
                 overlay.static_card_patches,
                 self.uploaded_card_bytes,
             );
             ReusableInstanceBuffer::patch_items(
                 &self.circle_buffer,
-                &self.queue,
+                &self.shared.queue,
                 overlay.static_circle_patches,
                 self.uploaded_circle_bytes,
             );
@@ -646,24 +779,24 @@ impl WgpuCanvasRenderer {
         if self.uploaded_dynamic_key != Some(overlay.dynamic_key) {
             self.uploaded_dynamic_edge_bytes = ReusableInstanceBuffer::upload(
                 &mut self.dynamic_edge_buffer,
-                &self.device,
-                &self.queue,
+                &self.shared.device,
+                &self.shared.queue,
                 "openflow-canvas-dynamic-edges",
                 overlay.edges,
             );
             self.uploaded_dynamic_edge_count = overlay.edges.len() as u32;
             self.uploaded_dynamic_card_bytes = ReusableInstanceBuffer::upload(
                 &mut self.dynamic_card_buffer,
-                &self.device,
-                &self.queue,
+                &self.shared.device,
+                &self.shared.queue,
                 "openflow-canvas-dynamic-cards",
                 overlay.cards,
             );
             self.uploaded_dynamic_card_count = overlay.cards.len() as u32;
             self.uploaded_dynamic_circle_bytes = ReusableInstanceBuffer::upload(
                 &mut self.dynamic_circle_buffer,
-                &self.device,
-                &self.queue,
+                &self.shared.device,
+                &self.shared.queue,
                 "openflow-canvas-dynamic-circles",
                 overlay.circles,
             );
@@ -695,48 +828,48 @@ impl WgpuCanvasRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            pass.set_pipeline(&self.grid_pipeline);
+            pass.set_pipeline(&self.shared.grid_pipeline);
             pass.draw(0..3, 0..1);
 
             if self.uploaded_edge_bytes > 0
                 && let Some(slot) = &self.edge_buffer
             {
-                pass.set_pipeline(&self.edge_pipeline);
+                pass.set_pipeline(&self.shared.edge_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_edge_bytes));
                 pass.draw(0..6, 0..self.uploaded_edge_count);
             }
             if self.uploaded_dynamic_edge_bytes > 0
                 && let Some(slot) = &self.dynamic_edge_buffer
             {
-                pass.set_pipeline(&self.edge_pipeline);
+                pass.set_pipeline(&self.shared.edge_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_dynamic_edge_bytes));
                 pass.draw(0..6, 0..self.uploaded_dynamic_edge_count);
             }
             if self.uploaded_card_bytes > 0
                 && let Some(slot) = &self.card_buffer
             {
-                pass.set_pipeline(&self.card_pipeline);
+                pass.set_pipeline(&self.shared.card_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_card_bytes));
                 pass.draw(0..6, 0..self.uploaded_card_count);
             }
             if self.uploaded_circle_bytes > 0
                 && let Some(slot) = &self.circle_buffer
             {
-                pass.set_pipeline(&self.circle_pipeline);
+                pass.set_pipeline(&self.shared.circle_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_circle_bytes));
                 pass.draw(0..6, 0..self.uploaded_circle_count);
             }
             if self.uploaded_dynamic_card_bytes > 0
                 && let Some(slot) = &self.dynamic_card_buffer
             {
-                pass.set_pipeline(&self.card_pipeline);
+                pass.set_pipeline(&self.shared.card_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_dynamic_card_bytes));
                 pass.draw(0..6, 0..self.uploaded_dynamic_card_count);
             }
             if self.uploaded_dynamic_circle_bytes > 0
                 && let Some(slot) = &self.dynamic_circle_buffer
             {
-                pass.set_pipeline(&self.circle_pipeline);
+                pass.set_pipeline(&self.shared.circle_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_dynamic_circle_bytes));
                 pass.draw(0..6, 0..self.uploaded_dynamic_circle_count);
             }
@@ -764,7 +897,7 @@ impl WgpuCanvasRenderer {
             },
         );
 
-        self.queue.submit(std::iter::once(encoder.finish()));
+        self.shared.queue.submit(std::iter::once(encoder.finish()));
 
         let slice = target.staging.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -826,7 +959,7 @@ impl WgpuCanvasRenderer {
         let unpadded = width * 4;
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_bytes_per_row = unpadded.div_ceil(alignment) * alignment;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.shared.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("openflow-canvas-target"),
             size: wgpu::Extent3d {
                 width,
@@ -842,7 +975,7 @@ impl WgpuCanvasRenderer {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("openflow-canvas-staging"),
             size: u64::from(padded_bytes_per_row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -1768,6 +1901,11 @@ fn draw_software_circle(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::thread;
+
     use super::*;
 
     fn test_uniforms(width: f32, height: f32, zoom: f32, scale: f32) -> CanvasUniforms {
@@ -1905,6 +2043,212 @@ mod tests {
         });
         assert!(second.is_some());
         assert_eq!(renderer.upload_count, 1);
+    }
+
+    #[test]
+    fn shared_context_cell_initializes_once_and_shares_pointer() {
+        let cell = Arc::new(SharedContextCell::new());
+        assert!(matches!(cell.poll(), SharedInitPoll::Uninitialized));
+        let initializations = Arc::new(AtomicUsize::new(0));
+        let (started_sender, started_receiver) = mpsc::channel();
+        let (release_sender, release_receiver) = mpsc::channel();
+        let first_cell = cell.clone();
+        let first_initializations = initializations.clone();
+        let first = thread::spawn(move || {
+            first_cell.get_or_init(|| {
+                first_initializations.fetch_add(1, Ordering::SeqCst);
+                started_sender
+                    .send(())
+                    .expect("signal initialization start");
+                release_receiver
+                    .recv()
+                    .expect("wait for initialization release");
+                Some(String::from("shared"))
+            })
+        });
+        started_receiver.recv().expect("initialization started");
+        assert!(matches!(cell.poll(), SharedInitPoll::Pending));
+
+        let second_cell = cell.clone();
+        let second_initializations = initializations.clone();
+        let (returned_sender, returned_receiver) = mpsc::channel();
+        let second = thread::spawn(move || {
+            let result = second_cell.get_or_init(|| {
+                second_initializations.fetch_add(1, Ordering::SeqCst);
+                Some(String::from("unexpected"))
+            });
+            returned_sender
+                .send(result.clone())
+                .expect("send second result");
+            result
+        });
+        assert!(returned_receiver.try_recv().is_err());
+        release_sender.send(()).expect("release initialization");
+
+        let first_result = first
+            .join()
+            .expect("first thread")
+            .expect("initialized value");
+        let second_result = second
+            .join()
+            .expect("second thread")
+            .expect("second initialized value");
+        assert!(Arc::ptr_eq(&first_result, &second_result));
+        assert_eq!(initializations.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            cell.poll(),
+            SharedInitPoll::Ready(Some(ready)) if Arc::ptr_eq(&ready, &first_result)
+        ));
+        let reused = cell.get_or_init(|| {
+            initializations.fetch_add(1, Ordering::SeqCst);
+            Some(String::from("third"))
+        });
+        assert!(reused.is_some_and(|shared| Arc::ptr_eq(&shared, &first_result)));
+        assert_eq!(initializations.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn shared_context_cell_caches_none_and_recovers_from_panicking_initializer() {
+        let cell: Arc<SharedContextCell<u32>> = Arc::new(SharedContextCell::new());
+        let none_initializations = Arc::new(AtomicUsize::new(0));
+        let first_none = cell.get_or_init(|| {
+            none_initializations.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        assert!(first_none.is_none());
+        assert_eq!(none_initializations.load(Ordering::SeqCst), 1);
+        assert!(matches!(cell.poll(), SharedInitPoll::Ready(None)));
+        let second_none = cell.get_or_init(|| {
+            none_initializations.fetch_add(1, Ordering::SeqCst);
+            Some(7u32)
+        });
+        assert!(second_none.is_none());
+        assert_eq!(none_initializations.load(Ordering::SeqCst), 1);
+
+        let panicking_cell: Arc<SharedContextCell<u32>> = Arc::new(SharedContextCell::new());
+        let waiter_initializations = Arc::new(AtomicUsize::new(0));
+        let (started_sender, started_receiver) = mpsc::channel();
+        let (release_sender, release_receiver) = mpsc::channel();
+        let worker_cell = panicking_cell.clone();
+        let worker = thread::spawn(move || {
+            worker_cell.get_or_init(|| {
+                started_sender
+                    .send(())
+                    .expect("signal panicking initializer start");
+                release_receiver
+                    .recv()
+                    .expect("wait for panicking initializer release");
+                panic!("simulated shared context initialization failure");
+            })
+        });
+        started_receiver
+            .recv()
+            .expect("panicking initialization started");
+        assert!(matches!(panicking_cell.poll(), SharedInitPoll::Pending));
+
+        let waiter_cell = panicking_cell.clone();
+        let waiter_count = waiter_initializations.clone();
+        let (waiter_sender, waiter_receiver) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let result = waiter_cell.get_or_init(|| {
+                waiter_count.fetch_add(1, Ordering::SeqCst);
+                Some(11u32)
+            });
+            waiter_sender
+                .send(result.is_none())
+                .expect("send waiter result");
+        });
+        assert!(waiter_receiver.try_recv().is_err());
+        release_sender.send(()).expect("release panicking initializer");
+        assert!(worker.join().is_err());
+        assert!(waiter_receiver.recv().expect("waiter completed"));
+        waiter.join().expect("waiter thread");
+        assert_eq!(waiter_initializations.load(Ordering::SeqCst), 0);
+        assert!(matches!(panicking_cell.poll(), SharedInitPoll::Ready(None)));
+        let after_panic = panicking_cell.get_or_init(|| {
+            waiter_initializations.fetch_add(1, Ordering::SeqCst);
+            Some(13u32)
+        });
+        assert!(after_panic.is_none());
+        assert_eq!(waiter_initializations.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn wgpu_renderers_from_one_shared_context_render_independently() {
+        let Some(shared) = SharedWgpuContext::try_new(None, true) else {
+            return;
+        };
+        let shared = Arc::new(shared);
+        let mut first = WgpuCanvasRenderer::from_shared(shared.clone());
+        let mut second = WgpuCanvasRenderer::from_shared(shared);
+        assert!(Arc::ptr_eq(&first.shared, &second.shared));
+
+        let uniforms = test_uniforms(128.0, 96.0, 1.0, 1.0);
+        let first_edges = [EdgeInstance {
+            point0: [12.0, 24.0],
+            point1: [48.0, 24.0],
+            point2: [48.0, 72.0],
+            point3: [110.0, 72.0],
+            color: [0.3, 0.6, 1.0, 0.9],
+            width_and_style: [2.0, 1.0],
+        }];
+        let second_edges = [EdgeInstance {
+            point0: [116.0, 12.0],
+            point1: [80.0, 40.0],
+            point2: [64.0, 60.0],
+            point3: [18.0, 84.0],
+            color: [0.9, 0.4, 0.2, 1.0],
+            width_and_style: [1.5, 0.0],
+        }];
+        let first_image = first
+            .render(&WgpuCanvasFrameInput {
+                width: 128,
+                height: 96,
+                scene_key: 7,
+                uniforms,
+                edges: &first_edges,
+                cards: &[],
+                circles: &[],
+            })
+            .expect("first shared render");
+        assert!(!first_image.as_bytes(0).expect("first frame bytes").is_empty());
+        assert_eq!(first.upload_count, 1);
+        assert_eq!(second.upload_count, 0);
+
+        let second_image = second
+            .render(&WgpuCanvasFrameInput {
+                width: 128,
+                height: 96,
+                scene_key: 8,
+                uniforms,
+                edges: &second_edges,
+                cards: &[],
+                circles: &[],
+            })
+            .expect("second shared render");
+        assert!(!second_image.as_bytes(0).expect("second frame bytes").is_empty());
+        assert_eq!(second.upload_count, 1);
+
+        let repeated_first = first
+            .render(&WgpuCanvasFrameInput {
+                width: 128,
+                height: 96,
+                scene_key: 7,
+                uniforms,
+                edges: &first_edges,
+                cards: &[],
+                circles: &[],
+            })
+            .expect("repeated first render");
+        assert!(
+            !repeated_first
+                .as_bytes(0)
+                .expect("repeated frame bytes")
+                .is_empty()
+        );
+        assert_eq!(first.upload_count, 1);
+        assert_eq!(second.upload_count, 1);
+        assert!(Arc::ptr_eq(&first.shared, &second.shared));
     }
 
     #[test]
