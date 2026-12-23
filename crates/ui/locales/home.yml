@@ -93,8 +93,8 @@ home.quickstart.img2vid_description:
   en: 'Turn first frames into video in batches'
   zh-CN: '批量把首帧生成视频'
 home.quickstart.storyboard_prompt:
-  en: 'Break the following novel excerpt into a storyboard: one shot per frame, with framing, action and dialogue for each shot.'
-  zh-CN: '把下面的小说片段拆成分镜：每个镜头一格，写明景别、动作和对白。'
+  en: 'I want to adapt the following novel excerpt into an AI short drama. First summarize the story facts and character relationships, and propose an adaptation direction with a 3-episode outline (or, for a short excerpt, confirm the adaptation plan before writing a standard 11-column single-scene storyboard); wait for my confirmation before drafting the script and storyboard.'
+  zh-CN: '我想把下面的小说片段改编成 AI 短剧。请先概括故事事实和人物关系，提出改编方向和前 3 集大纲（如仅有一小段，则先确认改编要点并按标准 11 列格式出单场分镜）；我确认后再写剧本和分镜。'
 home.quickstart.character_prompt:
   en: 'Create a character sheet for the following character: appearance, outfit, personality and a front, side and back turnaround.'
   zh-CN: '为下面的角色制作角色设定集：外形、服装、性格，以及正面、侧面、背面三视图。'

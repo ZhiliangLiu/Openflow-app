@@ -116,6 +116,10 @@ impl RunBarPlan {
         self.layers.iter().map(Vec::len).sum()
     }
 
+    pub fn is_multi_layer(&self) -> bool {
+        self.layers.len() > 1
+    }
+
     pub fn runnable_count(&self) -> usize {
         self.layers
             .iter()
@@ -384,7 +388,7 @@ impl RunBar {
                     this.answered_approvals.clear();
                     this.task = None;
                     this.active_nodes.clear();
-                    this.pause_after_each_layer = false;
+                    this.pause_after_each_layer = true;
                     this.error = None;
                     cx.notify();
                 }
@@ -407,8 +411,8 @@ impl RunBar {
             answered_approvals: Vec::new(),
             outcomes: Vec::new(),
             error: None,
-            last_mode: app::CascadeMode::Automatic,
-            pause_after_each_layer: false,
+            last_mode: app::CascadeMode::StepWithGate,
+            pause_after_each_layer: true,
             plan_generation: 0,
             locate: None,
             open_trash: None,
@@ -505,7 +509,7 @@ impl RunBar {
             self.task = None;
             self.active_nodes.clear();
             self.phase = RunBarPhase::Idle;
-            self.pause_after_each_layer = false;
+            self.pause_after_each_layer = true;
             self.error = None;
         }
         cx.notify();
@@ -528,7 +532,7 @@ impl RunBar {
         self.gate = None;
         self.answered_approvals.clear();
         self.task = None;
-        self.pause_after_each_layer = false;
+        self.pause_after_each_layer = true;
         cx.notify();
     }
 
@@ -548,7 +552,7 @@ impl RunBar {
         self.plan = None;
         self.gate = None;
         self.outcomes.clear();
-        self.pause_after_each_layer = false;
+        self.pause_after_each_layer = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let receiver = crate::state::runtime::run_task(handle.plan_semantic_run(targets));
@@ -616,7 +620,9 @@ impl RunBar {
     }
 
     pub fn start_from_plan(&mut self, cx: &mut Context<Self>) {
-        let mode = if self.pause_after_each_layer {
+        // The pause option is only offered for multi-layer plans, so it must not gate a single layer.
+        let multi_layer = self.plan.as_ref().is_some_and(RunBarPlan::is_multi_layer);
+        let mode = if multi_layer && self.pause_after_each_layer {
             app::CascadeMode::StepWithGate
         } else {
             app::CascadeMode::Automatic
@@ -1345,10 +1351,8 @@ impl Render for RunBar {
                                 bar.child(scrollable_body("run-bar-plan-scroll", body, window, cx))
                             })
                             .when(self.phase == RunBarPhase::Planned, |bar| {
-                                let multi_layer = self
-                                    .plan
-                                    .as_ref()
-                                    .is_some_and(|plan| plan.layers.len() > 1);
+                                let multi_layer =
+                                    self.plan.as_ref().is_some_and(RunBarPlan::is_multi_layer);
                                 let run_button = action_button_sized(
                                     "run-bar-run",
                                     planned_can_run,
