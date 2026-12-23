@@ -90,21 +90,22 @@ One `Episode N` section per episode; scene numbers restart from 1 in each episod
 
 ## 7. Pre-handoff self-check
 
-Go through every item before handing off. The thresholds are hints, not a pass line: the story may be denser or quieter when it needs to be, but you must know which line you crossed. Passing everything does not mean the drama is good.
+Save the script and run `check_creative_document` with its path, or pass the unsaved draft as `text`. It covers scene headers and scene numbering, a `Cast:` that differs from `Characters:`, single lines over 38 characters (D01), `△` lines over 80 (V02), camera and post-production tags, and a character or location spelled two ways, also against the project's other scripts. Do not count characters or search for names by hand.
 
-| Number | Check | Threshold / handling |
+Fix its errors and run it again. Its warnings are hints, not a pass line, because the story may be denser or quieter when it needs to be: split a long `△` into clearer performance or shot emphasis, and test-read a long line to confirm room for voice acting, breathing, and the other party's reaction. A clean result does not mean the drama is good.
+
+It does not check the following, so read for them:
+
+| Number | Check | Handling |
 |---|---|---|
-| S01 | Every scene has a scene header in the form `1-1 Day · Interior Location` | Add one if missing |
 | F01 | Every scene has `Characters:` | Fill it in |
-| F02 | Every scene has `Cast:` and it matches `Characters:` | Fill in and align |
+| F02 | Every scene has `Cast:` | Fill it in from `Characters:` |
 | V01 | There are `△` lines | If the whole episode has no `△`, add visible basis for performance, space, or transition |
-| V02 | Single `△` | If over about 80 characters, split into clearer performance or shot emphasis |
-| D01 | Single line | If over about 38 characters, do a test read to confirm room for voice acting, breathing, and the other party's reaction |
 | D02 | Parenthetical tone in the line body | Change to a visible action, or move it after the character name |
 
-Also check four things: scene numbers restart from 1 and are consecutive within each episode; the same character has the same name throughout the film; the same location has the same name in the script and the asset table (word for word—"fourth-floor corridor" and "fourth-floor corridor of Building 7" count as two names); numbers such as house numbers and order numbers use the same notation in the script and the asset table (do not mix spelled-out words and Arabic numerals).
+Also compare the script with the asset table: a location has the same name in both (word for word—"fourth-floor corridor" and "fourth-floor corridor of Building 7" count as two names), and numbers such as house numbers and order numbers use the same notation (do not mix spelled-out words and Arabic numerals).
 
-When submitting the script, write the self-check result on a new line after the script body, giving a number or basis for each item, for example "Self-check: S01 all four scenes have scene headers; F01 every scene has Characters; F02 Cast matches Characters in every scene; V01 every scene has △ lines; V02 longest △ is 42 characters; D01 longest line is 22 characters; D02 unchecked". For items that failed, write the reason or how it was changed; write "unchecked" when unsure, and do not casually write "all passed"; count numbers line by line; use "about" only for numbers counted line by line with an error within one tenth; if not counted line by line, write "unchecked" and do not estimate a plausible-looking number. This line does not go into the script body.
+When submitting the script, write the self-check result on a new line after the script body, for example "Self-check: check_creative_document found no errors and one D01 warning, kept because the line is a shouted list; F01 and F02 present in all four scenes; V01 every scene has △ lines; D02 unchecked". Give a reason for each finding you keep, and write "unchecked" for what you did not read. This line does not go into the script body.
 
 ## 8. Example
 
