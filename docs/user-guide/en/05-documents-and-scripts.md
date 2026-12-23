@@ -12,6 +12,8 @@ Open any Markdown file from the `Files` or `Library` tab to edit it in `Document
 | `Source` | Editable raw Markdown and YAML front matter in a monospace editor with a line-number gutter and a visible focus ring; edits are written back to the rich-text buffer when you switch to `Rich text`, and the `@` picker and drag-and-drop still work here. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
 | `Preview` | Read the rendered document in a centered reading column with media and resolved reference names. Names refresh when the project index changes; unresolved references are marked `Invalid reference <address>` instead of plain text. Use `Source` to see the original references. |
 
+Documents larger than 512 KB open directly in `Source` mode without Markdown syntax highlighting to stay responsive, and can still be switched to `Rich text` manually if needed.
+
 In narrow split panes, the toolbar keeps the active mode in a selector. Open `More actions` to reach the mode list and any applicable `Insert asset…`, `Save`, `Save copy…`, or `Overwrite…` actions that do not fit; choosing `Overwrite…` from the menu opens the same overwrite confirmation first.
 
 ![Openflow Document Editor in Rich Text Mode](../assets/screenshots/en/document-editor.png)

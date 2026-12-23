@@ -70,6 +70,11 @@ fn compact_modes_width(style: &StyleTokens) -> Pixels {
 }
 
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+const LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES: usize = 512 * 1024;
+
+fn is_large_document_bytes(byte_len: usize) -> bool {
+    byte_len > LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentViewMode {
@@ -472,6 +477,7 @@ pub struct DocumentPanel {
     editor: Option<Entity<RichTextEditor>>,
     source_editor: Entity<EditorState>,
     source_active: bool,
+    source_highlighter_plain: bool,
     source_mention_range: Option<Range<usize>>,
     preview: Entity<TextViewState>,
     mention: MentionState,
@@ -534,6 +540,7 @@ impl DocumentPanel {
             editor: None,
             source_editor,
             source_active: false,
+            source_highlighter_plain: false,
             source_mention_range: None,
             preview,
             mention: MentionState::default(),
@@ -645,40 +652,46 @@ impl DocumentPanel {
         panel
     }
 
-    fn apply_loaded_document(
+    fn sync_source_highlighter(&mut self, plain: bool, cx: &mut Context<Self>) {
+        if self.source_highlighter_plain == plain {
+            return;
+        }
+        self.source_editor.update(cx, |state, cx| {
+            state.set_highlighter(if plain { "" } else { "markdown" }, cx);
+        });
+        self.source_highlighter_plain = plain;
+    }
+
+    fn start_rich_text_prepare(
         &mut self,
-        document: app::DocumentView,
+        text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = document.text().to_string();
-        let (references, project_id) = self.reference_catalog(&text, cx);
-        self.saved_text = document.text().clone();
-        self.saved_matches_initial = true;
-        self.saved_revision = None;
-        self.path = document.path().clone();
-        self.document = Some(document);
-        self.conflict = false;
-        self.mention.clear();
-        self.mention_target = None;
-        self.source_mention_range = None;
-        self.close_reference_details(cx);
-        self.editor = None;
-        self.source_active = false;
-        self.source_editor.update(cx, |state, cx| {
-            state.set_value(SharedString::from(text.clone()), window, cx);
-        });
-        self.error = None;
-        self.refresh_dirty(cx);
-        self.sync_preview(cx);
-        self.save_generation = self.save_generation.wrapping_add(1);
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
+        let (snapshot, project_id) = {
+            let app_state = self.app_state.read(cx);
+            (
+                app_state.semantic_snapshot().cloned(),
+                app_state
+                    .project()
+                    .and_then(|project| project.project_id().map(str::to_owned)),
+            )
+        };
+        let scope = project_model::classify_project_path(self.path.as_str()).0;
         cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
-                .background_spawn(
-                    async move { RichTextSession::prepare(&text, references, project_id) },
-                )
+                .background_spawn(async move {
+                    let references = snapshot
+                        .as_ref()
+                        .map(|snapshot| {
+                            let sources = reference_addresses(&text);
+                            reference_catalog_in_scope(snapshot.core(), &scope, &sources, None)
+                        })
+                        .unwrap_or_default();
+                    RichTextSession::prepare(&text, references, project_id)
+                })
                 .await;
             if let Some(this) = this.upgrade()
                 && let Err(error) = this.update_in(cx, |panel, window, cx| {
@@ -692,6 +705,60 @@ impl DocumentPanel {
             }
         })
         .detach();
+    }
+
+    fn apply_loaded_document(
+        &mut self,
+        document: app::DocumentView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = document.text().to_string();
+        let large = is_large_document_bytes(text.len());
+        self.saved_text = document.text().clone();
+        self.saved_matches_initial = true;
+        self.saved_revision = None;
+        self.path = document.path().clone();
+        self.document = Some(document);
+        self.conflict = false;
+        self.mention.clear();
+        self.mention_target = None;
+        self.source_mention_range = None;
+        self.close_reference_details(cx);
+        self.editor = None;
+        self.editor_subscription = None;
+        self.caret_bounds = None;
+        self.error = None;
+        self.save_generation = self.save_generation.wrapping_add(1);
+        self.load_generation = self.load_generation.wrapping_add(1);
+        if large {
+            self.mode = DocumentViewMode::Source;
+            self.source_active = true;
+            self.sync_source_highlighter(true, cx);
+            self.source_editor.update(cx, |state, cx| {
+                state.set_value(SharedString::from(text), window, cx);
+            });
+            self.refresh_dirty(cx);
+            if let Some(range) = self.pending_reveal.take() {
+                self.source_editor.update(cx, |state, cx| {
+                    state.set_selected_range(range, cx);
+                    state.focus(window, cx);
+                });
+            }
+            return;
+        }
+        self.sync_source_highlighter(false, cx);
+        if self.mode == DocumentViewMode::Source {
+            self.source_active = true;
+            self.source_editor.update(cx, |state, cx| {
+                state.set_value(SharedString::from(text.clone()), window, cx);
+            });
+        } else {
+            self.source_active = false;
+        }
+        self.refresh_dirty(cx);
+        self.sync_preview(cx);
+        self.start_rich_text_prepare(text, window, cx);
     }
 
     fn install_prepared(
@@ -758,19 +825,37 @@ impl DocumentPanel {
                 cx.notify(panel.entity_id());
             }
         });
-        self.saved_revision = Some(editor.read(cx).revision());
+        self.saved_revision = if self.source_active {
+            None
+        } else {
+            Some(editor.read(cx).revision())
+        };
         self.caret_bounds = Some(caret_bounds);
         self.editor = Some(editor);
+        if self.mode == DocumentViewMode::RichText {
+            self.source_active = false;
+            if self
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code().as_str() == "doc.unsupported")
+            {
+                self.error = None;
+            }
+            self.apply_mode(window, cx);
+            self.refresh_dirty(cx);
+            self.sync_preview(cx);
+            if let Some(range) = self.pending_reveal.take()
+                && let Some(editor) = self.editor.clone()
+            {
+                editor.update(cx, |editor, cx| {
+                    editor.reveal_source_range(range, window, cx);
+                });
+            }
+            return;
+        }
         self.apply_mode(window, cx);
         self.refresh_dirty(cx);
         self.sync_preview(cx);
-        if let Some(range) = self.pending_reveal.take()
-            && let Some(editor) = self.editor.clone()
-        {
-            editor.update(cx, |editor, cx| {
-                editor.reveal_source_range(range, window, cx);
-            });
-        }
     }
 
     fn on_editor_changed(&mut self, cx: &mut Context<Self>) {
@@ -1031,20 +1116,25 @@ impl DocumentPanel {
         let recency = recent_mentions(snapshot.project_id());
         let scope = project_model::classify_project_path(self.path.as_str()).0;
         if self.mode == DocumentViewMode::Source {
-            let (composing, text, cursor) = {
+            let (composing, value, cursor) = {
                 let state = self.source_editor.read(cx);
-                (
-                    state.is_composing(),
-                    state.value().to_string(),
-                    state.cursor(),
-                )
+                (state.is_composing(), state.value(), state.cursor())
             };
             if composing {
                 self.clear_mention(cx);
                 return;
             }
-            let result =
-                completion_with_recency_in_scope(snapshot.core(), &scope, &text, cursor, &recency);
+            if is_large_document_bytes(value.len()) {
+                self.clear_mention(cx);
+                return;
+            }
+            let result = completion_with_recency_in_scope(
+                snapshot.core(),
+                &scope,
+                value.as_ref(),
+                cursor,
+                &recency,
+            );
             if result.candidates().is_empty() {
                 self.clear_mention(cx);
                 return;
@@ -1848,6 +1938,16 @@ impl DocumentPanel {
             cx.notify();
             return;
         }
+        if mode == DocumentViewMode::RichText && self.editor.is_none() && self.document.is_some() {
+            self.mode = DocumentViewMode::RichText;
+            self.error = None;
+            let text = self.editor_text(cx);
+            self.start_rich_text_prepare(text, window, cx);
+            self.refresh_mention(cx);
+            self.refresh_dirty(cx);
+            cx.notify();
+            return;
+        }
         if mode == DocumentViewMode::RichText && self.source_active {
             let source_text = self.source_editor.read(cx).value();
             let source_ref: &str = source_text.as_ref();
@@ -1867,8 +1967,12 @@ impl DocumentPanel {
             }
         }
         if mode == DocumentViewMode::Source {
+            if self.editor.is_none() {
+                self.load_generation = self.load_generation.wrapping_add(1);
+            }
             if !self.source_active {
                 let text = self.editor_text(cx);
+                self.sync_source_highlighter(is_large_document_bytes(text.len()), cx);
                 self.source_editor.update(cx, |state, cx| {
                     state.set_value(SharedString::from(text), window, cx);
                 });
@@ -2611,9 +2715,10 @@ impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 #[cfg(test)]
 mod tests {
     use super::{
-        AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds, copy_file_name,
-        document_horizontal_padding, is_external_link, media_reference, picker_anchor,
-        project_relative, reading_column_left, save_visible, toolbar_overflow,
+        AttachedOverlay, DocumentToolbarGroup, LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES, ReferenceAnchor,
+        ReferenceBounds, copy_file_name, document_horizontal_padding, is_external_link,
+        is_large_document_bytes, media_reference, picker_anchor, project_relative,
+        reading_column_left, save_visible, toolbar_overflow,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -3173,5 +3278,155 @@ mod tests {
             (bounds.left() - px(192.)).abs() <= px(1.) && (bounds.top() - px(172.)).abs() <= px(1.),
             "{bounds:?} should clamp to the window margins"
         );
+    }
+
+    #[test]
+    fn large_document_threshold_is_strictly_above_the_limit() {
+        assert!(!is_large_document_bytes(
+            LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES
+        ));
+        assert!(is_large_document_bytes(
+            LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES + 1
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn large_document_opens_in_plain_source_mode_without_rich_text_prepare(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Documents")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project");
+        let path = app::WorkspacePath::parse("docs/large.md").expect("document path");
+        let large_text = format!("# Large\n\n{}", "Lorem ipsum dolor sit amet.\n".repeat(24_000));
+        assert!(is_large_document_bytes(large_text.len()));
+        runtime
+            .block_on(handle.write_project_file(&path, &large_text, None))
+            .expect("document");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+            cx.new(|cx| super::AppState::new(handle.clone(), cx))
+        });
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
+            super::DocumentPanel::open(path, state.clone(), prefs, window, cx)
+        });
+        let mut loaded = false;
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| panel.read(cx).is_loaded()) {
+                loaded = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        assert!(loaded, "large document never reported loaded");
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.mode, super::DocumentViewMode::Source);
+            assert!(panel.editor.is_none());
+            assert!(panel.source_active);
+            assert!(panel.source_highlighter_plain);
+            assert!(panel.is_loaded());
+            let value = panel.source_editor.read(cx).value();
+            let value: &str = value.as_ref();
+            assert_eq!(value, large_text.as_str());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn small_document_stays_in_rich_text_mode_until_switched_to_source(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Documents")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project");
+        let path = app::WorkspacePath::parse("docs/small.md").expect("document path");
+        let small_text = "Small document.\n";
+        runtime
+            .block_on(handle.write_project_file(&path, small_text, None))
+            .expect("document");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+            cx.new(|cx| super::AppState::new(handle.clone(), cx))
+        });
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
+            super::DocumentPanel::open(path, state.clone(), prefs, window, cx)
+        });
+        let mut ready = false;
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| panel.read(cx).editor.is_some()) {
+                ready = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        assert!(ready, "small document rich-text editor never became ready");
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+                assert!(!panel.source_active);
+                assert!(!panel.source_highlighter_plain);
+                panel.set_mode(super::DocumentViewMode::Source, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::Source);
+                let value = panel.source_editor.read(cx).value();
+                let value: &str = value.as_ref();
+                assert_eq!(value, small_text);
+                assert!(!panel.source_highlighter_plain);
+            });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
