@@ -10,6 +10,7 @@ pub mod graph;
 pub mod language;
 mod manifest;
 pub mod schema;
+pub mod source_import;
 pub mod storyboard;
 pub mod syntax;
 
@@ -71,6 +72,10 @@ pub use entity_media_edit::{
     EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,
     remove_entity_variant_media, rename_entity_variant_media, reorder_entity_variant_media,
     reorder_entity_variant_media_span,
+};
+pub use source_import::{
+    ImportedSourceChapter, NovelSourceImportPlan, SourceImportError, SourceImportOptions,
+    split_novel_to_source_documents,
 };
 pub use storyboard::{
     ParsedStoryboardRow, ParsedStoryboardTable, StoryboardRow, StoryboardRowJoin,

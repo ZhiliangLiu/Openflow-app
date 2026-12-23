@@ -768,7 +768,7 @@ fn parse_document_source(
     }
     if !matches!(
         kind_field.text(),
-        "script" | "storyboard" | "lore" | "notes"
+        "script" | "storyboard" | "lore" | "notes" | "source"
     ) {
         source.diagnostics.push(
             Diagnostic::new(
@@ -778,7 +778,7 @@ fn parse_document_source(
                 revision.to_owned(),
             )
             .with_field("kind")
-            .with_expected("script, storyboard, lore or notes"),
+            .with_expected("script, storyboard, lore, notes or source"),
         );
     }
     let aliases = front_matter
@@ -7374,14 +7374,76 @@ fn consumer_is_doc_glossary(consumer: &Consumer) -> bool {
 mod tests {
     use super::{
         CompileResult, InputRole, ModelSchema, ParameterRule, ParameterValueType, PromptPart,
-        compile, parse_source, parse_source_in_scope, update_snapshot,
+        compile, parse_source, parse_source_in_scope, resolve, update_snapshot,
     };
     use crate::contracts::{
-        CreativeDefaults, DiagnosticCode, FileDelta, MediaType, NodeKey, SemanticUpdate,
-        SourceFile, SymbolId, SymbolScope,
+        CreativeDefaults, DiagnosticCode, FileDelta, MarkdownAnchor, MarkdownField,
+        MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaType, NodeKey,
+        SemanticUpdate, SourceFile, SymbolId, SymbolScope, Target,
     };
     use crate::{MediaFactEntry, MediaFactResult, MediaFacts};
     use std::sync::Arc;
+
+    #[test]
+    fn source_documents_compile_and_resolve_anchored_sections() {
+        let parse = |document_kind: &str| {
+            let text = format!(
+                "---\nid: novel-ch001\nkind: {document_kind}\nname: Chapter 1\n---\n\n### Paragraph 1 {{#p01}}\n\nRain.\n\n### Paragraph 2 {{#p02}}\n\nSee @{{novel-ch001/p01}}.\n"
+            );
+            let range = |value: &str| {
+                let start = text.find(value).expect("fixture value");
+                start..start + value.len()
+            };
+            let headings = ["p01", "p02"].map(|anchor| {
+                let anchor_range = range(&format!("{{#{anchor}}}"));
+                let start = anchor_range.start - "### Paragraph 1 ".len();
+                MarkdownHeading::new(
+                    3,
+                    start..anchor_range.end,
+                    start + "### ".len()..anchor_range.start - 1,
+                    start..text.len(),
+                    Some(MarkdownAnchor::new(
+                        anchor,
+                        anchor_range.clone(),
+                        anchor_range.start + 2..anchor_range.end - 1,
+                    )),
+                )
+            });
+            let front_matter = MarkdownFrontMatter::new()
+                .with_id(MarkdownField::new("novel-ch001", range("novel-ch001")))
+                .with_kind(MarkdownField::new(document_kind, range(document_kind)))
+                .with_name(MarkdownField::new("Chapter 1", range("Chapter 1")));
+            let view = MarkdownSourceView::new("r1")
+                .with_front_matter(front_matter)
+                .with_headings(headings.to_vec())
+                .with_scannable_ranges(vec![range("See @{novel-ch001/p01}.")]);
+            parse_source(
+                SourceFile::new(
+                    "docs/source/novel-ch001.md".to_owned(),
+                    "r1".to_owned(),
+                    Arc::from(text.as_bytes()),
+                ),
+                Some(view),
+            )
+        };
+
+        let delta = parse("source");
+        assert!(delta.is_valid());
+        assert!(delta.diagnostics().is_empty(), "{:?}", delta.diagnostics());
+        let snapshot = update_snapshot(None, SemanticUpdate::new().with_file(delta));
+        let diagnostics = snapshot.diagnostics("docs/source/novel-ch001.md");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let target = Target::parse("@{novel-ch001/p01}").expect("section target");
+        assert!(resolve(&snapshot, &target).is_ok());
+        assert_eq!(snapshot.references(&target).len(), 1);
+
+        let unknown = parse("novel");
+        assert_eq!(unknown.diagnostics().len(), 1);
+        assert_eq!(
+            unknown.diagnostics()[0].code(),
+            DiagnosticCode::INVALID_MARKDOWN
+        );
+    }
 
     #[test]
     fn title_card_prompt_stays_literal_and_rejects_references() {

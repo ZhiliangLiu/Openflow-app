@@ -46,6 +46,36 @@ Supported document kinds:
 | `storyboard` | Shot breakdown tables: which clip each shot belongs to, how it joins the one before, what the viewer has to understand, camera, opening and ending state, audio, and `@{...}` asset references |
 | `lore` | World-building, timelines, factions, and continuity bibles |
 | `notes` | Production checklists, meeting notes, and scratchpads |
+| `source` | The original text of an imported novel, one chapter per document under `docs/source/` (see [Importing a Novel as Source Documents](#importing-a-novel-as-source-documents)) |
+
+## Importing a Novel as Source Documents
+
+To adapt a novel, add it to the project as one UTF-8 `.txt` or `.md` file of up to 20 MiB and ask the Assistant to import it, for example "import `novel.txt` as source, title Rainy Inn". The Assistant uses its `import_novel_source` tool, which copies the text without rewriting it. You can also paste a short passage into the chat.
+
+### Chapter Splitting
+
+Each chapter becomes one `source` document, such as `docs/source/rainy-inn-ch001.md`. A chapter starts at a line of its own in one of these forms:
+
+| Form | Examples |
+| :--- | :--- |
+| Chinese headings | `第十二章 夜谈`, `第3回`, `楔子`, `序章`, `引子`, `前言`, `尾声`, `番外` |
+| English headings | `Chapter 12`, `Chapter IV: The Inn`, `Prologue`, `Epilogue` |
+| Markdown headings | `# Title` and `## Title`, outside fenced code blocks |
+
+- Text before the first heading is kept in a document numbered `ch000`.
+- A chapter over the size limit, 180 KB unless you ask for another value between 16 KB and 240 KB, is split between paragraphs into `-p1`, `-p2`, and so on. A novel without headings is split the same way.
+- A heading with no text below it, such as a volume title, is kept at the start of the next chapter.
+- Spaces and tabs at the start and end of lines are removed. Characters in the novel that would open a heading, code block, HTML block, or `@{...}` reference get a backslash in the file, so they stay plain text and cannot break the document.
+
+The import never overwrites a file or reuses an ID that is already in the project; choose another ID prefix to import a second version. Undoing an Assistant turn does not remove imported documents. A novel with so many chapters that its index would exceed 250 KB is refused; import it volume by volume.
+
+### Source Lines and Anchors
+
+Every imported document opens with its position in the original file, for example `Source lines: 1–142`. Below that, paragraphs are grouped by six under headings with anchors, for example `### Paragraph 7–12 {#p07}`. The anchor is the number of the first paragraph in the group, so scripts, outlines, and continuity events can point to the exact passage they come from, such as `@{rainy-inn-ch001/p07}`.
+
+### Coverage Index
+
+The import also creates `docs/source/<prefix>-index.md`, a `notes` document with one row per source document: its reference, title, source lines, character count, and coverage. Every row starts as `unread`. The Assistant changes a row to `read` after reading that document, and you can edit the table yourself. Check that no row is `unread` before you approve an episode outline; Openflow does not check this for you.
 
 ## Formatting and Complex Tables
 
