@@ -111,6 +111,40 @@ Plugins can take part in a message before it is sent and after a reply finishes.
 
 ![Conversation transcript with plugin participation, rewrite, context, and prompt warnings](../assets/screenshots/en/assistant-plugin-transcript.png)
 
+### Model Request Overlays and Parameter Adjustments
+
+When a plugin's **Model request hook** runs before a model request, it can add context, adjust model parameters, and rewrite the request view sent to the model for that request only. These changes never modify saved conversation history, message text, attachments, or project files.
+
+- **Request view changes**: Each applied request-view change shows a soft badge at the top of the conversation reading `Model request view modified by <plugin> (this request only, not saved to history)`. Expanding it shows `Edits`, `Inserted messages`, `Tools` (`<before> → <after>`, with `None` for an empty list), `Dropped tool messages` (`Yes` or `No`), `Host repairs`, `Base digest`, and `Effective digest` (the first 12 characters of each SHA-256 digest, or `None`). If a plugin's change would exceed the context or provider limit, Openflow rolls back the most recently applied plugin change instead of truncating content, so reverted changes are not shown as applied.
+- **Parameter adjustments**: Each applied model parameter change shows a soft badge `Parameters adjusted by <plugin>` followed by `<id>: <requested> → <effective>`. When the host clamps a value to the model or provider range, the line ends with ` · Clamped`. The model receives the effective value while saved conversation history and settings keep their original values.
+
+### Stream Checking, Retries, and Replayed Replies
+
+Plugins with **Stream gate** can inspect assistant replies and visible thinking before they appear.
+
+- **Stream checking**: While a plugin holds streamed output for review, the assistant shows `Checking with plugins…`. Output appears as the plugin releases it; held output is forced to continue when its hold limit or time budget runs out.
+- **Automatic retries**: When a stream-gate plugin asks to retry a model request, the retry runs only if that plugin's **Allow automatic model retries** switch is on under **Settings > Plugins** and the plugin has the retry permission. The attempt is labelled `Retrying with plugin (attempt <n>)`. Retries happen within the same turn and are bounded: at most 4 plugin retries per request and 8 per turn, within shared stream-gate budgets of 15 seconds per request and 30 seconds per turn. Retries can make extra model calls and increase token usage.
+- **Extra usage badge**: When plugin retries or extra retry tokens were recorded in the conversation, a warning badge at the top of the conversation reads `Plugin retries: <count> · extra tokens: +<input> in / +<output> out`; hovering it shows the latest `Retrying with plugin (attempt <n>)` tooltip.
+- **Replayed replies**: If a stream-gate plugin falls back to a replayed reply instead of a retried model call, Openflow shows a `Plugin replayed` badge with the plugin identifier at the top of the conversation. A replay uses only buffered answer text (no thinking or tool calls), is refused once answer text has already been displayed or when the model requires reasoning replay, and does not count the discarded attempt's usage in the replayed message.
+
+### Tool Result Rewrites
+
+Plugins with **Tool result hook** can read and rewrite a tool result before the model sees it. Under a rewritten tool call row, Openflow shows the toggle chip `Original / Rewritten`, the caption `Rewritten by <plugin>`, and a view label `Original` or `Rewritten`. The row starts on `Original`; activate `Original / Rewritten` to switch between the original output and the rewritten text the model received. If either version is unavailable, the view shows `This version of the tool result is not available.`
+
+### Plugin-Injected Context Usage
+
+Plugin prompt sections, request context, and plugin context items count toward the conversation's context usage. When plugins add tokens beyond the base conversation estimate, the composer toolbar shows a soft `+<tokens> plugin` badge beside the context gauge, and the gauge tooltip includes a `Plugin-injected` row with the extra token count. The gauge percentage, `Used`, `Max context`, `Auto-compact at`, and `Remaining` values still report the full request including plugin content; `Plugin-injected` shows how much of that total came from plugins rather than the conversation itself.
+
+### Assistant Plugin Panels and Actions
+
+Plugins with **Panels and actions** add host-rendered declarative controls in three slots. Plugin panels cannot inject HTML, scripts, styles, or arbitrary URLs.
+
+- **Sidebar pages**: Plugin sidebar pages appear as toggle chips labeled with the page title in the conversation header; hovering shows `<title> (from <plugin>)`. Selecting one opens a panel above the conversation with the page title, `From <plugin>`, and a `Close plugin panel` button; selecting the header toggle again closes it.
+- **Composer accessories**: Plugin accessories render in a wrapping row at the top of the composer frame, above your text field. While loading they show `Checking with plugins…`; an empty accessory shows `This plugin panel has no content yet.`; a failed render shows `Plugin surface unavailable` with a `Retry` action.
+- **Message actions**: Each plugin message action adds an icon-only button to the message's action row alongside the host controls, with the tooltip `<title> (from <plugin>)` and the title as its accessible label. Selecting it opens the plugin panel above the conversation; selecting it again or using `Close plugin panel` closes it.
+
+Native message controls `Copy`, `Edit and resend`, and `Fork from here` remain host-owned and stay available; plugin panels and actions cannot replace, hide, or suppress them. Panels appear only while the plugin is enabled and active and its **Panels and actions** switch is on; disabling the plugin, turning off the switch, or hiding the surface removes the panel. A failed panel render shows `Plugin surface unavailable` with `Retry`, and error text returned by the plugin appears in an alert inside the panel.
+
 ### Message Queue, Branching, Editing, and Compaction
 
 - **Message queue**: While the Assistant is running, pressing `Enter` or clicking the `Queue` button adds a text message to the queue above the composer instead of failing. The queue is a docked, collapsible tray above the composer with the header `Queued · N`, a collapse/expand toggle (`Collapse queue` / `Expand queue`), and the hint `Runs in order after the current reply`. When two or more items are queued, `Clear all` removes every local queued message and deletes every runtime follow-up without stopping the active run. Each row starts with a numbered badge (`1`, `2`, `3`…), shows its text on one line (hover for the full text), and marks local-only messages with an attachment icon. The tray body caps its height and scrolls when the queue grows. Actions run from left to right as `Steer`, `Edit`, and `Delete`, with `Delete` at the far right: `Steer` moves the message into the current run now (completed work is not undone) and appears as a compact labeled action when available or a muted icon-only action with a reason tooltip when unavailable; `Edit` takes the message back into the composer, only when the composer is empty; `Delete` removes the row. Messages with @ mentions or attachments cannot be steered by the runtime, so their `Steer` action is disabled with the tooltip `Messages with mentions or attachments can only be queued`, and the panel sends them normally, in order, after the run ends. The tray resets to expanded when the queue empties. After `Stop`, the composer shows `Stopping` until the runtime confirms the run ended; messages sent during that window are queued, and queued messages stay visible and are sent after the stop finishes.

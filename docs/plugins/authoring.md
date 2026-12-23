@@ -10,11 +10,11 @@ A package declares exactly one world. The world fixes the host interfaces the co
 
 | World | State in this release | Allowed imports | Mandatory exports | Allowed contributions |
 | --- | --- | --- | --- | --- |
-| `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` in 1.0.0; add `host-kv` in 1.3.0; add `host-assistant` in 1.4.0 | `guest-lifecycle`, `guest-ui`, `guest-node-actions`; add `guest-assistant` in 1.4.0 | `settings_page`, `node_actions`; add `assistant` in 1.4.0 |
+| `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` in 1.0.0; add `host-kv` in 1.3.0; add `host-assistant` in 1.4.0; add `host-model`, `host-asset`, and `host-workspace`, and extend `host-assistant`, in 1.5.0 | `guest-lifecycle`, `guest-ui`, `guest-node-actions`; add `guest-assistant` in 1.4.0 and its expanded 1.5.0 form in 1.5.0 | `settings_page`, `node_actions`; add `assistant` in 1.4.0 and the 1.5.0 assistant contributions in 1.5.0 |
 | `media-provider-plugin` | Activatable | `host-core`, `host-http` in 1.0.0; `host-core`, `host-http`, `host-media` in 1.1.0 and 1.2.0 | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
 | `browser-plugin` | Inspect-only | All `interactive-plugin` 1.0.0 allowed imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
 
-Interactive packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.3.0` contract in [WIT 1.3.0 interactive packages](#wit-130-interactive-packages), or the additive `openflow:plugin@1.4.0` contract in [WIT 1.4.0 interactive packages](#wit-140-interactive-packages) and [Assistant Extensions (WIT 1.4.0)](#assistant-extensions-wit-140). Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages), or the `openflow:plugin@1.2.0` contract in [WIT 1.2.0 media packages](#wit-120-media-packages). `browser-plugin` accepts `1.0.0` only. A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
+Interactive packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.3.0` contract in [WIT 1.3.0 interactive packages](#wit-130-interactive-packages), the additive `openflow:plugin@1.4.0` contract in [WIT 1.4.0 interactive packages](#wit-140-interactive-packages) and [Assistant Extensions (WIT 1.4.0)](#assistant-extensions-wit-140), or the `openflow:plugin@1.5.0` contract in [WIT 1.5.0 interactive packages](#wit-150-interactive-packages) and [Assistant Runtime Extensions (WIT 1.5.0)](#assistant-runtime-extensions-wit-150). Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages), or the `openflow:plugin@1.2.0` contract in [WIT 1.2.0 media packages](#wit-120-media-packages). `browser-plugin` accepts `1.0.0` only. A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
 
 `browser-plugin` packages pass package and manifest validation, but Openflow does not load them in this release: loading returns `plugins.capability_unavailable`. Do not target that world.
 
@@ -31,10 +31,10 @@ Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomne
 | Rust | 1.85 or newer, edition 2024 |
 | Rust target | `wasm32-unknown-unknown` |
 | `wit-bindgen` | `=0.60.0` |
-| `wasm-tools` | A release from the 1.254 line for 1.0.0 packages, or the 1.264 line for 1.1.0 through 1.4.0 packages |
+| `wasm-tools` | A release from the 1.254 line for 1.0.0 packages, or the 1.264 line for 1.1.0 through 1.5.0 packages |
 | `zip` or Python | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r`, or Python 3 with the standard `zipfile` module |
 
-The host compiles components with Wasmtime 51.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.60.0 are built on the `wit-*` 0.254 line; the component binary format is versioned and validated by the host, so the 1.0.0 examples built with that line keep loading. For 1.1.0 and 1.2.0 media packages and 1.3.0 and 1.4.0 interactive packages use a `wasm-tools` release from the 1.264 line, whose component encoding matches the host's 0.264 WIT line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
+The host compiles components with Wasmtime 51.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.60.0 are built on the `wit-*` 0.254 line; the component binary format is versioned and validated by the host, so the 1.0.0 examples built with that line keep loading. For 1.1.0 and 1.2.0 media packages and 1.3.0 through 1.5.0 interactive packages use a `wasm-tools` release from the 1.264 line, whose component encoding matches the host's 0.264 WIT line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
 
 ```sh
 cargo tree -p example-settings-page -i wit-parser
@@ -44,9 +44,9 @@ The host rejects a component whose binary encoding version is not 13. `wasm-tool
 
 ## Plugin SDK
 
-The repository provides `openflow-plugin-sdk` in `crates/plugin-sdk` for `interactive-plugin` packages targeting WIT 1.4.0. It generates the bindings from the host's WIT 1.4.0 contract, provides defaults for every `Plugin` trait method, and re-exports the host interfaces as `host::core`, `host::node`, `host::kv`, `host::http`, and `host::assistant`. A plugin built with the SDK does not copy the WIT contract or depend on `wit-bindgen` itself.
+The repository provides `openflow-plugin-sdk` in `crates/plugin-sdk` for `interactive-plugin` packages. The crate root targets WIT 1.4.0: it generates the bindings from the host's WIT 1.4.0 contract, provides defaults for every `Plugin` trait method, and re-exports the host interfaces as `host::core`, `host::node`, `host::kv`, `host::http`, and `host::assistant`. The `v1_5` module generates the WIT 1.5.0 bindings and exposes the 1.5.0 trait and host modules in the same layout. A plugin built with the SDK does not copy the WIT contract or depend on `wit-bindgen` itself.
 
-A minimal plugin has a `Cargo.toml` dependency and a `src/lib.rs` that implements `Plugin` and invokes `export_plugin!`:
+A minimal 1.4.0 plugin has a `Cargo.toml` dependency and a `src/lib.rs` that implements `Plugin` and invokes `export_plugin!`:
 
 ```toml
 [dependencies]
@@ -63,7 +63,7 @@ impl Plugin for MyPlugin {}
 export_plugin!(MyPlugin);
 ```
 
-The empty implementation succeeds for `activate` and `on_host_event`, does nothing for `deactivate`, returns no sections from `prompt_sections`, returns `Continue` from `before_turn` and `after_assistant`, and returns `plugins.capability_unavailable` from `render_settings`, `on_settings_event`, `invoke_node_action`, `invoke_tool`, and `run_command`. A standalone repository can instead pin the SDK to a revision of `https://github.com/ZhiliangLiu/Openflow-app` in its dependency table.
+The empty implementation succeeds for `activate` and `on_host_event`, does nothing for `deactivate`, returns no sections from `prompt_sections`, returns `Continue` from `before_turn` and `after_assistant`, and returns `plugins.capability_unavailable` from `render_settings`, `on_settings_event`, `invoke_node_action`, `invoke_tool`, and `run_command`. A standalone repository can instead pin the SDK to a revision of `https://github.com/ZhiliangLiu/Openflow-app` in its dependency table. The 1.5.0 trait and its defaults are described in [SDK Usage (`v1_5`)](#sdk-usage-v1_5).
 
 ## Project Layout
 
@@ -76,15 +76,17 @@ my-plugin/
 ├── i18n/
 │   ├── en.json
 │   └── zh-CN.json
-├── skills/                (optional, 1.4.0)
+├── skills/                (optional, 1.4.0 and 1.5.0)
 │   └── review/SKILL.md
-├── teams/                 (optional, 1.4.0)
+├── teams/                 (optional, 1.4.0 and 1.5.0)
 │   └── writing-team/team.json
-└── tools/                 (optional, 1.4.0)
-    └── lookup.schema.json
+├── tools/                 (optional, 1.4.0 and 1.5.0)
+│   └── lookup.schema.json
+└── assets/                (optional, read with host-asset in 1.5.0)
+    └── example.png
 ```
 
-`wit/plugin.wit` is a copy of the host contract for the package's `wit_version`: the 1.0.0 contract printed in [The WIT Contract](#the-wit-contract), `crates/plugins/wit/v1_3/plugin.wit`, or `crates/plugins/wit/v1_4/plugin.wit`. Copy it verbatim; the 1.0.0 file includes all three worlds even when the package targets only one of them. A plugin built with `openflow-plugin-sdk` does not carry `wit/plugin.wit`; the SDK generates the bindings from the host crate. `i18n/en.json` is mandatory. `i18n/<locale>.json` files for other locales are optional. Cargo build output, `src/`, `Cargo.toml`, and the WIT file are build inputs and must never appear inside the `.ofplugin` archive. The optional `skills/`, `teams/`, and `tools/` directories are 1.4.0 assistant package resources described in [Assistant Package Layout and Limits](#assistant-package-layout-and-limits).
+`wit/plugin.wit` is a copy of the host contract for the package's `wit_version`: the 1.0.0 contract printed in [The WIT Contract](#the-wit-contract), `crates/plugins/wit/v1_3/plugin.wit`, `crates/plugins/wit/v1_4/plugin.wit`, or `crates/plugins/wit/v1_5/plugin.wit`. Copy it verbatim; the 1.0.0 file includes all three worlds even when the package targets only one of them. A plugin built with `openflow-plugin-sdk` does not carry `wit/plugin.wit`; the SDK generates the bindings from the host crate. `i18n/en.json` is mandatory. `i18n/<locale>.json` files for other locales are optional. Cargo build output, `src/`, `Cargo.toml`, and the WIT file are build inputs and must never appear inside the `.ofplugin` archive. The optional `skills/`, `teams/`, and `tools/` directories are assistant package resources described in [Assistant Package Layout and Limits](#assistant-package-layout-and-limits); `assets/` is exposed through `host-asset` to 1.5.0 packages.
 
 ## The WIT Contract
 
@@ -590,7 +592,7 @@ interface host-kv {
 }
 ```
 
-A component built for 1.3.0 loads only under a 1.3.0 manifest; 1.0.0, 1.1.0 and 1.2.0 packages keep their existing behavior. The `node_write` and `storage` permissions are accepted on `interactive-plugin` 1.3.0 and 1.4.0 manifests; declaring either on another world or version is rejected with `plugins.incompatible_version`.
+A component built for 1.3.0 loads only under a 1.3.0 manifest; 1.0.0, 1.1.0 and 1.2.0 packages keep their existing behavior. The `node_write` and `storage` permissions are accepted on `interactive-plugin` 1.3.0, 1.4.0, and 1.5.0 manifests; declaring either on another world or version is rejected with `plugins.incompatible_version`.
 
 #### Source prompts and write-back
 
@@ -755,7 +757,32 @@ interface guest-assistant {
 }
 ```
 
-A component built for 1.4.0 loads only under a 1.4.0 manifest. 1.0.0, 1.1.0, 1.2.0, and 1.3.0 packages keep their existing behavior, and a 1.3.0 package does not need to export `guest-assistant` or import `host-assistant`. Assistant permissions and `[contributions.assistant]` are accepted only on `interactive-plugin` 1.4.0; declaring them on any other world or version is rejected with `plugins.invalid_package`. See [Assistant Extensions (WIT 1.4.0)](#assistant-extensions-wit-140) for every assistant capability and host call.
+A component built for 1.4.0 loads only under a 1.4.0 manifest. 1.0.0, 1.1.0, 1.2.0, and 1.3.0 packages keep their existing behavior, and a 1.3.0 package does not need to export `guest-assistant` or import `host-assistant`. The six 1.4.0 assistant permissions, the four 1.4.0 assistant contribution kinds, and `[contributions.assistant]` are accepted on `interactive-plugin` 1.4.0 and 1.5.0 manifests; the ten 1.5.0 permissions and the four 1.5.0 assistant contribution kinds are accepted only on 1.5.0. Declaring any of them on another world or version is rejected with `plugins.invalid_package`. The `sections` contribution uses `timeout_secs` (1–15, default 5) in 1.4.0 and `timeout_ms` (50–2000, default 500) in 1.5.0; declaring the other field rejects the package with `plugins.invalid_package`. See [Assistant Extensions (WIT 1.4.0)](#assistant-extensions-wit-140) and [Assistant Runtime Extensions (WIT 1.5.0)](#assistant-runtime-extensions-wit-150) for every assistant capability and host call.
+
+### WIT 1.5.0 interactive packages
+
+`openflow:plugin@1.5.0` is an interactive-only package. Copy `crates/plugins/wit/v1_5/plugin.wit` verbatim, set `wit_version = "1.5.0"`, and use `world = "interactive-plugin"`. The world is:
+
+```wit
+world interactive-plugin {
+  import host-core;
+  import host-node;
+  import host-http;
+  import host-kv;
+  import host-assistant;
+  import host-model;
+  import host-asset;
+  import host-workspace;
+  export guest-lifecycle;
+  export guest-ui;
+  export guest-node-actions;
+  export guest-assistant;
+}
+```
+
+The 1.5.0 contract keeps `host-core`, `host-node`, `host-http`, `host-kv`, `guest-lifecycle`, `guest-ui`, and `guest-node-actions` unchanged from 1.4.0. It adds the `host-model`, `host-asset`, and `host-workspace` imports, extends `host-assistant` with transcript, policy, content-selection, and surface methods, extends `assistant-contribution` with `request`, `stream-gate`, `tool-results`, and `surfaces`, and replaces the 1.4.0 `guest-assistant` export set with ten exports: `before-turn`, `after-assistant`, `invoke-tool`, `run-command`, `prompt-layout`, `before-model-request`, `stream-gate`, `after-tool-result`, `render-assistant-surface`, and `on-assistant-surface-event`. The SDK module `openflow_plugin_sdk::v1_5` generates this contract and provides defaults for all ten functions.
+
+The package adds ten permissions (`assistant_step`, `assistant_request_view`, `assistant_history`, `assistant_stream`, `assistant_retry`, `assistant_model_params`, `assistant_tool_results`, `assistant_policy`, `assistant_surface`, and `workspace_read`), the `[contributions.assistant.sections]` `timeout_ms` field, the `[contributions.assistant.request]`, `[contributions.assistant.stream]`, and `[contributions.assistant.tool_results]` tables, and `[[contributions.assistant.surfaces]]` entries. A component built for 1.5.0 loads only under a 1.5.0 manifest; 1.0.0 through 1.4.0 components cannot load under a 1.5.0 manifest and a 1.5.0 component cannot load under a 1.4.0 manifest. Declaring a 1.5.0 permission or contribution on a 1.4.0 or lower manifest is rejected with `plugins.invalid_package`; declaring `timeout_secs` in a 1.5.0 `sections` table is also rejected with `plugins.invalid_package`. See [Assistant Runtime Extensions (WIT 1.5.0)](#assistant-runtime-extensions-wit-150) for all contracts, manifest fields, limits, audit records, and error codes.
 
 ### Lifecycle
 
@@ -850,7 +877,7 @@ A required field without a default has no value to build the initial configurati
 
 ## Assistant Extensions (WIT 1.4.0)
 
-An `interactive-plugin` that targets `openflow:plugin@1.4.0` can extend the AI assistant through eight capabilities: packaged skills (A), packaged team definitions (B), system prompt sections (C), whole-system-prompt replacement (D), plugin tools (E), slash commands (F), a `before-turn` input hook (G), and an `after-assistant` reply hook (H). It can also query and request changes to its own assistant contribution switches through `host-assistant`.
+An `interactive-plugin` that targets `openflow:plugin@1.4.0` can extend the AI assistant through eight capabilities: packaged skills (A), packaged team definitions (B), system prompt sections (C), whole-system-prompt replacement (D), plugin tools (E), slash commands (F), a `before-turn` input hook (G), and an `after-assistant` reply hook (H). It can also query and request changes to its own assistant contribution switches through `host-assistant`. A 1.5.0 package retains these capabilities and adds runtime request, stream, tool-result, transcript, policy, content-selection, and surface extensions in [Assistant Runtime Extensions (WIT 1.5.0)](#assistant-runtime-extensions-wit-150); in 1.5.0, `sections` uses `prompt-layout` instead of `prompt-sections`.
 
 Every assistant capability is controlled in two layers: the host filters by the manifest declaration and the approved permissions, and the user controls a per-plugin switch for each declared contribution in the plugin's host settings page. Each contribution acts only while its switch is on; `replace-all` additionally starts off after installation and requires explicit user confirmation to turn on.
 
@@ -858,7 +885,7 @@ Every assistant capability is controlled in two layers: the host filters by the 
 
 Use `wit_version = "1.3.0"` when the package only contributes settings pages, node actions, KV storage, or node prompt editing. A 1.3.0 package needs no `guest-assistant` export and no assistant code, and every 1.3.0 permission and host call keeps working unchanged.
 
-Use `wit_version = "1.4.0"` only when the package needs at least one assistant capability. A 1.4.0 package must export every function in `guest-assistant` even when it only uses one capability, implements the 1.4.0 contract by copying `crates/plugins/wit/v1_4/plugin.wit` or by depending on `openflow-plugin-sdk`, and can still use every 1.3.0 host call and permission. A 1.3.0 component cannot load under a 1.4.0 manifest, and a 1.4.0 component cannot load under a 1.3.0 manifest.
+Use `wit_version = "1.4.0"` or `"1.5.0"` only when the package needs at least one assistant capability. A 1.4.0 package must export every function in its five-function `guest-assistant` contract; a 1.5.0 package must export every function in its ten-function `guest-assistant` contract. Implement the chosen contract by copying `crates/plugins/wit/v1_4/plugin.wit` or `crates/plugins/wit/v1_5/plugin.wit`, or by depending on `openflow-plugin-sdk` (using the `v1_5` module for 1.5.0). A 1.3.0 component cannot load under a 1.4.0 or 1.5.0 manifest, a 1.4.0 component cannot load under a 1.3.0 or 1.5.0 manifest, and a 1.5.0 component cannot load under a 1.3.0 or 1.4.0 manifest.
 
 ### The Required `guest-assistant` Export
 
@@ -912,10 +939,10 @@ A 1.4.0 plugin runs in at most two Wasm instances:
 State isolation rules:
 
 - The hook instance never runs `activate()`, `deactivate()`, or `on-host-event()`, and has its own Wasm linear memory and statics. State initialized in `activate()` or kept in a `static` is **not** available to `prompt-sections`, `before-turn`, or `after-assistant`. Store state that hooks need in `host-kv` or plugin configuration (`host-core.get-config`), or derive it from the hook input.
-- Both instances read the same plugin configuration and KV store. A hook can read configuration with `get-config`; `set-config` is refused on the hook instance with `plugins.permission_denied`. Write configuration from the main instance (for example from a settings event or slash command handler). A hook may write KV and call `host-assistant.sections-changed()` when it changes state that the next `prompt-sections` call must see.
+- Both instances read the same plugin configuration and KV store. A hook can read configuration with `get-config`; `set-config` is refused on the hook instance with `plugins.permission_denied`. Write configuration from the main instance (for example from a settings event or slash command handler). In 1.4.0 a hook may write KV and call `host-assistant.sections-changed()` when it changes state that the next `prompt-sections` call must see; in 1.5.0 only Main may call `sections-changed()`.
 - On the hook instance, `host-core.set-config`, `host-assistant.set-contributions`, and every `host-node` call return `plugins.permission_denied`. `guest-lifecycle`, `guest-ui`, and `guest-node-actions` are never called there.
 - The hook instance is independent of main-instance node actions: while a plugin runs a long node action, its hooks still run when invoked. Conversely, while the main instance runs a node action, `invoke-tool` and `run-command` fail fast with `plugins.plugin_busy` instead of queueing.
-- The hook instance counts against the host's live store quota (16 stores by default). When no store is available, `hook_status` becomes `ResourceLimited`; calls that need the hook cannot run, and each capability follows its `on_failure` policy (sections are dropped or block the request, `before-turn` is skipped or rejects the send, `after-assistant` is skipped). Tools, commands, settings, and node actions keep working. Each instance has its own in-flight limit of 8 normal calls.
+- The hook instance counts against the host's live store quota (32 stores by default, shared by every main, hook, and runtime instance). When no store is available, `hook_status` becomes `ResourceLimited`; calls that need the hook cannot run, and each capability follows its `on_failure` policy (sections are dropped or block the request, `before-turn` is skipped or rejects the send, `after-assistant` is skipped). Tools, commands, settings, and node actions keep working. Each instance has its own in-flight limit of 8 normal calls. For 1.5.0 plugins, the Runtime instance has the same quota and its own `runtime_status`; see [The Three Instances and the Restricted Linker](#the-three-instances-and-the-restricted-linker).
 - Fault counting is per instance: three faults or timeouts within ten minutes latch that instance. A hook-instance fault sets `hook_status` to `Faulted` and disables only C/D/G/H; the main instance, settings page, node actions, tools, and commands stay available. A main-instance fault faults the whole plugin and releases the hook instance. Faulted hook status is held in memory only; restarting Openflow or choosing **Re-enable assistant extensions** in the host plugin settings resets it and creates a fresh hook instance when needed.
 - Disabling, uninstalling, or upgrading the plugin drains and releases both instances and invalidates both generations.
 
@@ -1050,7 +1077,7 @@ The matching package adds `skills/`, `teams/`, and the two files under `tools/`;
 
 ### Assistant Package Layout and Limits
 
-A 1.4.0 package keeps the normal package layout and adds three optional directories. Every path follows the same path validation, collision, UTF-8, and compression rules as the rest of the package; symlinks, `..`, absolute paths, and duplicate entries are rejected with `plugins.invalid_package`.
+A 1.4.0 or 1.5.0 package keeps the normal package layout and adds three optional assistant directories. Every path follows the same path validation, collision, UTF-8, and compression rules as the rest of the package; symlinks, `..`, absolute paths, and duplicate entries are rejected with `plugins.invalid_package`.
 
 | Directory | Contents | Limits |
 | --- | --- | --- |
@@ -1058,7 +1085,7 @@ A 1.4.0 package keeps the normal package layout and adds three optional director
 | `teams/` | One directory per team containing `team.json` and its member resource files, same structure as a workspace Team definition | At most 4 MiB total, 512 files, and 8 path segments below `teams/` |
 | `tools/` | JSON Schema files for `[[contributions.assistant.tools]]`, one object per file | At most 32 files, each at most 64 KiB, and each valid UTF-8 JSON object without duplicate keys |
 
-Directory entries are accepted for `i18n`, `assets`, `skills`, `teams`, and `tools`; avoid them with `zip -D` as before. Package-wide limits (20 MiB archive and uncompressed, 2000 entries, 1024-byte path) still apply. The package validation rejects `plugins.invalid_package` when a declared `skills` or `teams` contribution has no files, when a `skills/` or `teams/` directory is present without the manifest flag, or when a declared tool schema file is missing. Extra tool schema files that no manifest entry references are accepted and count toward the 32-file limit; every file under `tools/` must still be a valid UTF-8 JSON object of at most 64 KiB, and only referenced files are exposed. The package parser accepts `tools/` entries regardless of WIT version, but only declared 1.4.0 assistant tools use them; `skills/` and `teams/` entries are rejected unless the 1.4.0 assistant manifest declares them.
+Directory entries are accepted for `i18n`, `assets`, `skills`, `teams`, and `tools`; avoid them with `zip -D` as before. Package-wide limits (20 MiB archive and uncompressed, 2000 entries, 1024-byte path) still apply. The package validation rejects `plugins.invalid_package` when a declared `skills` or `teams` contribution has no files, when a `skills/` or `teams/` directory is present without the manifest flag, or when a declared tool schema file is missing. Extra tool schema files that no manifest entry references are accepted and count toward the 32-file limit; every file under `tools/` must still be a valid UTF-8 JSON object of at most 64 KiB, and only referenced files are exposed. The package parser accepts `tools/` entries regardless of WIT version, but only declared 1.4.0/1.5.0 assistant tools use them; `skills/` and `teams/` entries are rejected unless the 1.4.0/1.5.0 assistant manifest declares them. `assets/` entries are stored in the package content-addressed cache and readable through `host-asset` from 1.5.0 packages.
 
 On install or upgrade, the three directories are unpacked into the read-only data directory `<data>/plugins/unpacked/<plugin-id>/<package-digest>/` (with read-only permissions where the platform supports them). An upgrade activates the new digest first and then removes old digest directories. Uninstalling removes the plugin's unpacked directory; the separate **Delete local data…** confirmation removes the package copy, configuration, credentials, and KV data. Do not write to or rely on the unpacked path from the plugin — the guest has no filesystem access anyway.
 
@@ -1121,7 +1148,7 @@ A 1,000-character reserve is kept for host headings and separators. Because the 
 
 Dynamic sections (`dynamic = true`) are fetched once per run (`run-id` is added to the cache decision): every model request inside the same run's tool loop reuses the same result, and the host rechecks the budget on each request without calling the plugin again. Because each new run can produce different prompt text, dynamic sections invalidate cross-run model prompt caching; prefer fewer, compact dynamic sections.
 
-After changing section text, call `host-assistant.sections-changed()` from any instance (main or hook). The host increments this plugin's `sections-revision`, emits `PluginAssistantChanged`, and causes cached sections for all sessions of that plugin to be discarded on the next request. The next model request calls `prompt-sections` again. The host does **not** invalidate sections when you write configuration or KV; a mode switch or configuration change must explicitly call `sections-changed()`. For a per-session switch, key the state by `session-id` in `host-kv` (or derive from `session-id` in `prompt-sections`) and call `sections-changed()`; because the invalidation is per plugin, every session re-queries, but only the targeted session's returned content changes. Host settings pages are not bound to a session, so they suit global modes; slash commands receive `session-id` and suit per-session modes.
+After changing section text, call `host-assistant.sections-changed()` from any instance (main or hook) in 1.4.0; in 1.5.0 only Main may call it. The host increments this plugin's `sections-revision`, emits `PluginAssistantChanged`, and causes cached sections for all sessions of that plugin to be discarded on the next request. The next model request calls `prompt-sections` again. The host does **not** invalidate sections when you write configuration or KV; a mode switch or configuration change must explicitly call `sections-changed()`. For a per-session switch, key the state by `session-id` in `host-kv` (or derive from `session-id` in `prompt-sections`) and call `sections-changed()`; because the invalidation is per plugin, every session re-queries, but only the targeted session's returned content changes. Host settings pages are not bound to a session, so they suit global modes; slash commands receive `session-id` and suit per-session modes.
 
 **Scopes.** `main` is a normal conversation; `child` is a sub-agent run; `scheduled` is an automation root run; `prompt-help` is a node prompt-help session. A plugin's C/D/G/H capabilities apply to a scope only when the manifest lists that scope. Prompt Help sessions accept sections only when declared, and never apply replace-all. Temporary runs do not go through system prompt assembly and cannot be extended.
 
@@ -1236,7 +1263,7 @@ The host registry is the single source of truth for assistant contribution switc
 
 ### Assistant Permissions and Install Copy
 
-`skills` and `teams` require no permission; the install confirmation lists the bundled skills and teams under `Included with this plugin` as `Skill: <name>` and `Team: <name>`, with the note `These resources are read-only and need no extra permission.` The six assistant permissions are accepted only on `interactive-plugin` 1.4.0 manifests, and their install confirmation lines are:
+`skills` and `teams` require no permission; the install confirmation lists the bundled skills and teams under `Included with this plugin` as `Skill: <name>` and `Team: <name>`, with the note `These resources are read-only and need no extra permission.` The six 1.4.0 assistant permissions are accepted on `interactive-plugin` 1.4.0 and 1.5.0 manifests; the ten 1.5.0 assistant permissions are accepted only on 1.5.0 manifests. Their install confirmation lines are:
 
 | Permission | Capability | Install confirmation (en / zh-CN) |
 | --- | --- | --- |
@@ -1247,7 +1274,7 @@ The host registry is the single source of truth for assistant contribution switc
 | `assistant_tools` | E plugin tools | Can provide tools to the assistant / 可为助手提供工具 |
 | `assistant_commands` | F slash commands | Can add slash commands / 可添加斜杠命令 |
 
-When a package declares `assistant_input` or `assistant_observe` and also declares `network_origins`, the install confirmation adds the warning `This plugin can read your conversations and can access these addresses` (zh-CN: `这个插件能读到对话内容，并可以访问以下地址`) followed by the addresses it can access. Declaring an assistant permission or `[contributions.assistant]` on a lower version or non-interactive world is rejected with `plugins.invalid_package`. At runtime the host intersects the declared manifest with the approved grants: a contribution whose permission was not granted is not called, its sections are ignored, and its tool/command/skill/team is not listed. `set-contributions()` cannot grant a missing permission. Revoking a plugin's permissions clears the switches for `sections`, `replace-all`, `tools`, `commands`, `before-turn`, and `after-assistant`; skills and teams remain declared but the plugin is stopped.
+When a package declares a conversation-reading permission (`assistant_input`, `assistant_observe`, `assistant_step`, `assistant_request_view`, `assistant_history`, `assistant_stream`, or `assistant_tool_results`) and also declares `network_origins`, the install confirmation adds the warning `This plugin can read your conversations and can access these addresses` (zh-CN: `这个插件能读到对话内容，并可以访问以下地址`) followed by the addresses it can access. A package that declares `assistant_step`, `assistant_stream`, `assistant_retry`, or `assistant_tool_results` also shows the runtime-hook latency and usage notice described in [Runtime Hooks and Wall-Clock Budgets](#runtime-hooks-and-wall-clock-budgets). Declaring an assistant permission or `[contributions.assistant]` on a lower version or non-interactive world is rejected with `plugins.invalid_package`; the 1.5.0 permissions and contribution kinds are rejected on 1.4.0 manifests. At runtime the host intersects the declared manifest with the approved grants: a contribution whose permission was not granted is not called, its sections are ignored, and its tool/command/skill/team is not listed. `set-contributions()` cannot grant a missing permission. Revoking a plugin's permissions clears every assistant contribution switch, including `request`, `stream-gate`, `tool-results`, and `surfaces`, clears the automatic retry and runtime-limit controls and the stored confirmed limits and content selection, and stops the plugin; skills and teams remain declared but the plugin is stopped.
 
 ### Assistant Failures and Drop Records
 
@@ -1263,7 +1290,7 @@ When a package declares `assistant_input` or `assistant_observe` and also declar
 
 ### Out of Scope
 
-The following are intentionally not part of 1.4.0 and are not offered by the host:
+The following are intentionally not part of the 1.4.0 assistant contract:
 
 | Not provided | Reason |
 | --- | --- |
@@ -1277,6 +1304,8 @@ The following are intentionally not part of 1.4.0 and are not offered by the hos
 | Host-provided assistant modes or presets | Modes are plugin configuration using C/D, `select`, budgets, and `sections-changed()` |
 | Extra model requests or automatic turns triggered by a plugin | A plugin cannot spend the user's model quota on its own; commands and hooks only return text or decisions |
 
+WIT 1.5.0 adds bounded, opt-in counterparts to several of these limits: request-view overlays for one model request, stream gating with bounded same-turn retries, tool-result rewriting before the model sees a result, and assistant surface slots. See [Assistant Runtime Extensions (WIT 1.5.0)](#assistant-runtime-extensions-wit-150).
+
 ### Session Recording
 
 Sessions keep a replayable record of everything a plugin contributed to what the model sees:
@@ -1289,7 +1318,527 @@ Sessions keep a replayable record of everything a plugin contributed to what the
 | `plugin_rewrites` in user message metadata | Each rewriting plugin's identity (id, name, version, package digest) and the `original` text that plugin received; the view exposes `rewritten_by` names and the first `original` | When a user message is rewritten before persistence |
 | `plugin_context { id, plugin_id, plugin_name, plugin_version, text, created_at, consumed_by }` | Full text added by `after-assistant`, its source, and the user message id that consumed it | When `after-assistant` returns `add-context`; updated when consumed |
 
-Together these records preserve each request's plugin prompt sections, applied replacement text, plugin tool names and schema digests, skill and team names and manifest digests, rewrites, added context, and drops even after the plugin upgrades, changes KV, or is uninstalled. Plugin skills and teams are recorded in `plugin_contributions` with their names and the SHA-256 of `SKILL.md` or the team manifest, including the shadowed-resource rules resolved by the catalogs; their bodies are not stored in the session, so locate the matching package by `package_digest`. Keep the package or its digest if you need to audit old plugin skill or team content. The model-facing heading, precedence sentence, and plugin context header are host text, not plugin snapshots. For prefix and suffix contributions the snapshot is the plugin's section text verbatim after interpolation; for a replace-all contribution it is the applied replacement text, including any appended `## Tools`, `## Tool Guidelines`, or `## Environment` sections.
+Together these records preserve each request's plugin prompt sections, applied replacement text, plugin tool names and schema digests, skill and team names and manifest digests, rewrites, added context, and drops even after the plugin upgrades, changes KV, or is uninstalled. Plugin skills and teams are recorded in `plugin_contributions` with their names and the SHA-256 of `SKILL.md` or the team manifest, including the shadowed-resource rules resolved by the catalogs; their bodies are not stored in the session, so locate the matching package by `package_digest`. Keep the package or its digest if you need to audit old plugin skill or team content. The model-facing heading, precedence sentence, and plugin context header are host text, not plugin snapshots. For prefix and suffix contributions the snapshot is the plugin's section text verbatim after interpolation; for a replace-all contribution it is the applied replacement text, including any appended `## Tools`, `## Tool Guidelines`, or `## Environment` sections. Requests that run the 1.5.0 pipeline additionally write per-request audit records under `<app-data>/plugin-audit/`, described in [Audit Storage and Visibility](#audit-storage-and-visibility).
+
+## Assistant Runtime Extensions (WIT 1.5.0)
+
+An `interactive-plugin` targeting `openflow:plugin@1.5.0` extends the assistant through the 1.4.0 capabilities plus runtime hooks that observe and shape model requests, streamed output, and tool results. The host runs 1.5.0 plugins in up to three isolated Wasm instances, keeps their request changes out of saved conversation history, confirms runtime limit changes with the user, and records detailed audit records in the application data directory. This section defines the SDK surface, instance architecture, every 1.5.0 host call and export, manifest fields, limits, audit storage, and failures. The 1.4.0 capabilities remain available in a 1.5.0 package and are documented in [Assistant Extensions (WIT 1.4.0)](#assistant-extensions-wit-140).
+
+### SDK Usage (`v1_5`)
+
+The `v1_5` module in `openflow-plugin-sdk` (`crates/plugin-sdk/src/v1_5.rs`) generates the bindings from `crates/plugins/wit/v1_5/plugin.wit`. It exports the trait, macro, types, and host modules:
+
+```rust
+use openflow_plugin_sdk::v1_5::{
+    Plugin, export_plugin,
+    host::{core, node, kv, http, assistant, model, asset, workspace},
+};
+```
+
+`openflow_plugin_sdk::v1_5::*` re-exports all WIT types (records, variants, and enums from the `types` interface), `Plugin`, `export_plugin!`, and `failure(code)`. `host::core` maps to `host-core`, `host::node` to `host-node`, `host::kv` to `host-kv`, `host::http` to `host-http`, `host::assistant` to `host-assistant`, `host::model` to `host-model`, `host::asset` to `host-asset`, and `host::workspace` to `host-workspace`.
+
+The `v1_5::Plugin` trait provides a default implementation for every export. A plugin overrides only the exports it uses:
+
+| Method | Default behavior |
+| --- | --- |
+| `activate() -> Result<(), Failure>` | Returns `Ok(())` |
+| `deactivate()` | Does nothing |
+| `on_host_event(event) -> Result<(), Failure>` | Returns `Ok(())` |
+| `render_settings() -> Result<String, Failure>` | Returns `plugins.capability_unavailable` |
+| `on_settings_event(event_json) -> Result<String, Failure>` | Returns `plugins.capability_unavailable` |
+| `invoke_node_action(action_id, input) -> Result<(), Failure>` | Returns `plugins.capability_unavailable` |
+| `prompt_layout(request) -> Result<PromptLayoutResult, Failure>` | Returns an empty `PromptLayoutResult` (`sections: []`, `suppress_blocks: []`) |
+| `before_model_request(request) -> Result<RequestExtension, Failure>` | Returns an empty `RequestExtension` (`contexts: []`, `parameters: []`, `overlay: None`) |
+| `stream_gate(event) -> Result<StreamDecision, Failure>` | Returns `StreamDecision::Allow` |
+| `after_tool_result(value) -> Result<ToolResultDecision, Failure>` | Returns `ToolResultDecision::Keep` |
+| `render_assistant_surface(request) -> Result<String, Failure>` | Returns `plugins.capability_unavailable` |
+| `on_assistant_surface_event(surface_id, event_json) -> Result<String, Failure>` | Returns `plugins.capability_unavailable` |
+| `before_turn(input) -> Result<TurnDecision, Failure>` | Returns `TurnDecision::Continue` |
+| `after_assistant(reply) -> Result<ReplyDecision, Failure>` | Returns `ReplyDecision::Continue` |
+| `invoke_tool(name, arguments_json) -> Result<ToolOutput, Failure>` | Returns `plugins.capability_unavailable` |
+| `run_command(name, args, session_id) -> Result<CommandResult, Failure>` | Returns `Ok(CommandResult::None)` |
+
+A minimal 1.5.0 plugin uses `v1_5` instead of the crate root:
+
+```rust
+use openflow_plugin_sdk::v1_5::{Plugin, export_plugin};
+
+struct MyPlugin;
+
+impl Plugin for MyPlugin {}
+
+export_plugin!(MyPlugin);
+```
+
+### The Three Instances and the Restricted Linker
+
+A 1.5.0 plugin runs in at most three Wasm instances. Each instance has its own linear memory, statics, call queue, in-flight limits, and fault counter. The host starts and releases the Hook and Runtime instances according to the plugin's effective switches and grants:
+
+| Instance | Exports it runs | Call purpose | Host access | Lifetime |
+| --- | --- | --- | --- | --- |
+| Main | `guest-lifecycle` (`activate`, `deactivate`, `on-host-event`), `guest-ui` (`render-settings`, `on-settings-event`), `guest-node-actions.invoke`, `guest-assistant.invoke-tool`, `guest-assistant.run-command`, `guest-assistant.render-assistant-surface`, `guest-assistant.on-assistant-surface-event` | `activate`, `deactivate`, `render_settings`, `settings_event`, `node_action`, `host_event`, `assistant_tool`, `assistant_command`; surface rendering uses the settings call purposes with short overrides | Full 1.5.0 linker, constrained by grants and call purpose. Only Main may call `host-core.set-config`, `host-node`, `host-assistant.set-contributions`, `host-assistant.request-policy`, `host-assistant.set-content-selection`, `host-assistant.sections-changed`, and `host-assistant.surfaces-changed` | Created when the plugin activates; `activate()` runs once on creation and after a fault destroys the store; released on disable, uninstall, or upgrade. A main fault faults the whole plugin and releases both other instances |
+| Hook | `guest-assistant.before-turn`, `guest-assistant.after-assistant` | `assistant_hook` | `host-core.get-config`, `host-kv`, `host-http` (declared origins), `host-model`, `host-asset`, `host-workspace`, `host-assistant.contribution-states`, and `host-assistant.read-transcript` (with `assistant_history`) | Created after activation while at least one of `sections`, `replace-all`, `before-turn`, or `after-assistant` is authorized and switched on; released when all four are off. It never runs `activate()`, `deactivate()`, or `on-host-event()` |
+| Runtime | `guest-assistant.prompt-layout`, `guest-assistant.before-model-request`, `guest-assistant.stream-gate`, `guest-assistant.after-tool-result` | `assistant_prompt_layout` for `prompt-layout`; `assistant_runtime` for `before-model-request`, `stream-gate`, and `after-tool-result` | Same restricted host access as Hook: `host-core.get-config`, `host-kv`, `host-http`, `host-model`, `host-asset`, `host-workspace`, `host-assistant.contribution-states`, and `host-assistant.read-transcript` | Created after activation while at least one of `sections`, `replace-all`, `request`, `stream-gate`, or `tool-results` is authorized and switched on; released when all five are off. It never runs `activate()`, `deactivate()`, or `on-host-event()` |
+
+Both Hook and Runtime use the restricted linker:
+
+- `host-core.get-config` is available; `host-core.set-config` returns `plugins.permission_denied`.
+- Every `host-node` function returns `plugins.permission_denied`.
+- `host-assistant.contribution-states` and `host-assistant.read-transcript` are available subject to their grants; `host-assistant.sections-changed`, `set-contributions`, `request-policy`, `set-content-selection`, and `surfaces-changed` return `plugins.permission_denied`.
+- `host-kv`, `host-http`, `host-model`, `host-asset`, and `host-workspace` are linked in all three instances and remain constrained by the approved grants and call context. `host-http` during assistant calls uses the 2 MiB request and 2 MiB response caps and cannot use staging; `host-workspace.read-text` still requires `workspace_read`; `host-model.model-parameters` still requires `assistant_model_params`; `host-kv` still requires `storage`.
+- Main also enforces role and call-purpose checks inside the implementations: `host-node` calls work only on Main during a node action; `set-config` is refused during `activate`, provider `bind`, and every assistant hook/runtime purpose; `set-contributions`, `request-policy`, and `set-content-selection` work only on Main from `settings_event` or `assistant_command`; `sections-changed` and `surfaces-changed` work only on Main; `invoke-tool` and `run-command` are Main-only; `contribution-states` and `read-transcript` are read-only and callable from any instance.
+
+State isolation and faults:
+
+- Initialization done in `activate()` or kept in a `static` belongs only to the Main instance. Hook and Runtime start with fresh statics and never run `activate()`. Store shared state in `host-kv` or plugin configuration and read configuration in the instance that needs it.
+- Each instance is independent for scheduling. While Main runs a long node action, Hook and Runtime still run their hooks. While Main runs a node action, `invoke-tool`, `run-command`, `render-assistant-surface`, and `on-assistant-surface-event` fail fast with `plugins.plugin_busy` (surface rendering returns a busy view instead of calling the guest); tools report busy to the model.
+- The host allows 32 live stores by default (`HostConfig::max_live_stores`, shared by every Main, Hook, and Runtime store). A Hook or Runtime instance that cannot acquire a store is marked `ResourceLimited` for its status; calls needing that instance then follow the capability's `on_failure` policy or fail with `plugins.resource_limit`/`plugins.stale_handle` as appropriate, while the other instances keep running.
+- Each instance queues at most 32 calls and allows 8 in-flight normal calls (plus 2 long media generate calls on media stores).
+- Faults are counted per instance: three faults or timeouts within ten minutes latch that instance. A Hook fault sets `hook_status` to `Faulted` and affects only prompt/hook capabilities; a Runtime fault sets `runtime_status` to `Faulted` and affects only `prompt-layout`, `before-model-request`, `stream-gate`, and `after-tool-result`; a Main fault faults the whole plugin and releases the Hook and Runtime instances. Cancellation destroys the store but does not count as a fault; traps and timeouts count. Faulted Hook and Runtime statuses are in memory only. **Re-enable assistant extensions** in the plugin's host settings resets a faulted Hook or Runtime, releases their old instances, and creates fresh ones when the enabled switches require them; disabling and enabling the plugin or upgrading it also starts fresh generations.
+
+### Dynamic Prompt Budget, Block Anchors, and Optional Suppressions (`prompt-layout`)
+
+`prompt-layout` runs on the Runtime instance with the `assistant_prompt_layout` call purpose for each model request, including initial requests, after-tool requests, retries, and physical rebuilds. It runs only when the package declares `[contributions.assistant.sections]`, the contribution is authorized (`assistant_prompt`, or `assistant_prompt_replace` for a replace-only package), at least one of the `sections` or `replace-all` switches is on, and the request scope is listed in `sections.scopes`. The host calls the plugin on every model request; 1.5.0 has no `dynamic` flag and caches no `prompt-layout` result between requests. `sections-revision` increments when the Main instance calls `host-assistant.sections-changed()` and is passed to the next `prompt-layout` call. Prompt Help sessions run `prompt-layout` only when `sections.scopes` includes `prompt-help`, and replace-all never applies there.
+
+The request is `prompt-request`:
+
+| Field | Meaning |
+| --- | --- |
+| `session-id`, `scope`, `source`, `model-id`, `locale` | Session, run scope (`main`, `child`, `scheduled`, `prompt-help`), source (`user`, `sub-agent`, `automation`), text model id, and resolved interface locale |
+| `sections-revision` | Host revision for this plugin, incremented by `sections-changed()` |
+| `budget` | `prompt-budget` calculated for this request |
+| `blocks` | Ordered `prompt-block-info` entries for the host prompt blocks present in this request; each has `block`, `chars`, and `optional` |
+
+`prompt-budget` fields and calculation:
+
+| Field | Value |
+| --- | --- |
+| `model-context-tokens` | Effective session context window (`ContextLimit::effective_window` with the model context window; `Auto` defaults to `min(model window, 400,000)`, `ModelMax` uses the model window, and `Custom` is at least 8,000 and at most the model window when known) |
+| `output-reserve-tokens` | Output floor reserved from the effective window by the context budget |
+| `conversation-tokens` | Estimated tokens of the request messages and tools, excluding the system prompt |
+| `system-token-budget` | When the context budget is enabled, `input_budget - conversation-tokens`; otherwise `max_system_prompt_chars` |
+| `total-chars` | `min(max_system_prompt_chars, provider system character cap, remaining request bytes, system-token-budget, u32::MAX)`. The provider system cap is 100,000 characters and the request byte cap is 8 MiB minus `TextRequest::size_bytes_without_system` (messages, attachments, thinking, replays, tool calls/results, and tools) |
+| `fixed-chars` | Characters of host fixed prompt content counted before plugin calls: Tools, Tool Guidelines, Environment, reply-language instruction, global and project instructions, skills catalog, memory index, global memory, and active mode instructions |
+| `available-chars` | `total-chars - fixed-chars` (saturating) |
+| `plugin-cap-chars` | Character cap applied to each non-replacement plugin prompt section; equals `available-chars` in the default budget |
+| `replace-cap-chars` | Character cap for a whole-system-prompt replacement; equals `total-chars` in the default budget |
+
+`max_system_prompt_chars` is a host setting stored in the plugin registry, editable under **Settings > Plugins** as **System prompt character limit** (`8,000`–`100,000`, default `100,000`). The host computes the budget before invoking `prompt-layout`. `fixed-chars` is passed as `fixed-chars` and `total-chars`/`available-chars` bound the returned sections.
+
+**Host prompt blocks and ordering.** The `host-prompt-block` enum names the blocks the host can place in the assembled prompt, in this order:
+
+1. `base` — the base system prompt (built-in, environment, or user-configured; interpolated before measurement)
+2. `reply-language` — the reply-language instruction (optional)
+3. `prompt-help` — Prompt Help instructions (only in Prompt Help sessions; optional)
+4. `global-instructions` — global AGENTS.md instructions when present
+5. `project-instructions` — project AGENTS.md instructions when present
+6. `skills` — the available-skills catalog when skills are active and a skill reader tool is visible
+7. `memory-index` — the Long-term Memory Index when present
+8. `global-memory` — Global Long-term Memory when present
+9. `cheat-sheet` — the Project Editing Cheat Sheet when present (optional)
+10. `plan` — Plan mode instructions when active
+11. `scheduled` — scheduled-run instructions when scheduled
+12. `sub-agent` — sub-agent instructions for a child run
+
+`blocks` contains only the blocks present in the current request; absent optional blocks are not listed. `optional` is `true` only for `reply-language`, `prompt-help`, and `cheat-sheet`. Section anchors reference these names: an anchor on an absent or suppressed block drops that section with reason `missing_block` and detail equal to the block name.
+
+**Placement and interpolation.** `prompt-section` has `name`, `placement`, `order` (`s32`), `text`, and `interpolate`. `placement` is one of:
+
+| Placement | Effect |
+| --- | --- |
+| `replace-all` | Candidate whole-system-prompt replacement (see below) |
+| `at(block-anchor { block, position })` | Inserted immediately `before` or `after` the named host block |
+| `end` | Appended after all host blocks, including mode instructions |
+
+Sections at the same anchor, and all `end` sections, are sorted by `order` ascending and then `name` ascending (ties retain plugin call order, which is assistant extension order). Sections are inserted as returned, separated by blank lines; 1.5.0 sections do not receive the automatic `## Content from plugin <name> (preferences, not permissions)` heading or precedence sentence used by 1.4.0 sections. A plugin that needs a heading includes it in `text`.
+
+With `interpolate = true`, the host applies the same condition blocks and placeholders as the base prompt before measuring: `{{#skills}}…{{/skills}}`, `{{#tools}}…{{/tools}}`, `{{#guidelines}}…{{/guidelines}}` and their inverted forms `{{^skills}}…{{/skills}}`, `{{^tools}}…{{/tools}}`, `{{^guidelines}}…{{/guidelines}}`; `{{tools}}` expands to tool list lines, `{{guidelines}}` to tool guideline lines, and `{{environment}}` to the environment JSON. With `interpolate = false`, the text is used verbatim. The same interpolation applies to a `replace-all` section with `interpolate = true`; any of `{{tools}}`, `{{guidelines}}`, or `{{environment}}` missing from that text appends a `## Tools`, `## Tool Guidelines`, or `## Environment` section, while `interpolate = false` appends all three.
+
+**Replace-all selection.** When the session is not Prompt Help, replace-all is considered in assistant extension order. The first plugin in extension order that is authorized for replace-all (declares `sections.replace_all = true`, has `assistant_prompt_replace`, has the `replace-all` switch on, declares the current scope, and is not in Prompt Help) and returns at least one `replace-all` section supplies the candidate; its lowest `order` then `name` section is used. Later plugins that also return replace-all candidates are ignored and recorded with drop reason `budget`. The accepted replacement is rendered with interpolation as above; it replaces `base` and automatically suppresses `cheat-sheet`. A replacement is rejected with `plugin_limit` when its rendered characters exceed `replace-cap-chars`, and with `budget` when the non-replaced host blocks plus the replacement exceed `total-chars`; rejection leaves the default prompt in place and is recorded as a drop.
+
+**Optional block suppression.** `prompt-layout-result` returns `sections` and `suppress-blocks`. Suppression is accepted only when the requesting plugin is authorized for replace-all (as above) and the block is optional (`reply-language`, `prompt-help`, or `cheat-sheet`). Requests for any non-optional block are recorded as ignored suppressions and have no effect. Suppression is unioned across eligible plugins; suppressing `prompt-help` outside a Prompt Help session is accepted but has no effect because the block is absent. Suppressed blocks are omitted from the prompt and anchors targeting them drop as `missing_block`. An accepted replace-all adds `cheat-sheet` to the suppressed set even without an explicit request.
+
+**Length enforcement.** Every returned section and accepted replacement is measured in Unicode scalar values (`chars().count()`). The host drops a whole section or replacement instead of truncating it: a segment larger than `plugin-cap-chars` is dropped with reason `plugin_limit`, and a segment that would push the total over `total-chars` (or the provider's `system_characters`) is dropped with reason `budget`. Sections are evaluated against the running total in placement order; a dropped section does not consume budget. Required host content exceeding the limit is never truncated: the host logs `agent.plugin_prompt_dropped_v15` with reason `host_required_exceeds_budget`, records an audit `PluginRequestDropped` with `plugin_id = "host"` and kind `prompt`, and returns `AgentError::ContextOverflow`. Plugin content is never silently cut by `.chars().take(...)` in the 1.5.0 path.
+
+**Failures, timeouts, and fallback policy.** Each plugin's `sections.timeout_ms` (manifest range 50–2000 ms, default 500 ms) and the shared 2,000 ms prompt-layout stage budget bound calls; a call timeout is the smaller of the manifest timeout and the remaining prompt-layout stage budget. `on_failure = "skip"` drops that plugin's layout contribution and records a `failed` drop with detail (for example `plugins.timeout` or `plugins.trap`); `on_failure = "block"` returns `AgentError::PluginBlocked { plugin_id, plugin_name }`. A cancelled request cancels calls. When a layout call returns a failure, trap, timeout, or inactive/faulted/resource-limited Runtime instance, the policy applies. Audit records `PluginPromptLayout` with applied sections (name, placement, rendered SHA-256/chars, truncation) and suppressed blocks, and `PluginRequestDropped` for skipped or dropped contributions.
+
+**Mixed 1.4.0 and 1.5.0 requests.** Both plugin versions can be enabled in the same conversation and request.
+
+- If no active 1.5.0 request-path contribution (`sections`/`replace-all`, `request`, `stream-gate` with `hold_chars > 0`, `tool-results`, `before-turn`, or `after-assistant`) is enabled for the request scope, the host uses the legacy 1.4.0 request pipeline unchanged (including `prompt-sections` caching and its 50,000-character assembly rules).
+- If any 1.5.0 contribution is active for the scope, the host builds the request through the 1.5.0 pipeline. It still invokes each eligible 1.4.0 plugin's `prompt-sections` and incorporates the returned 1.4.0 replacement, prefix, and suffix with the legacy heading and precedence sentence. 1.4.0 prefix segments appear after `base` and 1.4.0 suffix segments appear after `cheat-sheet` (or before the first mode block, `plan`/`scheduled`/`sub-agent`, when no cheat-sheet block is present). 1.4.0 sections keep their own cache and `dynamic` behavior.
+- A 1.5.0 `replace-all` candidate is considered in preference to a 1.4.0 whole-prompt replacement. A 1.4.0 replacement is considered only when no eligible 1.5.0 plugin returns a replace-all candidate.
+- 1.5.0 sections use the dynamic budget and anchors above; 1.4.0 sections use the 1.4.0 budgets (`32,000` per plugin for prefix plus suffix, `40,000` for replace-all, `50,000` total, 1,000-character reserve) and are included in the 1.5.0 assembly as mixed segments. In the 1.5.0 pipeline, the 1.4.0 plugin's sections still count against the request's 1.5.0 budget.
+- If a request remains over the context or provider limit after all 1.5.0 plugin transactions are rolled back, the host removes all mixed 1.4.0 prompt parts as one unit, records a `budget` drop once per affected 1.4.0 plugin, and rebuilds the prompt without truncating either version's text. A 1.4.0 `replace-all` is removed with the same rule.
+- `sections-changed()` increments the plugin's `sections-revision`; it invalidates 1.4.0 cached sections for that plugin and supplies the updated revision to 1.5.0 `prompt-layout` on its next request. In 1.5.0 it is callable only on Main.
+
+### Per-Model-Request Hook, Physical Rebuilds, and Request Overlay (`before-model-request`)
+
+`before-model-request` runs on the Runtime instance with call purpose `assistant_runtime` before each model request, in assistant extension order, for plugins that declare `[contributions.assistant.request]`, have `assistant_step`, have the `request` switch on, and declare the current scope (except Prompt Help, where 1.5.0 request hooks never run). It receives a `model-request`:
+
+| Field | Meaning |
+| --- | --- |
+| `session-id`, `run-id`, `request-id` | Conversation session, run, and logical model-request identifiers. `request-id` is stable across rebuilds of the same logical request; `build` increments on each physical rebuild |
+| `turn`, `build`, `attempt`, `provider-attempt` | Turn index, build counter, plugin-retry attempt counter, and provider retry counter |
+| `trigger` | `initial`, `after-tool`, `retry`, or `rebuilt` |
+| `rebuild-reason` | Null when not a rebuild; otherwise `prune`, `compaction`, `image-offload`, `context-overflow`, `provider-retry`, or `steer` |
+| `scope`, `source`, `model-id`, `locale` | Run scope, source, text model id, and locale |
+| `budget` | Same `prompt-budget` passed to `prompt-layout` |
+| `messages` | Ordered `request-message-info` entries: `id`, `role` (`user`, `assistant`, `tool`, `context`), `origin` (`conversation`, `host-generated`, `plugin-context`, `plugin-inserted`), `source-plugin` (for plugin-owned messages), `text-chars`, `tool-names`, and `plugin-context` plugin id list |
+| `tools` | Ordered `request-tool-info` entries with `name` and `description-chars` |
+
+A physical rebuild gets a new `build` value. Pruning sets `rebuild-reason = "prune"`, compaction sets `"compaction"`, image offloading sets `"image-offload"`, context-overflow recovery sets `"context-overflow"`, a provider retry sets `"provider-retry"`, and a steering wake sets `"steer"`. A plugin retry from `stream-gate` sets `trigger = "retry"` and increments `attempt` while `build` also increments; normal after-tool requests use `trigger = "after-tool"` with their existing build counter.
+
+The plugin returns `request-extension { contexts, parameters, overlay }`:
+
+**Context blocks.** Each `context-block` has `id`, `position`, `label`, and `text`. `position` is `system-suffix` (appended to the system prompt), `pre-messages`, or `post-messages` (inserted as a `context`-role message before or after the conversation messages). The host wraps each block as `<plugin_context plugin="…" label="…">\n…\n</plugin_context>`. Limits are enforced across the request: `id` is 1–64 Unicode characters and must be unique within the extension and against existing context ids; `label` is at most 200 characters; text is limited per plugin by `min(manifest max_context_chars, 8,192 bytes)` including that plugin's existing context blocks (manifest range 0–8,192, default 8,192); the total of all plugins' context blocks in a request is at most 32,768 bytes. Violations reject the extension and follow `on_failure`. Context blocks are part of the transient request view, not saved history.
+
+**Context limits per plugin request.** The manifest `request.max_context_chars` can lower a single plugin's per-request context budget from the default 8,192 bytes down to 0. The host also counts context blocks already present in the request for that plugin when checking the per-plugin limit and counts all plugin context blocks for the 32 KiB total limit.
+
+**Parameters.** `parameters` submits `model-parameter-value` entries. See [Model Parameters (`host-model.model-parameters`)](#model-parameters-host-modelmodel-parameters) for descriptor discovery, priority, validation, and clamping.
+
+**Request overlay.** `overlay` optionally requests a transient rewrite of the request view sent to the model for this request. Overlay submission is gated by `request.overlay = true` in the manifest and the `assistant_request_view` permission (in addition to `assistant_step`); without both, the overlay is ignored and an audit drop records `unauthorized` or `not_enabled`. The overlay is `request-overlay { edits, tools, drop_tool_messages }`:
+
+| Edit | Effect and limits |
+| --- | --- |
+| `remove-message(id)` | Removes one message. A message carrying plugin context sources or owned by another plugin's inserted/context message cannot be removed (`cross_plugin_message`, `plugin_context_protected`). Removing an ordinary message may require tool-pair repair |
+| `replace-text { id, text }` | Replaces only the text of the targeted origin in place: a user message's body, an assistant message's text blocks, a tool result's text, or a plugin-owned context message's text. Attachments, mentions, project data, thinking, and tool calls stay intact. `text` is at most 32 KiB; context messages must be owned by the requesting plugin |
+| `append-text { id, text }` | Appends text to the user body, adds an assistant text block, appends `\n` plus text to tool result text, or appends inside a plugin-owned context wrapper. `text` is at most 8 KiB |
+| `append-last-user(text)` | Appends text to the body of the last `conversation`-origin user message; at most 8 KiB. Fails when there is no such message |
+| `insert-messages { position, messages }` | Inserts 1–8 messages with role `user`, `assistant`, or `context` before or after a message id or at `end`. Each text is at most 32 KiB. Inserted messages get `origin = plugin-inserted`, `source-plugin` set to the plugin, ids of the form `plugin:<plugin-id>:<build>:<index>`, and are protected from other plugins. If the target falls inside an assistant tool-call message followed by its tool results, the insert is relocated after the tool result group and repair `relocated_insert_after_tool_results` is recorded |
+| `tools` | `keep` leaves the tool list unchanged; `none` clears it; `only(names)` keeps only named existing tools. `only` accepts at most 32 unique names that exist in the current view; an unknown or duplicate name rejects the overlay |
+| `drop-tool-messages` | Removes all `tool`-role messages and `tool-call` blocks from assistant messages, and removes assistant messages left with no blocks |
+
+Overlay limits apply before execution: at most 64 edits total; at most 16 inserted messages total across all insert edits (and 1–8 per insert); replaced/inserted text at most 32 KiB each; appended text and `append-last-user` at most 8 KiB each; total bytes added by all edits at most 64 KiB; `only` at most 32 tool names. A message from another plugin's inserted/context origin is protected (`cross_plugin_message`), and a context message can be edited only by its owning plugin. The overlay cannot reference a missing message id, target a non-existing tool, or insert an empty message list.
+
+**Block-level provenance and tool-pair repair.** Every block in the request view keeps its origin (`user_body`, `host_attachment`, `host_mention`, `project_data`, `plugin_context:<id>`, `host_note`, `assistant_text`, `assistant_thinking`, `assistant_tool_call`, `tool_result`, `inserted_text`). `replace-text` and `append-text` replace only blocks of the matching origin, so a plugin can adjust the user's or assistant's text without deleting host attachments, mentions, project data, thinking, or tool calls. After executing edits, the host runs `repair_tool_pairing` and `validate_request_view`:
+
+- Orphan tool results are removed and recorded as `orphan_tool_result_removed`. Missing tool results for an assistant tool call are filled with the host message `The tool call result was not saved: the execution outcome is unknown (it may have been interrupted). Do not assume the call succeeded, and do not retry automatically.` and recorded as `missing_tool_result_synthesized`. Insert relocation records `relocated_insert_after_tool_results`.
+- `validate_request_view` requires the first non-context message to be a user message, at least one non-empty user message, valid tool adjacency (each tool message after an assistant tool call matches one call id exactly once, no orphan tool results, no empty tool message), reasoning replay only on an assistant message that had replay in the base view, and, for models whose compatibility profile requires reasoning content on assistant messages, no tool-calling assistant message losing its thinking or reasoning replay.
+- `validate_limits` checks the resulting provider request against `TextRequestLimits::node_generation()`: 2,000 messages, 1,000 blocks per message, 32 tools, 100 KiB per tool parameter schema, 100,000 system characters, and 8 MiB total bytes. Any failure rejects that plugin's extension and follows `on_failure` (`skip` records a drop with kind `overlay`, `context`, or `parameters`; `block` returns `AgentError::PluginBlocked`).
+
+**Re-interpolation when tools shrink.** After all request hooks, if the effective tool list differs from the base view's tool list, the host rebuilds the prompt interpolator for the effective tools and calls `reinterpolate_prompt_v1_5` over every segment with `interpolate = true` in the assembled system prompt (the base block, accepted replace-all text, and 1.5.0 prompt sections). `{{tools}}`, `{{guidelines}}`, and `{{environment}}` bodies and condition blocks update to the effective tools, and the applied-section audit hashes are updated. Segments with `interpolate = false` and mixed 1.4.0 sections are unchanged.
+
+**Reverse-order rollback.** Request hooks run in assistant extension order and each accepted plugin extension is a transaction. After all hooks have run, the host estimates the effective request tokens and validates the resulting request against the context input budget and provider limits. If the request is over budget or fails provider validation, the host rolls back the most recently applied plugin transaction (the last transaction first), restores the view from before that plugin, marks its overlay audit record `applied = false`, records a drop with reason `budget` for the transaction's kind, re-interpolates the prompt for the restored tool list, and retries validation. This repeats in reverse plugin order. If no 1.5.0 transaction remains and mixed 1.4.0 prompt parts are present, the host drops the mixed 1.4.0 parts as one whole with reason `budget` and retries. If no transaction remains and the request still exceeds the budget, the host stops rolling back without truncating content; the base request may proceed to the provider and fail there, or the caller receives `ContextOverflow` when no request can be produced. A hook timeout, failure, or skipped plugin is recorded as a dropped hook/context/overlay/parameters record according to the reason.
+
+**Non-persistence boundary and audit visibility.** Overlays, contexts, and parameter changes affect only the outgoing model request and its response handling. They never modify the saved session transcript, user messages, attachments, session history, rewriting metadata, or project files. Each effective request is snapshotted by SHA-256 and stored in the out-of-workspace audit store; the host records `PluginRequestOverlay` (edits with original/rewritten hashes, inserted ids, tool lists before/after, drop-tool-messages, repairs), `PluginRequestContext`, `PluginRequestParams`, `PluginRequestDropped`, `PluginRequestSnapshot` (base/effective), and `PluginViewEstimate` records. The session's plugin audit summary exposes these records to the Assistant UI so users can see which plugins adjusted the request, expandable overlay details (edit and inserted-message counts, tools before and after, dropped-tool-message state, host repairs, and base/effective digests), parameter changes with requested/effective values and clamped state, tool-result rewrites, and retry/replay badges. Saved conversation history remains the original user and assistant messages.
+
+### Model Parameters (`host-model.model-parameters`)
+
+`host-model.model-parameters(model-id)` returns `list<model-parameter-descriptor>` for the configured model and requires `assistant_model_params`. It returns descriptors for the parameters the model supports; an unknown model returns an empty list.
+
+| Parameter `id` | Descriptor |
+| --- | --- |
+| `thinking` | Present when the model supports reasoning levels other than off. `kind = choice`, `choices` are the supported `ThinkingLevel` names (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` as configured), default prefers `off` when available and otherwise the first level, `minimum`/`maximum` are null, `description-key = "plugins.model_param.thinking"` |
+| `max_output_tokens` | Present when the model has a positive maximum output. `kind = integer`, `minimum = 1`, `maximum = model max output`, default is the model maximum, `choices` is empty, `description-key = "plugins.model_param.max_output_tokens"` |
+
+A plugin submits values through `before-model-request` or a `stream-gate` retry directive as `model-parameter-value { id, value }`. Validation rejects an unknown parameter id, a value of the wrong kind, a choice not in `choices`, a non-finite number, a value outside `minimum`/`maximum`, or an unknown `thinking` choice; an invalid submission is dropped or blocks the request according to the hook's `on_failure`, and a `PluginRequestDropped` event records the dropped parameters.
+
+**Priority.** Effective values resolve as `host/provider > user explicit > plugin order > default`:
+
+- Host/provider limits always win. `max_output_tokens` is clamped to the provider/model maximum and to the context budget's output cap; the context budget can lower the output allowance when input tokens consume the window.
+- An explicit user selection (for example a thinking level stored on the session) overrides plugin values. The audit record for an overridden plugin value has `applied = false` and reason `overridden_by_user`.
+- Among plugins, later submissions in assistant extension order win over earlier ones; earlier submissions are recorded with `applied = false` and reason `overridden_by_later_plugin`.
+- A descriptor default is used when no plugin or user supplies a value.
+
+**`max_output_tokens` clamping and `window_exhausted`.** A requested `max_output_tokens` is first clamped to `[1, min(model max output, context budget max output)]`. If the context budget is enabled, `ContextBudget::request_output_tokens(effective_estimated_input, model_context_window)` computes the remaining output allowance after input tokens and the safety buffer. A further reduction is recorded with reason `window_limited` unless the value was already clamped to the hard cap; when the resulting allowance falls below the context output floor, the reason is `window_exhausted`. `PluginRequestParams` records the requested value, effective value, `clamped` flag, `applied` flag, and reason (`clamped_to_limit`, `window_limited`, `window_exhausted`, `overridden_by_user`, or `overridden_by_later_plugin`); an unauthorized parameter submission is ignored and recorded as `PluginRequestDropped` with kind `parameters` and reason `unauthorized`. `thinking` changes are included in the same audit stream; its effective value is the selected level string or null.
+
+### Read-Only Transcript, Package Assets, and Workspace Text
+
+`host-assistant.read-transcript`, `host-asset`, and `host-workspace` give 1.5.0 plugins read-only views of the conversation and files. Each call is bounded and returns only data the plugin is authorized to read.
+
+**Read-only transcript (`host-assistant.read-transcript`).** Requires `assistant_history` and works from any instance. The `transcript-query` fields are:
+
+| Field | Constraint |
+| --- | --- |
+| `session-id` | Must identify a session in the current project. A missing or foreign session returns `plugins.permission_denied` |
+| `limit` | `1`–`100` entries per page |
+| `before-entry-id` | Optional cursor; non-empty when present, must identify an entry in the active branch or the call returns `plugins.invalid_input` |
+| `include-tool-results` | Include `tool`-role entries and their tool names |
+| `include-plugin-context` | Include `plugin-context` entries with their `plugin-id` and text |
+
+The host projects the active session branch, skipping rewound or deleted entries, keeping the branch after the latest compaction anchor, omitting failed assistant attempts that were retried (`stopReason = "error"` with a retry marker), and returning entries in chronological order. Each `transcript-entry` has `id`, `role` (`user`, `assistant`, `tool`, `plugin-context`), optional `plugin-id`, `text`, `truncated`, `tool-names`, and `created-at-ms`. User text comes from the message record; assistant text joins text parts and lists unique tool-call names; tool text is included only when requested. A page returns at most `limit` entries and at most 64 KiB (65,536 bytes) of total entry text. If a single entry exceeds the byte cap it is truncated on a UTF-8 boundary, marked `truncated = true`, and returned as the only page entry; `next-before-id` points to the oldest returned entry when older entries remain, and `truncated = true` on the page when any entry was truncated or older entries were omitted by the byte cap. Invalid query values return `plugins.invalid_input`; missing or unreadable sessions return `plugins.permission_denied`.
+
+**Package assets (`host-asset`).** `host-asset` reads the plugin package's own `assets/**` files, pinned to the package digest (`package_digest`-pinned). It needs no permission because the bytes are already inside the installed package, and it is read-only. The cache is bounded to 64 MiB and 32 package digests with LRU eviction; all paths are canonicalized under `assets/` and reject absolute paths, backslashes, NUL, `.`/`..`, empty segments, and trailing whitespace.
+
+| Function | Contract | Limits |
+| --- | --- | --- |
+| `info(path)` | Returns `asset-info { path, size-bytes }` | Path must resolve to an existing file in the current package digest; missing path returns `plugins.invalid_input` with `asset_not_found` |
+| `read(path, offset, max-bytes)` | Returns `asset-chunk { data, next-offset, total-bytes }` | `max-bytes` `1`–`65,536` (64 KiB); offset past end is `plugins.invalid_input`; file over 4 MiB (4,194,304 bytes) is `plugins.resource_limit`; next-offset is null at end |
+| `list(prefix, offset, limit)` | Returns `asset-page { entries, next-offset }` | `limit` `1`–`100`; prefix is normalized under `assets/`; entries are sorted by path; next-offset is null when no entries remain |
+
+**Workspace text (`host-workspace.read-text`).** Requires `workspace_read`. `read-text(path, offset, max-bytes)` returns `workspace-text-chunk { text, next-offset, truncated }` for one UTF-8 text file in the current project. `max-bytes` must be `1`–`65,536` (64 KiB); larger or zero values return `plugins.invalid_input`. Paths are workspace-relative, use `/`, and reject backslashes, NUL, leading `/`, drive prefixes, empty segments, `.`, and `..` (`plugins.invalid_input`). The host rejects symlinks at any path segment and checks file identity after open to prevent symlink replacement (`plugins.permission_denied`). Files larger than 1 MiB (1,048,576 bytes) return `plugins.resource_limit`; non-UTF-8 or NUL-containing files return `plugins.invalid_input`. Chunk boundaries advance to a UTF-8 boundary; `offset == total` returns empty text with `next-offset = null`; offsets past the end or below a character boundary return `plugins.invalid_input`. Permissions on the file itself map to `plugins.permission_denied`.
+
+The following workspace paths are always excluded from `workspace_read` and return `plugins.permission_denied`, case-insensitively:
+
+- Internal directories: any path segment named `.openflow`, `.agent`, or `.git`.
+- Protected project files: `openflow.toml`, every semantic canvas JSON file under `canvases/` (collected by scanning the project, including mixed case), and the `legacy/` and `results/` top-level directories.
+- Any symlinked file or directory in the requested path.
+- Default sensitive file patterns, matched by file or directory name with `*` and `?` globs and `**` path segments: `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`, `.netrc`, `credentials*`, `secrets*`, `.aws/**`, `.ssh/**`.
+
+Additional sensitive patterns can be supplied by the host; the default set is always applied. The 1 MiB file cap and 64 KiB chunk cap are enforced by the host.
+
+### Stream Gating, Bounded Retries, and Replay Fallback (`stream-gate`)
+
+`stream-gate` runs on the Runtime instance with call purpose `assistant_runtime` for plugins that declare `[contributions.assistant.stream]`, have `assistant_stream`, have the `stream-gate` switch on, declare the current scope, and set `hold_chars > 0`. While a gate is active for the request, the host buffers model streaming events before any UI event or persistence: `TextDelta` (answer), `ThinkingDelta`, `ToolCallStarted`, `ToolCallArguments`, `ToolCallFinished`, `ReasoningReplay`, `Usage`, and `Finished` stay in the stream buffer until the host releases them. When a gate is configured, the host calls plugins at batches of `batch_chars` new characters, when `held_chars` reaches the shared hold limit, when the hold timer reaches `max_hold_ms`, or at the final stream event. `hold_chars = 0` disables the gate for that plugin.
+
+`stream-event` fields:
+
+| Field | Meaning |
+| --- | --- |
+| `session-id`, `run-id`, `request-id`, `turn`, `build`, `attempt`, `provider-attempt` | Request identity, matching `model-request` counters |
+| `held-parts` | All buffered parts so far in this attempt, each `stream-part { block-id, channel: thinking\|answer, text }`; tool calls and usage are counted in the buffer but not exposed as text parts |
+| `new-parts` | Parts added since the previous gate evaluation |
+| `hold-limit` | The active shared hold character limit |
+| `contains-tool-call` | Whether the buffered attempt contains any tool-call event |
+| `is-final` | Whether the model stream has finished |
+
+A gate returns `stream-decision`: `allow` (release buffered events), `hold` (continue buffering until the next evaluation; forced to allow at a limit or final event), `abort(reason)` (fail the run with `AgentError::AssistantAborted`, shown as `agent.assistant_aborted`: `<plugin_name> aborted the assistant reply: <reason>`; reason is clamped to 500 Unicode characters), or `retry(retry-directive)` (discard the buffered attempt and rebuild the request).
+
+**Multi-plugin merge.** Stream gate plugins run serially in assistant extension order for each evaluation. Decisions merge with priority `abort (block) > retry > hold > allow`:
+
+- An `abort` from any plugin, or a failure/timeout from a plugin with `on_failure = "block"`, aborts the run. A failure/timeout from `on_failure = "skip"` is ignored and the remaining plugins still run.
+- The first `retry` directive in extension order is kept; later retry directives are recorded as decisions but not executed. After all plugins run, the retry is checked against the retry budget; a retry refused by budget or policy becomes `allow` (with the refusal recorded in the audit).
+- If no abort or accepted retry exists and any plugin returned `hold`, the result is `hold` until a limit or final event forces `allow`.
+- Otherwise the result is `allow`.
+- Shared limits for one gate attempt come from the active plugins: `hold_chars` is the maximum declared hold limit capped at 16,384 characters, `batch_chars` is the minimum declared batch size clamped to 1–1,024, and `max_hold_ms` is the maximum declared hold time capped at 5,000 ms and by the remaining gate wall-clock budget. A forced allow at a hold limit records the reason `hold_chars`, `max_hold_ms`, `gate_budget`, or `hold_limit` and continues the buffered stream.
+
+**Retry eligibility and caps.** A `retry(retry-directive)` is accepted only when all of the following hold:
+
+- The plugin has `assistant_retry`, the `stream-gate` contribution is authorized and on, and the user has enabled **Allow automatic model retries** for that plugin (`retry_enabled`, off by default).
+- The manifest `stream.max_retries` is non-zero (range 0–4, default 0) and `stream.max_retries_per_turn` is non-zero (range 0–8, default 0). Per-plugin retries are counted per request and per turn against these values.
+- The host caps are not exceeded: at most 4 plugin retries per request, 8 plugin retries per turn, 16 total model streams per request (ordinary provider attempts plus plugin retries), and 24 extra streams per turn. The gate wall-clock budget (`15 s` per request, `30 s` per turn) is not exhausted.
+- If the directive includes an `overlay`, the plugin also has `assistant_request_view` and `assistant_step`, the request contribution is on with `request.overlay = true`, and the request contribution's scopes include the current scope. `parameters` require `assistant_model_params`; `contexts` obey the same context limits and permissions as `before-model-request`.
+
+`retry-directive` fields are `reason` (clamped to 200 characters), `contexts`, `parameters`, `overlay`, and `fallback-on-error` (`replay-buffered` or `abort`). On an accepted retry, the host discards the buffered events without emitting or persisting them, records `PluginRetryAttempt`, `PluginRetryDiscarded`, and `PluginUsageExtra` audit events with the discarded text SHA-256, parameters, context/overlay hashes, tool-call summaries, and token usage, increments `attempt`, resets `provider-attempt` to 0, increments `build`, and rebuilds the request with `trigger = "retry"`. The retry directive can adjust parameters, add contexts, or apply an overlay through the request pipeline; those follow the same limits and rollback rules as `before-model-request`.
+
+**Deferred `openflowRetriedMessage`.** When a failed attempt was persisted (for example after a provider retry or a failed turn), the host does not immediately mark it retried. The retry marker `openflowRetriedMessage { messageId }` is committed only when the new attempt is about to emit its first released output (or immediately for an ungated stream). Until then, a later failure or a plugin replay can leave the prior state intact; once committed, the marker removes the failed assistant message from the active transcript view. The marker is written at most once per retried message id.
+
+**Replay fallback (`fallback-on-error = replay-buffered`).** If a plugin-requested retry attempt fails with a provider error, `attempt > 0`, nothing from the retry attempt has been released to the UI, and the retry directive selected `fallback-on-error = replay-buffered`, the host may replay the previously buffered answer from the discarded attempt instead of failing:
+
+- The fallback uses the buffered `answer` text only (thinking and tool calls are excluded). It is refused when the buffered attempt contained a tool call, when the answer text is empty, when the attempt had already released output, or when the model's compatibility profile sets `requires_reasoning_content_on_assistant_messages = true` (such models require assistant reasoning state on the next request; this compatibility flag defaults to `false` for unknown models and is true for catalog models that require reasoning content, such as DeepSeek and OpenRouter entries that declare it).
+- A successful replay persists an assistant message containing only the replayed text, with `stopReason = "plugin_replayed"`, `usage = 0`, metadata `openflowPluginReplay { plugin_id, attempt }`, and no reply diagnostics. The conversation shows a **Plugin replayed** badge for the replay; the run completes normally and does not count the discarded attempt's usage in the replayed message.
+- A refused fallback records `PluginRetryFallback` with outcome `aborted` and a reason (`aborted`, `reasoning_required`, `contains_tool_call`, or `empty_answer`); the provider error is returned as usual. A successful replay records outcome `replayed` and the replayed text hash.
+
+`on_failure` applies to gate errors, timeouts, and invalid decisions: `skip` continues as if the failing plugin returned `allow`; `block` aborts the run with the error text (clamped to 500 characters) and records the deciding plugin. Every gate evaluation records `PluginStreamDecision` audit events with plugin, decision, held SHA-256, reason, and gate delay.
+
+### Tool Result Post-Processing (`after-tool-result`)
+
+`after-tool-result` runs on the Runtime instance with call purpose `assistant_runtime` before a request is sent for tool-result messages that are not pruned or image-offloaded. It applies only to plugins that declare `[contributions.assistant.tool_results]`, have `assistant_tool_results`, have the `tool-results` switch on, and declare the current scope. Plugins run in assistant extension order; each plugin's `ToolResultDecision` feeds the next plugin.
+
+The `tool-result` input has `session-id`, `run-id`, `turn`, `call-id`, `tool-name`, `arguments-json`, `arguments-truncated`, `output-text`, `output-truncated`, and `is-error`. The host truncates `arguments-json` to 8 KiB (8,192 UTF-8 bytes) and `output-text` to 64 KiB (65,536 UTF-8 bytes) on UTF-8 boundaries before calling the plugin, setting the corresponding `truncated` flag. `arguments-truncated` and `output-truncated` are true when the host cut the input.
+
+The plugin returns `tool-result-decision`: `keep` leaves the current text unchanged; `replace(text)` replaces the model-visible text when `text` is at most 64 KiB (a longer replacement is treated as a failure). Results are cached for the duration of one run by `(tool-call-id, plugin-id, plugin-version, input-sha256)`; repeated request builds in the same run reuse the cached decision without calling the plugin again, while a different input text or tool call id calls the plugin again. The cache is cleared at the start of each run.
+
+Failure handling: `on_failure = "skip"` preserves the current text verbatim and continues with the next plugin; `on_failure = "block"` replaces the current text with `[Plugin <name> failed while processing tool result]` (bounded to 64 KiB). A plugin timeout uses its `timeout_ms` (manifest 50–2000 ms, default 500 ms) bounded by the shared non-gate budget (`10 s` per request, `20 s` per turn); when that budget is exhausted, remaining plugins are skipped without changing the text. A `keep` or `skip` never modifies the text; a `replace` updates the next plugin's input.
+
+Tool-result rewriting has zero effect on host state: `is-error` remains the original tool result's error state (the `is-error` field is an input hint, not an output override), tool loop detection and the duplicate-call guard see the original result, saved conversation entries keep the original output, and pruning and compaction operate on saved entries and original outputs. Only the model-visible request carries the rewritten text. Each accepted or blocked rewrite records `PluginToolResultRewrite { tool_call_id, plugin_id, plugin_version, turn, original_sha256, rewritten_sha256 }` and stores both texts as content-addressed blobs; the host UI can toggle a rewritten tool result between **Original** and **Rewritten** and always uses the original text for saved history and compaction.
+
+### User-Confirmed Soft Limits (`request-policy`)
+
+`host-assistant.request-policy(changes)` lets a plugin query or request changes to three per-plugin soft runtime limits. It requires `assistant_policy`, is allowed only on the Main instance from `settings_event` or `assistant_command`, and additionally requires the user to have enabled **Allow runtime limit requests** for that plugin (`policy_enabled`, off by default; stored in the plugin registry and preserved across upgrades while the permission remains granted). Calls from Hook/Runtime, other call purposes, without the permission, or while the setting is off return `plugins.permission_denied`.
+
+The allowed `policy-key` values and bounds are:
+
+| Key | Default | Hard cap | Meaning |
+| --- | --- | --- | --- |
+| `tool-output-bytes` | 65,536 (64 KiB) | 524,288 (512 KiB) | Soft limit for tool output size |
+| `file-read-bytes` | 65,536 (64 KiB) | 1,048,576 (1 MiB) | Soft limit for project file reads |
+| `request-context-chars` | 8,192 | 32,768 | Soft limit for plugin request context per request |
+
+`request-policy([])` returns the current `runtime-limits` without prompting. For any non-empty change list, every value must be at least `1` and at most its hard cap (zero or above the cap returns `plugins.invalid_input` and changes nothing). The host builds a confirmation for each change with its old value, new value, and hard limit, and calls the foreground dialog `Allow runtime limit change?` (zh-CN: `允许调整运行上限？`) with body `%{plugin_name} requested wider runtime limits. Review each change below before confirming.` and per-change lines `%{key}: %{old} -> %{new} (max %{hard})`, using the localized keys `Tool output size limit` / `Project file read size limit` / `Per-request plugin context limit`. The dialog actions are **Allow changes** and **Keep current limits**. The call deadline is paused while the dialog is open. On approval, the host persists the new `runtime-limits` for that plugin, records a `PluginPolicyState` audit event (under the host-policy session), emits `PluginAssistantChanged`, and returns the effective `runtime-limits` including hard caps. On rejection, the old values remain and the call returns `plugins.permission_denied`; cancellation returns `plugins.cancelled`; no confirmation listener returns `plugins.permission_denied`.
+
+The host exposes **Reset to defaults** (`恢复默认上限`) in the plugin's assistant settings next to the effective limits; it clears stored per-plugin limits so the plugin uses the host defaults. The three keys are the complete set. Execution approval rules, sandbox policy, and safety boundaries cannot be requested, weakened, or changed through `request-policy`; those remain host-controlled.
+
+### Assistant UI Surfaces (`render-assistant-surface` / `on-assistant-surface-event`)
+
+`[[contributions.assistant.surfaces]]` declares a declarative assistant surface for one of three slots. Surfaces are available only to 1.5.0 packages with `assistant_surface`, the `surfaces` switch on, the package enabled and active, and the requested scope declared in `scopes` (default `["main"]`; `prompt-help` is rejected in the manifest). Surfaces run on the Main instance; they do not run when the Main instance is busy with a node action.
+
+| Manifest value | Slot behavior |
+| --- | --- |
+| `assistant.sidebar-page` | A page opened from a toggle in the conversation header and shown in a panel above the conversation, titled by `title_key` resolved from package localization |
+| `assistant.composer-accessory` | A compact accessory shown in a wrapping row at the top of the assistant composer frame, above the text field |
+| `assistant.message-action` | A custom icon button in a message's action row |
+
+`render-assistant-surface(surface-request)` receives `{ surface-id, slot, session-id, message-id, scope, locale }` (session/message/scope are optional where the slot supplies them) and returns a declarative UI tree JSON string. The tree uses the same host-rendered schema, component names, field rules, event rules, and limits as settings pages: raw JSON at most 256 KiB, at most 512 nodes, depth at most 16 (root at depth 1), unique ids, at most one primary button per tree, and localizable labels resolved through package `i18n` with `title_key` in `i18n/en.json`. There is no HTML, JavaScript, CSS, arbitrary URL loading, or native command dispatch: the host parses and validates the tree and renders only the supported declarative components (`column`, `row`, `heading`, `text`, `divider`, `badge`, `callout`, `button`, `switch`, `textInput`, `select`, `list`, `progress`). The surface title `title_key` is localized for the conversation header toggles, message action buttons, and panel headers; the host does not execute plugin code from the tree.
+
+`on-assistant-surface-event(surface-id, event-json)` receives one event JSON object (`{"revision":1,"id":"…","kind":"click|commit","value":…}`) and returns a complete replacement tree. The host checks the expected surface revision before calling the plugin; a stale revision returns `plugins.stale_handle`, and the guest validates the event's `id`/`kind`/`value` and returns a complete replacement tree that the host parses and validates (an invalid tree returns `plugins.invalid_ui`). A node action in progress causes rendering to return a busy view (not calling the guest) and events to return `plugins.plugin_busy`. `render-assistant-surface` uses the `render_settings` call purpose with a 200 ms host timeout override; `on-assistant-surface-event` uses `settings_event` with a 2 s timeout override. Both calls run on Main and fail with `plugins.plugin_busy`/busy view while Main runs a node action. `render_assistant_surface` and `on_assistant_surface_event` are never called on Hook or Runtime instances.
+
+The host caches rendered surfaces per `(plugin, surface, slot, scope, session, message, locale, assistant-revision)` and clears a plugin's cached trees when its assistant revision changes. `host-assistant.surfaces-changed()` is callable only on Main; it increments that plugin's assistant revision, emits `PluginAssistantChanged`, and forces the next render to call the plugin again. Disabling the plugin, turning off `surfaces`, losing the permission, or disabling the package hides its surfaces; events for hidden or superseded surfaces fail with the appropriate plugin error. Native message controls (`Copy`, `Edit and resend`, `Fork from here`) remain host-owned and cannot be replaced or suppressed by a surface.
+
+### Fine-Grained Content Selection (`set-content-selection`)
+
+`host-assistant.set-content-selection(selection)` lets a plugin narrow which of its own bundled resources are exposed to the assistant. It is allowed only on Main from `settings_event` or `assistant_command`; it requires no dedicated permission, but the plugin must be enabled and the names must exist in the package. The selection has four lists: `skills`, `teams`, `tools`, and `commands`.
+
+`skills` names must match direct subdirectories of the unpacked `skills/` directory, `teams` names must match direct subdirectories of `teams/`, and `tools` and `commands` must match names declared in `[contributions.assistant.tools]` and `[contributions.assistant.commands]`. Every list must have unique names and no unknown names; an invalid selection returns `plugins.invalid_input` and changes nothing. The host records the selection in the plugin registry (and returns the normalized selection) and applies it to later skill and team catalog listings, plugin tool listing and execution, and command listing and execution. An omitted selection (`None`) exposes all declared resources; once set, an empty list exposes none for that category. Selection does not grant permissions, does not make undeclared resources available, and survives plugin upgrades until changed or the plugin's permissions are revoked/local data is removed. Call it after changing plugin state so the assistant's next catalog refresh uses the narrowed set.
+
+### Manifest Reference for WIT 1.5.0
+
+A 1.5.0 manifest uses the 1.4.0 top-level fields and assistant declarations plus the following additions. Unknown keys and wrong types remain `plugins.invalid_package`.
+
+**Permissions added in 1.5.0:**
+
+| Field | Default | What it allows |
+| --- | --- | --- |
+| `assistant_step` | `false` | `before-model-request` per-request hook, including context blocks, parameters, and overlay submission; required by `[contributions.assistant.request]` |
+| `assistant_request_view` | `false` | Allow request-view overlay edits; required with `assistant_step` when `[contributions.assistant.request].overlay = true` |
+| `assistant_history` | `false` | `host-assistant.read-transcript` |
+| `assistant_stream` | `false` | `stream-gate` stream inspection and interception; required by `[contributions.assistant.stream]` |
+| `assistant_retry` | `false` | Automatic same-turn model retries requested by `stream-gate`; required when `stream.max_retries` or `stream.max_retries_per_turn` is non-zero and for the **Allow automatic model retries** control |
+| `assistant_model_params` | `false` | `host-model.model-parameters` and `parameters` submitted from request hooks or retry directives |
+| `assistant_tool_results` | `false` | `after-tool-result` tool-result hook; required by `[contributions.assistant.tool_results]` |
+| `assistant_policy` | `false` | `host-assistant.request-policy` and the **Allow runtime limit requests** control |
+| `assistant_surface` | `false` | `render-assistant-surface`, `on-assistant-surface-event`, and surface contributions; required by `[[contributions.assistant.surfaces]]` |
+| `workspace_read` | `false` | `host-workspace.read-text` |
+
+All ten are accepted only on `interactive-plugin` 1.5.0 and return `plugins.invalid_package` on a 1.4.0 or lower manifest. `assistant_prompt`, `assistant_prompt_replace`, `assistant_input`, `assistant_observe`, `assistant_tools`, and `assistant_commands` remain available on 1.4.0 and 1.5.0. The install confirmation lines for the ten 1.5.0 permissions match `crates/ui/locales/plugins.yml`:
+
+| Permission | Install confirmation (en / zh-CN) |
+| --- | --- |
+| `assistant_step` | Can add content before each model request / 可在此次对话的每次模型请求前追加内容 |
+| `assistant_request_view` | Can rewrite the request view sent to the model for a single request (remove, rewrite, or insert messages, remove tools) without changing saved history / 可改写仅本次发送给模型的请求视图（移除、改写或插入消息，移除工具），不会写入会话历史 |
+| `assistant_history` | Can read this conversation's message history / 可读取当前会话的消息历史 |
+| `assistant_stream` | Can inspect and intercept assistant replies and visible thinking before display / 可在展示前检查并拦截助手的回复和思考内容 |
+| `assistant_retry` | Can retry model requests automatically in the same turn (may increase usage) / 可在同一回合内自动重试模型请求（可能增加用量） |
+| `assistant_model_params` | Can adjust model request parameters / 可调整模型请求参数 |
+| `assistant_tool_results` | Can read and rewrite tool results / 可读取并改写工具返回结果 |
+| `assistant_policy` | Can request runtime limit changes (you must confirm) / 可请求调整运行上限（需要你确认） |
+| `assistant_surface` | Can add assistant panels and actions / 可在助手界面添加面板和操作 |
+| `workspace_read` | Can read text files in this project (may include project secrets/credentials; excludes .openflow/.agent/.git and default sensitive files) / 可读取当前项目的文本文件（可能包含项目内密钥/凭据文件；.openflow/.agent/.git 与默认敏感文件除外） |
+
+**Assistant contribution tables added in 1.5.0:**
+
+`[contributions.assistant.sections]` in 1.5.0 uses `timeout_ms` (50–2000, default 500) instead of `timeout_secs`; other fields (`scopes`, `on_failure`, `replace_all`) keep their 1.4.0 rules.
+
+`[contributions.assistant.request]`:
+
+| Key | Type | Default | Constraint |
+| --- | --- | --- | --- |
+| `scopes` | array of strings | `["main"]` | Non-empty, no duplicates; `main`, `child`, or `scheduled`; `prompt-help` rejected |
+| `timeout_ms` | integer | `250` | 50–2000 |
+| `on_failure` | string | `"skip"` | `skip` or `block` |
+| `max_context_chars` | integer | `8192` | 0–8192 (bytes; per-plugin context budget for this request hook) |
+| `overlay` | boolean | `false` | `true` requires `assistant_request_view`; the table requires `assistant_step` |
+
+`[contributions.assistant.stream]`:
+
+| Key | Type | Default | Constraint |
+| --- | --- | --- | --- |
+| `scopes` | array of strings | `["main"]` | Non-empty, no duplicates; `main`, `child`, or `scheduled`; `prompt-help` rejected |
+| `hold_chars` | integer | `1024` | 0–16384; `0` disables gating for this plugin |
+| `batch_chars` | integer | `64` | 1–1024 |
+| `call_timeout_ms` | integer | `200` | 50–1000 |
+| `max_hold_ms` | integer | `3000` | 100–5000 |
+| `on_failure` | string | `"skip"` | `skip` or `block` |
+| `max_retries` | integer | `0` | 0–4; non-zero requires `assistant_retry` |
+| `max_retries_per_turn` | integer | `0` | 0–8; non-zero requires `assistant_retry` |
+
+`[contributions.assistant.tool_results]`:
+
+| Key | Type | Default | Constraint |
+| --- | --- | --- | --- |
+| `scopes` | array of strings | `["main"]` | Non-empty, no duplicates; `main`, `child`, or `scheduled`; `prompt-help` rejected |
+| `timeout_ms` | integer | `500` | 50–2000 |
+| `on_failure` | string | `"skip"` | `skip` or `block` |
+
+`[[contributions.assistant.surfaces]]` (array of tables; each entry):
+
+| Key | Type | Constraint |
+| --- | --- | --- |
+| `id` | string | 1–32 ASCII bytes of lowercase letters, digits, or `-`; unique within the plugin |
+| `slot` | string | `assistant.sidebar-page`, `assistant.composer-accessory`, or `assistant.message-action` |
+| `title_key` | string | 1–128 ASCII bytes of letters, digits, `.`, `-`, or `_`; must exist in `i18n/en.json` |
+| `scopes` | array of strings | Optional, default `["main"]`; non-empty, no duplicates; `main`, `child`, or `scheduled`; `prompt-help` rejected |
+
+Every 1.5.0 contribution table requires its permission: `request` requires `assistant_step`, `stream` requires `assistant_stream`, `tool_results` requires `assistant_tool_results`, and any `surfaces` entry requires `assistant_surface`. `[[contributions.assistant.tools]]` and `[[contributions.assistant.commands]]` keep their 1.4.0 rules; `sections`, `before_turn`, and `after_assistant` keep their 1.4.0 keys except for the `sections` timeout field change above. A package that declares a 1.5.0 permission or contribution table on 1.4.0 is rejected with `plugins.invalid_package`; a component whose `wit_version` is not 1.5.0 under a 1.5.0 manifest fails ABI validation with `plugins.incompatible_version`.
+
+**Contribution switches and control plane.** A 1.5.0 package's `contribution-states()` returns one `{ kind, authorized, enabled }` in the fixed order `skills`, `teams`, `sections`, `replace-all`, `tools`, `commands`, `before-turn`, `after-assistant`, `request`, `stream-gate`, `tool-results`, `surfaces`, omitting undeclared kinds. `request` is authorized by `assistant_step`, `stream-gate` by `assistant_stream`, `tool-results` by `assistant_tool_results`, and `surfaces` by `assistant_surface`; `skills` and `teams` need no permission. All switches except `replace-all` start on when declared and authorized; **Allow automatic model retries** and **Allow runtime limit requests** are separate per-plugin controls that start off. `set-contributions` is allowed only on Main from `settings_event` or `assistant_command`, accepts the four additional kinds with the same all-or-nothing validation and user confirmation dialog rules as 1.4.0, and turning `request`, `stream-gate`, or `tool-results` off or on releases or recreates the Runtime instance as needed; turning `surfaces` off hides the plugin's surfaces and stops surface events. `contribution-states` is readable from Main, Hook, and Runtime because it is read-only.
+
+**Runtime hooks and install disclosure.** A package requesting `assistant_step`, `assistant_stream`, `assistant_retry`, or `assistant_tool_results` shows the runtime-hook notice in the install dialog:
+
+> Runtime hooks can add delay: up to about 10 seconds before a model request, up to 5 seconds of held stream output per attempt, and about 20 + 30 seconds per turn in total. When a budget runs out, hooks are skipped or held output is forced to continue. If automatic retries are enabled, they may make extra model calls and increase usage.
+
+zh-CN: `运行时钩子可能增加延迟：每次模型请求前最多约 10 秒，每次流式尝试最多暂留输出 5 秒，每回合总计约 20 + 30 秒。预算耗尽时会跳过钩子或强制放行暂留的输出。如果启用了自动重试，可能额外调用模型并增加用量。`
+
+The **Allow automatic model retries** and **Allow runtime limit requests** controls are off by default and are stored per plugin; enabling them is not needed to install the plugin. The **Assistant extensions** page lists the four additional switches (**Model request hook**, **Stream gate**, **Tool result hook**, **Panels and actions**), along with the Hook status and the Assistant runtime status (**Active**, **Inactive**, **Paused after repeated errors**, or **Unavailable due to plugin instance limit**) and **Re-enable assistant extensions**. **System prompt character limit** (8,000–100,000, default 100,000) and **Reset to defaults** for runtime limits appear on the same plugin host settings surface; the **Protected workspace files** note lists the default exclusions for `workspace_read`.
+
+### Runtime Hooks and Wall-Clock Budgets
+
+The host bounds total plugin wall-clock time per request and per turn. The per-plugin manifest values are ceilings; the host caps them with the shared budgets below.
+
+| Budget | Value |
+| --- | --- |
+| `prompt-layout` call (`assistant_prompt_layout`) | Manifest `timeout_ms` 50–2,000 ms, default 500 ms; prompt-layout stage budget 2,000 ms across all plugins per request; host clamps the call timeout to 50–2,000 ms |
+| `before-model-request` call (`assistant_runtime`) | Manifest `timeout_ms` 50–2,000 ms, default 250 ms; shared request-hook stage budget 2,000 ms across all plugins per request; host default runtime call timeout 250 ms |
+| `stream-gate` call (`assistant_runtime`) | Manifest `call_timeout_ms` 50–1,000 ms, default 200 ms; shared hold timer `max_hold_ms` 100–5,000 ms, default 3,000 ms; gate wall budget 15,000 ms per request and 30,000 ms per turn |
+| `after-tool-result` call (`assistant_runtime`) | Manifest `timeout_ms` 50–2,000 ms, default 500 ms; non-gate wall budget shared with request hooks: 10,000 ms per request and 20,000 ms per turn |
+| `before-turn` / `after-assistant` (`assistant_hook`) | `before-turn` manifest `timeout_secs` 1–15, default 5, combined 20,000 ms across plugins; `after-assistant` 1–15, default 5 |
+| `render-assistant-surface` | Host 200 ms override; `on-assistant-surface-event` host 2,000 ms override |
+| `invoke-tool` / `run-command` | 10–120 seconds (default 60) / fixed 10 seconds |
+
+The installer notice's "about 10 seconds before a model request" reflects the non-gate per-request budget (`10 s`); "5 seconds of held stream output per attempt" is the shared hold cap; "20 + 30 seconds per turn in total" is the 20 s non-gate turn budget plus the 30 s gate turn budget. When a budget runs out, a `skip` hook is skipped or held output is force-released; a `block` hook fails the request. `prompt-layout` and `before-model-request` calls also stop when the shared 2,000 ms stage budget is spent; over-budget request hooks record a drop with reason `budget` and continue under `skip`.
+
+### Audit Storage and Visibility
+
+All 1.5.0 plugin audit data lives outside project workspaces under `<app-data>/plugin-audit/`:
+
+```text
+<app-data>/plugin-audit/
+├── sessions/
+│   └── <session-id>/
+│       ├── events.jsonl
+│       └── index.json
+└── blobs/
+    └── <sha256>
+```
+
+- `events.jsonl` stores one JSON `PluginAuditRecord` per line with `audit_id`, `schema_version`, `timestamp_ms`, `truncated`, and `event`. `index.json` tracks `session_id`, `file_stem`, `parent_session_id`, `truncated`, and `updated_at_ms`. `blobs/<sha256>` stores immutable content-addressed snapshots of prompt text, request snapshots, overlays, stream buffers, retry payloads, and tool-result original/rewritten text.
+- Each session has a 64 MiB default blob quota (`DEFAULT_SESSION_BLOB_QUOTA_BYTES`). When a session quota is exhausted or an event append fails, the session is marked `truncated = true`, subsequent records carry that flag, and a `PluginAuditUnavailable` gap record is written for unavailable storage; audit failure never fails the assistant turn and logs `agent.plugin_audit_unavailable`.
+- Audit events recorded for 1.5.0 include `PluginPromptLayout`, `PluginRequestContext`, `PluginRequestParams`, `PluginViewEstimate`, `PluginRequestOverlay`, `PluginRequestSnapshot` (base/effective), `PluginRequestDropped`, `PluginStreamDecision`, `PluginRetryAttempt`, `PluginRetryDiscarded`, `PluginRetryFallback`, `PluginToolResultRewrite`, `PluginPolicyState`, `PluginUsageExtra`, and `PluginAuditUnavailable`. `PluginPolicyState` records confirmed runtime limits under the host-policy session.
+- Session records link to audit records and estimates: `openflowPluginAuditRef { requestId, auditId }`, assistant message metadata `openflowPluginViewEstimate { base_estimated, effective_estimated, provider_prompt_tokens, provider_delta_tokens, sent }`, and `openflowPluginReplay { plugin_id, attempt }`. Rewinding or deleting a session branch removes only audit references on that branch; forking copies records retained by the fork's request ids; deleting a conversation removes its audit session directory and garbage-collects unreferenced blobs.
+- The host UI reads the session audit summary (`overlays`, `param_adjustments`, `tool_rewrites`, `retries`, `replays`, `extra_input_tokens`, `extra_output_tokens`, `truncated`) to show badge counts, expandable overlay details, original/rewritten tool text, retry usage totals, and replay badges. Audit records are retained in the app data directory independently of the project workspace; deleting a conversation removes its `plugin-audit` session directory.
+
+### Error Codes and Failures
+
+The stable `plugins.*` codes in [Error Codes](#error-codes) apply to 1.5.0 calls with these additions and clarifications:
+
+| Code | 1.5.0 behavior |
+| --- | --- |
+| `plugins.invalid_package` | Manifest validation rejects 1.5.0 permissions/contributions on non-1.5.0, out-of-range `timeout_ms`/hold/retry/context values, `timeout_secs` in 1.5.0 `sections`, missing required permission for a 1.5.0 contribution, invalid surface slot/id/title key, missing surface `title_key` in `i18n/en.json`, duplicate surface id, and prompt-help scope in a 1.5.0-only contribution |
+| `plugins.incompatible_version` | A component's imports/exports do not match the 1.5.0 world, including a 1.4.0 component under a 1.5.0 manifest or a missing `guest-assistant` export |
+| `plugins.permission_denied` | Missing grant for `assistant_step`, `assistant_request_view`, `assistant_history`, `assistant_stream`, `assistant_retry`, `assistant_model_params`, `assistant_tool_results`, `assistant_policy`, `assistant_surface`, or `workspace_read`; a restricted-instance denied stub; a Main-only call on Hook/Runtime; `set-contributions`/`request-policy`/`set-content-selection` outside `settings_event`/`assistant_command`; `request-policy` when **Allow runtime limit requests** is off, rejected, or no foreground listener exists; a protected/symlink/sensitive workspace path; missing transcript session; host policy rejection |
+| `plugins.capability_unavailable` | A settings export on a plugin without `settings_page`; assistant tool/command on an unsupported world; a missing surface id or mismatched surface slot; a host facility not available in this build |
+| `plugins.resource_limit` | Per-call fuel/memory/table limits; a package or workspace file over its cap (workspace file over 1 MiB; asset file over 4 MiB returns this code with `asset_too_large`); a Hook or Runtime instance cannot be created when no live store is available, so its status becomes `ResourceLimited` |
+| `plugins.timeout` | A call or hook exceeded its deadline, including Prompt Layout (50–2000 ms), request hook (50–2000 ms), stream gate (50–1000 ms call; max hold 100–5000 ms), tool result hook (50–2000 ms), surface render (200 ms), surface event (2 s), or shared wall budgets. A timed-out call discards that instance's store and counts as a fault |
+| `plugins.stale_handle` | A call targets an inactive generation, a missing/inactive/faulted Hook or Runtime instance, a UI or surface event uses an old revision, or a plugin was disabled or superseded (resource-limited instances return `plugins.resource_limit`); 1.5.0 node calls keep `plugins.lease_expired` behavior |
+| `plugins.invalid_input` | Invalid `set-content-selection` names/duplicates, invalid `read-transcript` query (empty/over-100 limit, bad cursor/query), invalid workspace path/offset/UTF-8/NUL, invalid asset chunk size/offset/path, invalid request overlay/context/parameter limits, invalid policy value, or invalid query values |
+| `plugins.plugin_busy` | `invoke-tool`, `run-command`, or an assistant surface event/action arrives while Main runs a node action; rendering returns a busy view instead of calling the guest |
+| `plugins.cancelled` | A call was cancelled during confirmation or while waiting; cancellation does not count as a fault |
+| `agent.assistant_aborted` | A `stream-gate` decision aborted the reply, or a blocking gate failure/timeout aborted it: the localized message is `<plugin_name> aborted the assistant reply: <reason>` / `<plugin_name> 中止了助手回复：<reason>` and the error carries `plugin_name` and `reason` parameters |
+| `agent.plugin_blocked` | A `prompt-layout`, `before-model-request`, `after-tool-result`, or `prompt-sections` block-policy failure aborted the request (with host copy `A plugin could not prepare the assistant request.` / `插件未能准备助手请求。`); `before-turn` reject/block uses `agent.plugin_rejected` (`<plugin_name> declined to send: <reason>`) |
+
+Request and hook drop records are stored in the audit log as `PluginRequestDropped` events with `kind` (`prompt`, `context`, `overlay`, `parameters`, `hook`) and `reason` (`budget`, `plugin_limit`, `missing_block`, `failed`, `unauthorized`, `not_enabled`, `timeout`, or a validation reason). The existing 1.4.0 `plugin_prompt_dropped` session record and its top-of-session warnings remain for 1.4.0 plugins.
+
+### Resource Budgets for WIT 1.5.0
+
+| Resource | Limit |
+| --- | --- |
+| Live Wasm stores | 32 by default, shared by Main, Hook, and Runtime instances |
+| Fault latch | 3 faults or timeouts within 10 minutes, counted independently per Main, Hook, and Runtime instance |
+| In-flight calls per instance | 8 normal calls; 32 queued calls |
+| `prompt-layout` | 50–2000 ms per plugin (`timeout_ms`, default 500); 2,000 ms stage budget per request |
+| `before-model-request` | 50–2000 ms per plugin (`timeout_ms`, default 250); shared 2,000 ms request stage budget; 10,000 ms non-gate request / 20,000 ms non-gate turn |
+| `stream-gate` | `hold_chars` 0–16,384 (default 1,024); `batch_chars` 1–1,024 (default 64); `call_timeout_ms` 50–1,000 (default 200); `max_hold_ms` 100–5,000 (default 3,000); shared hold 16,384 chars/5,000 ms; gate wall 15,000 ms/request and 30,000 ms/turn; retry limits 4/request, 8/turn, 16 streams/request, 24 extra streams/turn; abort reason 500 chars, retry reason 200 chars |
+| `after-tool-result` | 50–2000 ms per plugin (`timeout_ms`, default 500); 10,000 ms request / 20,000 ms turn non-gate budget; 8 KiB arguments, 64 KiB output input, 64 KiB replacement |
+| Prompt layout sections/replace | `max_system_prompt_chars` 8,000–100,000 (default 100,000); provider system cap 100,000 chars; request total 8 MiB; `plugin-cap-chars` and `replace-cap-chars` from `prompt-budget`; no silent truncation; 1.5.0 section name order/audit identity; optional suppression allowlist `reply-language`, `prompt-help`, `cheat-sheet` |
+| Request contexts | 8,192 bytes per plugin per request (manifest `max_context_chars` 0–8,192, default 8,192), 32,768 bytes total; context id 1–64 chars, label 200 chars |
+| Request overlay | 64 edits; 16 inserted messages total, 1–8 per insert; 32 KiB replace/insert each; 8 KiB append/append-last-user each; 64 KiB total added bytes; 32 tool names in `only`; 2,000 messages, 1,000 blocks/message, 32 tools, 100 KiB tool schema bytes, 100,000 system chars, 8 MiB total after validation |
+| Model parameters | Descriptor values from configured model; `thinking`/`max_output_tokens`; `max_output_tokens` clamped to model cap and context output allowance; values must match descriptor kind/range/choices |
+| `request-policy` | `tool-output-bytes` default 64 KiB, hard 512 KiB; `file-read-bytes` default 64 KiB, hard 1 MiB; `request-context-chars` default 8,192, hard 32,768; values 1..=hard cap; policy disabled by default |
+| Transcript reads | `limit` 1–100 entries; at most 64 KiB (65,536 bytes) entry text per page; session-scoped |
+| Package assets | File 4 MiB (4,194,304 bytes); chunk 1–65,536 bytes; list 1–100 entries; 64 MiB / 32 package digest cache |
+| Workspace text | File 1 MiB (1,048,576 bytes); chunk 1–65,536 bytes; UTF-8 non-NUL text; protected/symlink/sensitive files excluded |
+| Assistant surfaces | UI tree 256 KiB raw JSON, 512 nodes, depth 16 (root depth 1); surface id 1–32 chars; render 200 ms, event 2,000 ms override; host-rendered declarative UI only, no HTML/JS/commands |
+| Installation workspace | Package archive and unpacked size 20 MiB; manifest 64 KiB; 2,000 entries; path 1,024 bytes / 32 segments |
 
 ## Manifest Reference
 
@@ -1304,7 +1853,7 @@ Together these records preserve each request's plugin prompt sections, applied r
 | `name` | string | yes | 1–128 Unicode characters, no control characters | `plugins.invalid_package` |
 | `version` | string | yes | SemVer 2.0.0. An upgrade requires strictly greater precedence | `plugins.invalid_package` or `plugins.not_newer` |
 | `world` | string | yes | Exactly `interactive-plugin`, `media-provider-plugin`, or `browser-plugin` | `plugins.invalid_package` |
-| `wit_version` | string | yes | SemVer `1.0.0` for every world, `1.3.0` or `1.4.0` for `interactive-plugin` only, or `1.1.0` or `1.2.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
+| `wit_version` | string | yes | SemVer `1.0.0` for every world, `1.3.0`, `1.4.0`, or `1.5.0` for `interactive-plugin` only, or `1.1.0` or `1.2.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
 | `permissions` | table | no | See below | `plugins.invalid_package` |
 | `contributions` | table | no | See below | `plugins.invalid_package` |
 | `config` | table | no | Only the `fields` key is accepted | `plugins.invalid_package` |
@@ -1321,14 +1870,24 @@ All permissions default to empty or `false`. A plugin runs with the intersection
 | `node_read` | boolean | `false` | `read-input`, `read-prompt-source` (1.3.0) and `write-prompt` (1.3.0, together with `node_write`) for the node of the running action |
 | `node_status` | boolean | `false` | `set-status` and `clear-status` for the node of the running action |
 | `node_output` | boolean | `false` | Reserved. No host function writes node output in this release |
-| `node_write` | boolean | `false` | `write-prompt` for the node of the running action; `interactive-plugin` 1.3.0 or 1.4.0 only |
-| `storage` | boolean | `false` | `host-kv.get`, `set`, `delete` and `list`; `interactive-plugin` 1.3.0 or 1.4.0 only |
-| `assistant_prompt` | boolean | `false` | Add prefix and suffix sections to the assistant system prompt; `interactive-plugin` 1.4.0 only |
-| `assistant_prompt_replace` | boolean | `false` | Provide a whole-system-prompt replacement, switched on separately by the user; `interactive-plugin` 1.4.0 only |
-| `assistant_input` | boolean | `false` | Read and rewrite or reject user messages before they are sent; `interactive-plugin` 1.4.0 only |
-| `assistant_observe` | boolean | `false` | Read the assistant's reply and add context to the next turn; `interactive-plugin` 1.4.0 only |
-| `assistant_tools` | boolean | `false` | Offer tools to the assistant; `interactive-plugin` 1.4.0 only |
-| `assistant_commands` | boolean | `false` | Add slash commands; `interactive-plugin` 1.4.0 only |
+| `node_write` | boolean | `false` | `write-prompt` for the node of the running action; `interactive-plugin` 1.3.0, 1.4.0, or 1.5.0 only |
+| `storage` | boolean | `false` | `host-kv.get`, `set`, `delete` and `list`; `interactive-plugin` 1.3.0, 1.4.0, or 1.5.0 only |
+| `assistant_prompt` | boolean | `false` | Add sections to the assistant system prompt (1.4.0) or `prompt-layout` sections (1.5.0); `interactive-plugin` 1.4.0 or 1.5.0 only |
+| `assistant_prompt_replace` | boolean | `false` | Provide a whole-system-prompt replacement or suppress optional prompt blocks; `interactive-plugin` 1.4.0 or 1.5.0 only |
+| `assistant_input` | boolean | `false` | Read and rewrite or reject user messages before they are sent; `interactive-plugin` 1.4.0 or 1.5.0 only |
+| `assistant_observe` | boolean | `false` | Read the assistant's reply and add context to the next turn; `interactive-plugin` 1.4.0 or 1.5.0 only |
+| `assistant_tools` | boolean | `false` | Offer tools to the assistant; `interactive-plugin` 1.4.0 or 1.5.0 only |
+| `assistant_commands` | boolean | `false` | Add slash commands; `interactive-plugin` 1.4.0 or 1.5.0 only |
+| `assistant_step` | boolean | `false` | Run `before-model-request` per model request; `interactive-plugin` 1.5.0 only |
+| `assistant_request_view` | boolean | `false` | Allow request-view overlays from `before-model-request` or retry directives; requires `assistant_step` when used with an overlay; `interactive-plugin` 1.5.0 only |
+| `assistant_history` | boolean | `false` | Read the current conversation's message history with `host-assistant.read-transcript`; `interactive-plugin` 1.5.0 only |
+| `assistant_stream` | boolean | `false` | Inspect and intercept assistant replies and thinking with `stream-gate` before display; `interactive-plugin` 1.5.0 only |
+| `assistant_retry` | boolean | `false` | Request automatic same-turn model retries (may increase usage); `interactive-plugin` 1.5.0 only |
+| `assistant_model_params` | boolean | `false` | Read model parameters and adjust model request parameters; `interactive-plugin` 1.5.0 only |
+| `assistant_tool_results` | boolean | `false` | Read and rewrite tool results before the model sees them; `interactive-plugin` 1.5.0 only |
+| `assistant_policy` | boolean | `false` | Request user-confirmed runtime limit changes; `interactive-plugin` 1.5.0 only |
+| `assistant_surface` | boolean | `false` | Add assistant panels and actions; `interactive-plugin` 1.5.0 only |
+| `workspace_read` | boolean | `false` | Read project text files with `host-workspace.read-text` (protected and sensitive files excluded); `interactive-plugin` 1.5.0 only |
 | `browser_control_origins` | array of strings | empty | Browser tab control for `browser-plugin` only |
 | `browser_external_origins` | array of strings | empty | Opening pages for `browser-plugin` only |
 | `browser_signin_origins` | array of strings | empty | Signed-in sessions for `browser-plugin` only |
@@ -1340,7 +1899,9 @@ Each origin entry is a complete origin URL, not a pattern. It must use `https`, 
 
 `loopback` is a capability flag, not an origin list. It is accepted only for `media-provider-plugin` 1.2.0 packages. Approving it allows the provider to connect to one `http://127.0.0.1:<port>` origin that the user confirms per provider in its settings; the origin is never taken from the guest or from `network_origins`. A package that declares `loopback` with any other world or version is rejected with `plugins.incompatible_version`.
 
-`node_write` and `storage` are capability flags accepted for `interactive-plugin` 1.3.0 and 1.4.0 packages. A package that declares either with any other world or version is rejected with `plugins.incompatible_version`. The install confirmation shows **Can modify node prompts (undoable)** for `node_write` and **Store plugin data on this computer (up to 16 MiB)** for `storage`. Host calls without the approved permission return `plugins.permission_denied`.
+`node_write` and `storage` are capability flags accepted for `interactive-plugin` 1.3.0, 1.4.0, and 1.5.0 packages. A package that declares either with any other world or version is rejected with `plugins.incompatible_version`. The install confirmation shows **Can modify node prompts (undoable)** for `node_write` and **Store plugin data on this computer (up to 16 MiB)** for `storage`. Host calls without the approved permission return `plugins.permission_denied`.
+
+The six 1.4.0 assistant permissions are accepted on `interactive-plugin` 1.4.0 and 1.5.0; the ten 1.5.0 permissions are accepted only on 1.5.0 and are rejected on any other world or version with `plugins.invalid_package`. The install confirmation lines for the 1.5.0 permissions are listed in [Manifest Reference for WIT 1.5.0](#manifest-reference-for-wit-150).
 
 The browser permissions are declared and displayed but cannot be exercised in this release because `browser-plugin` does not activate.
 
@@ -1351,7 +1912,7 @@ The browser permissions are declared and displayed but cannot be exercised in th
 | `settings_page` | boolean | `interactive-plugin` or `browser-plugin` only; `true` requires a working `render-settings` export |
 | `node_actions` | array of tables | `interactive-plugin` or `browser-plugin` only; each table has exactly `id`, `label_key`, and `node_types` |
 | `media_providers` | array of tables | `media-provider-plugin` only; at least one entry; each table has exactly `id` |
-| `assistant` | table | `interactive-plugin` 1.4.0 only; see [Assistant Manifest](#assistant-manifest) |
+| `assistant` | table | `interactive-plugin` 1.4.0 or 1.5.0 only; see [Assistant Manifest](#assistant-manifest) and [Manifest Reference for WIT 1.5.0](#manifest-reference-for-wit-150) |
 
 `node_actions` rules:
 
@@ -1383,7 +1944,7 @@ Configuration is plain data. It is stored per plugin id and package digest and i
 
 ## Declarative UI
 
-A settings page is a JSON tree returned by `render-settings` and `on-settings-event`. The host parses and validates the whole tree before rendering it. The root is a single node. Containers nest children; every other node is a leaf.
+A settings page is a JSON tree returned by `render-settings` and `on-settings-event`; the same schema and limits render 1.5.0 assistant surfaces described in [Assistant UI Surfaces](#assistant-ui-surfaces-render-assistant-surface--on-assistant-surface-event). The host parses and validates the whole tree before rendering it. The root is a single node. Containers nest children; every other node is a leaf. The tree is host-rendered declarative data only: no HTML, JavaScript, or native command dispatch is accepted.
 
 ### Component Reference
 
@@ -1473,34 +2034,40 @@ A locale file is UTF-8 and a flat JSON object mapping string keys to string valu
 
 Lookups use the interface locale first, then its base language (the part before `-` or `_`), then `en`. There is no interpolation and no plural handling. For UI labels, an unresolved `labelKey`, `a11yKey`, or `placeholderKey` is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the page from displaying. A literal fallback is not localized: it renders exactly as supplied in every locale, so dynamic text in a literal label cannot be translated. Use fixed dictionary keys for text that must be localized.
 
-`en.json` is validated at install time for every node action `label_key`. A missing key rejects the package with `plugins.invalid_package`. A node status `label-key` must also be an exact key in `en.json`; `set-status` has no literal fallback and returns `plugins.permission_denied` when the key is missing. UI labels are not checked at install time because the tree is dynamic, but every `labelKey` and `a11yKey` used by a UI tree must resolve at runtime, either from the dictionary or as a literal that follows the rule above.
+`en.json` is validated at install time for every node action `label_key`, every assistant tool `description_key`, every command `label_key` and `description_key`, and every 1.5.0 surface `title_key`. A missing key rejects the package with `plugins.invalid_package`. A node status `label-key` must also be an exact key in `en.json`; `set-status` has no literal fallback and returns `plugins.permission_denied` when the key is missing. UI labels are not checked at install time because the tree is dynamic, but every `labelKey` and `a11yKey` used by a UI tree must resolve at runtime, either from the dictionary or as a literal that follows the rule above.
 
 ## Error Codes
 
-All stable plugin codes start with `plugins.`. They are the only plugin error codes the host or a plugin reports.
+All stable plugin codes start with `plugins.`. A plugin returns `failure { code, detail-key }` with one of these codes. [Error Codes and Failures](#error-codes-and-failures) lists 1.5.0-specific conditions, and the host also surfaces assistant plugin failures with the `agent.*` codes in the table after the plugin codes.
 
 | Code | When it happens |
 | --- | --- |
-| `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, not `1.3.0` or `1.4.0` on `interactive-plugin`, or not `1.1.0`/`1.2.0` on a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports (including missing `guest-assistant` on 1.4.0), missing `host-media`, and mismatched signatures all fail ABI validation with this code. Also returned when `node_write` or `storage` is declared on a world or version other than `interactive-plugin` 1.3.0 or 1.4.0 |
+| `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, a manifest 1.5.0 permission or contribution on an unsupported version, an out-of-range 1.5.0 contribution field, a surface `title_key` missing from `en.json`, and a config write with an undeclared key or wrong value type |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, not `1.3.0`, `1.4.0`, or `1.5.0` on `interactive-plugin`, or not `1.1.0`/`1.2.0` on a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports (including missing `guest-assistant` on 1.4.0 and 1.5.0), missing `host-media`, and mismatched signatures all fail ABI validation with this code. Also returned when `node_write` or `storage` is declared on a world or version other than `interactive-plugin` 1.3.0, 1.4.0, or 1.5.0 |
 | `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
-| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, a `write-prompt` without the approved `node_write` grant, a `host-kv` call without the approved `storage` grant, a status label that is not an exact key in `en.json`, a `host-core.set-config` or `host-assistant.set-contributions` call from a hook instance, `host-assistant.set-contributions` outside `on-settings-event` or `run-command`, a `host-node` call outside a node action, `set-contributions` for a declared contribution whose required permission is not granted, and `set-contributions(kinds, true)` with no foreground confirmation surface |
-| `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, assistant exports on a non-1.4.0 package, `set-contributions` naming an undeclared contribution, or an absent host facility |
-| `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, or supplied a package file larger than 20 MiB. A hook instance that cannot be created because no live store is available marks the plugin's hook status resource-limited instead of returning this error to the guest |
+| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, a `write-prompt` without the approved `node_write` grant, a `host-kv` call without the approved `storage` grant, a status label that is not an exact key in `en.json`, a `host-core.set-config` or `host-assistant.set-contributions` call from a hook instance, `host-assistant.set-contributions` outside `on-settings-event` or `run-command`, a `host-node` call outside a node action, `set-contributions` for a declared contribution whose required permission is not granted, `set-contributions(kinds, true)` with no foreground confirmation surface, a 1.5.0 restricted-linker denied stub, a `request-policy` call while the plugin's runtime-limit setting is off or rejected, and protected/symlink/sensitive workspace reads |
+| `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, assistant exports on a non-1.4.0/1.5.0 package, `set-contributions` naming an undeclared contribution, or an absent host facility |
+| `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, supplied a package file larger than 20 MiB, attempted to read a workspace file larger than 1 MiB, or attempted to read a package asset larger than 4 MiB. A Hook or Runtime instance that cannot be created because no live store is available marks its status resource-limited instead of returning this error to the guest |
 | `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The store is destroyed and the fault counts toward the generation latch; the call is not replayed |
-| `plugins.timeout` | A call exceeded its deadline: 10 seconds for general calls, 120 seconds for a node action, 5 seconds for activation, 1–15 seconds (default 5) for `prompt-sections`/`before-turn`/`after-assistant`, 10–120 seconds (default 60) for `invoke-tool`, or 10 seconds for `run-command`. Timeout runs from when the call is enqueued. A timed-out call discards that instance's store and counts as a fault |
+| `plugins.timeout` | A call exceeded its deadline: 10 seconds for general calls, 120 seconds for a node action, 5 seconds for activation, 1–15 seconds (default 5) for `prompt-sections`/`before-turn`/`after-assistant`, 50–2000 ms for 1.5.0 `prompt-layout`/`before-model-request`/`after-tool-result` (defaults 500/250/500 ms), 50–1000 ms for `stream-gate` calls (default 200 ms; hold 100–5000 ms), 200 ms / 2 s for assistant surface render/event, 10–120 seconds (default 60) for `invoke-tool`, or 10 seconds for `run-command`. Timeout runs from when the call is enqueued. A timed-out call discards that instance's store and counts as a fault |
 | `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled. A cancelled call does not count as a fault |
 | `plugins.legacy_unsupported` | Openflow reports it for legacy JavaScript plugin inventory entries, which are listed read-only; it never loads or runs them |
-| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, has `labelKey` and `text` together or neither where dynamic text is allowed, has invalid `select` options or `rows`, or an event value does not match the node |
-| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, an assistant hook instance is missing or faulted, or a node action id is no longer declared. In 1.3.0 and 1.4.0 a missing node lease returns `plugins.lease_expired` instead |
+| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, has `labelKey` and `text` together or neither where dynamic text is allowed, has invalid `select` options or `rows`, or an event value does not match the node; also returned by a 1.5.0 surface tree or an invalid surface event |
+| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI or surface event uses an old revision, a node or media lease is no longer valid, an assistant Hook/Runtime instance is missing, inactive, or faulted, or a node action id is no longer declared. In 1.3.0 through 1.5.0 a missing node lease returns `plugins.lease_expired` instead |
 | `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
 | `plugins.node_conflict` | `write-prompt` used a stale `expected-revision` or the source prompt slice changed. The user's edit is kept |
 | `plugins.node_busy` | The node is generating, or another plugin action is already running on the node |
-| `plugins.plugin_busy` | The same plugin already runs another node action, or a settings event, assistant tool call, or slash command arrived while the plugin is busy with a node action |
-| `plugins.lease_expired` | A 1.3.0 or 1.4.0 node action lease was cancelled, expired or revoked before the call |
-| `plugins.invalid_input` | `write-prompt` text exceeds 100,000 characters, or writing it would introduce a new compilation diagnostic or break reference syntax (the file is left unchanged). Also returned for assistant output over its limit: a prompt section name that is empty, longer than 64 characters, or duplicated; a rewrite over 100,000 characters; a reject reason over 500 characters; `add-context` text over 8 KiB; `insert-text` over 100,000 characters; or a toast over 200 characters |
+| `plugins.plugin_busy` | The same plugin already runs another node action, or a settings event, assistant tool call, slash command, or 1.5.0 assistant surface event arrived while the plugin is busy with a node action |
+| `plugins.lease_expired` | A 1.3.0, 1.4.0, or 1.5.0 node action lease was cancelled, expired or revoked before the call |
+| `plugins.invalid_input` | `write-prompt` text exceeds 100,000 characters, or writing it would introduce a new compilation diagnostic or break reference syntax (the file is left unchanged). Also returned for assistant output over its limit: a prompt section name that is empty, longer than 64 characters, or duplicated; a rewrite over 100,000 characters; a reject reason over 500 characters; `add-context` text over 8 KiB; `insert-text` over 100,000 characters; or a toast over 200 characters. For 1.5.0 calls it also covers invalid `read-transcript` queries, invalid `set-content-selection` names or duplicates, invalid `request-policy` values, invalid `workspace` paths/offsets/UTF-8/NUL, invalid `asset` chunk sizes/offsets/paths, and invalid request overlay/context/parameter limits |
 | `plugins.kv_limit_exceeded` | A KV key or value exceeds its limit, or the plugin's total KV data would exceed 16 MiB |
 | `plugins.read_only` | A team tool called `write_resource` on a plugin-provided team, or another attempt to modify a read-only plugin resource. The host surfaces this as an invalid-command error carrying `plugins.read_only` |
+
+| Assistant error code | When it happens |
+| --- | --- |
+| `agent.plugin_rejected` | A plugin rejected a user message through `before-turn`, or a blocking `before-turn` failure rejected it: `<plugin_name> declined to send: <reason>` (zh-CN: `%{plugin_name} 拒绝发送：%{reason}`) |
+| `agent.plugin_blocked` | A plugin blocked preparation of the assistant request in `prompt-layout`, `before-model-request`, `after-tool-result`, or a blocking `prompt-sections`/request failure: `A plugin could not prepare the assistant request.` (zh-CN: `插件未能准备助手请求。`) |
+| `agent.assistant_aborted` | A plugin aborted a streamed reply with `stream-gate` (`abort(reason)`) or a blocking gate failure/timeout: `<plugin_name> aborted the assistant reply: <reason>` (zh-CN: `%{plugin_name} 中止了助手回复：%{reason}`) |
 
 A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap counts as a fault.
 
@@ -1521,7 +2088,7 @@ teams/writing-team/team.json
 tools/lookup.schema.json
 ```
 
-`plugin.toml` and `plugin.wasm` are required and live at the archive root, exactly once each. `i18n/<locale>.json` files are optional except `en`. `assets/**` entries are accepted and stored, but no host interface exposes them in this release. `skills/**` and `teams/**` entries require the matching 1.4.0 manifest contribution; `tools/**` entries are validated on any package version and used only by declared 1.4.0 assistant tools, as described in [Assistant Package Layout and Limits](#assistant-package-layout-and-limits). No other path is accepted: `src/`, `Cargo.toml`, `README.md`, `target/`, `dist/`, `.DS_Store`, `__MACOSX/`, and nested package directories are all rejected.
+`plugin.toml` and `plugin.wasm` are required and live at the archive root, exactly once each. `i18n/<locale>.json` files are optional except `en`. `assets/**` entries are stored in the package and are readable from 1.5.0 packages through the digest-pinned `host-asset` interface; `assets/` is not exposed on earlier versions. `skills/**` and `teams/**` entries require a matching 1.4.0 or 1.5.0 manifest contribution; `tools/**` entries are validated on any package version and used only by declared 1.4.0 and 1.5.0 assistant tools, as described in [Assistant Package Layout and Limits](#assistant-package-layout-and-limits). No other path is accepted: `src/`, `Cargo.toml`, `README.md`, `target/`, `dist/`, `.DS_Store`, `__MACOSX/`, and nested package directories are all rejected.
 
 ### Package Limits
 
@@ -1596,8 +2163,8 @@ The Python archive contains only the listed entries, has no directory entries, a
 1. Open the **Plugins** route from the sidebar.
 2. Choose **Install plugin…** and select the `.ofplugin` file.
 3. Openflow reads the file once, verifies the package, computes its SHA-256 digest, and type-checks the component against the declared world. A package that fails any check shows an error and is not installed.
-4. Review the permission dialog. It names the package, the plugin ID, the version, the first 16 characters of the SHA-256 digest with a **Copy SHA-256** action, and every requested permission with its exact origins, or states that the plugin requests no permissions. For a 1.4.0 assistant package it also lists any bundled skills and teams (which need no permission), and when `assistant_input` or `assistant_observe` is combined with `network_origins` it adds the warning that the plugin can read conversation content and the addresses it may contact.
-5. Choose **Install**. The plugin is copied into the Openflow data directory, its grants are stored, assistant resources are unpacked read-only, and the plugin is activated. Assistant contribution switches start at their defaults (`replace-all` off, other declared and authorized contributions on); the first assistant plugin receives extension order 0, and later ones are appended.
+4. Review the permission dialog. It names the package, the plugin ID, the version, the first 16 characters of the SHA-256 digest with a **Copy SHA-256** action, and every requested permission with its exact origins, or states that the plugin requests no permissions. For a 1.4.0 or 1.5.0 assistant package it also lists any bundled skills and teams (which need no permission), and when any conversation-reading permission (`assistant_input`, `assistant_observe`, `assistant_step`, `assistant_request_view`, `assistant_history`, `assistant_stream`, or `assistant_tool_results`) is combined with `network_origins` it adds the warning that the plugin can read conversation content and the addresses it may contact. A 1.5.0 package requesting `assistant_step`, `assistant_stream`, `assistant_retry`, or `assistant_tool_results` also shows the runtime-hook latency and usage notice described in [Runtime Hooks and Wall-Clock Budgets](#runtime-hooks-and-wall-clock-budgets).
+5. Choose **Install**. The plugin is copied into the Openflow data directory, its grants are stored, assistant resources are unpacked read-only, and the plugin is activated. Assistant contribution switches start at their defaults (`replace-all`, **Allow automatic model retries**, and **Allow runtime limit requests** off; other declared and authorized contributions on); the first assistant plugin receives extension order 0, and later ones are appended.
 
 The plugin card shows the name, id, version, status badge, enable switch, and a **Configure…** action when the package contributes a settings page. Disabling stops the plugin but keeps its approved permissions and configuration; enabling it again does not ask for approval. **Uninstall…** in the card menu stops the plugin and revokes its permissions while keeping the installed package copy, configuration, credentials and plugin KV data; a separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data.
 
@@ -1611,13 +2178,13 @@ Node actions appear in the semantic node context menu under **Plugin actions** w
 
 Media provider packages appear in the installed list and pass the same verification, but they contribute no settings page and no node actions. Their provider functions are reached through the host provider API; product screens do not call them in this release.
 
-Assistant packages show an **Assistant extensions** section on the plugin's host settings page. It lists each declared contribution with its own switch (**Skills**, **Teams**, **System prompt sections**, **Replace whole system prompt**, **Tools**, **Slash commands**, **Before-send hook**, and **After-reply hook**), marks replace-all conflicts when an earlier enabled plugin already has replace-all on, shows the hook instance status (**Running**, **Not enabled**, **Stopped after errors**, or **Not enabled: insufficient resources**), and offers **Re-enable assistant extensions** only while the status is **Stopped after errors**. The **Assistant extension order** section on the **Settings > Plugins** installed list orders plugins with move-up and move-down controls for skill/team same-name precedence and for section, replace-all, before-turn, and after-assistant execution. Turning a contribution off takes effect immediately: section/replace hooks stop contributing, tools and slash commands disappear, skills and teams vanish from lists, and the replace-all switch is the same state shown by the session banner and reported by `contribution-states()`. When a plugin requests enabling contributions from its own settings page or a slash command, the host shows one confirmation per call; rejecting leaves the switches off. Skills and teams carry the plugin as their source and are read-only; plugin skills appear in the Skills tab and `Read skill` shows their `plugin://` location, and plugin teams reject `write_resource` with `plugins.read_only`. Disabling a plugin keeps its assistant switches and order; upgrading re-prompts for permissions, preserves switches for still-declared contributions and the stored extension order, gives newly declared contributions their defaults, and drops removed ones. Uninstalling removes the assistant record and unpacked directory; reinstalling starts from defaults, while retained configuration and KV remain until **Delete local data…**. The plugin's configuration survives upgrades, so a mode stored in configuration is retained.
+Assistant packages show an **Assistant extensions** section on the plugin's host settings page. It lists each declared contribution with its own switch (**Skills**, **Teams**, **System prompt sections**, **Replace whole system prompt**, **Tools**, **Slash commands**, **Before-send hook**, **After-reply hook**, **Model request hook**, **Stream gate**, **Tool result hook**, and **Panels and actions**), marks replace-all conflicts when an earlier enabled plugin already has replace-all on, shows the Hook status and the 1.5.0 Assistant runtime status (**Active**, **Inactive**, **Paused after repeated errors**, or **Unavailable due to plugin instance limit**), and offers **Re-enable assistant extensions** while a hook or runtime status is stopped after errors. The plugin page and the **Settings > Plugins** installed list show **System prompt character limit** (8,000–100,000, default 100,000) and the **Protected workspace files** note, including the pattern badges for `workspace_read`. On 1.5.0 plugin pages with the matching permissions, **Allow automatic model retries**, **Allow runtime limit requests**, and the effective runtime limits with **Reset to defaults** also appear; the policy confirmation dialog uses `Allow runtime limit change?` with per-change rows and `Allow changes` / `Keep current limits`. The **Assistant extension order** section on the **Settings > Plugins** installed list orders plugins with move-up and move-down controls for skill/team same-name precedence and for section, replace-all, before-turn, after-assistant, request, stream-gate, and tool-result execution. Turning a contribution off takes effect immediately: section/replace hooks stop contributing, tools and slash commands disappear, skills and teams vanish from lists, and the replace-all switch is the same state shown by the session banner and reported by `contribution-states()`. When a plugin requests enabling contributions from its own settings page or a slash command, the host shows one confirmation per call; rejecting leaves the switches off. Skills and teams carry the plugin as their source and are read-only; plugin skills appear in the Skills tab and `Read skill` shows their `plugin://` location, and plugin teams reject `write_resource` with `plugins.read_only`. Disabling a plugin keeps its assistant switches and order; upgrading re-prompts for permissions, preserves switches for still-declared contributions, the plugin's extension order, its runtime-limit option settings, policy limits, and content selection, gives newly declared contributions their defaults, and drops removed ones. Uninstalling removes the assistant record and unpacked directory; reinstalling starts from defaults, while retained configuration and KV remain until **Delete local data…**. The plugin's configuration survives upgrades, so a mode stored in configuration is retained.
 
 ## Iterating and Upgrading
 
 Rebuild, repackage, and install again. A package with the same plugin id replaces the installed one only when its SemVer precedence is strictly greater. Build metadata does not count: `1.0.0+build2` is not newer than `1.0.0+build1`, and `1.0.0-rc.1` is older than `1.0.0`. The same version with identical bytes is accepted as a reinstall; the same version with different bytes returns `plugins.not_newer`.
 
-An upgrade requires permission approval again, even when the permission list is unchanged. Configuration for fields that still exist is carried over; fields removed from the new manifest are dropped and new fields take their defaults. Assistant contribution switches for contributions declared in both versions and the plugin's extension order are preserved; newly declared contributions take their defaults (`replace-all` off, others on when authorized), and removed contributions are dropped. Unpacked resources move to the new package-digest directory and old digest directories are removed after the new version activates. If the new version fails validation or activation, the previous version, grants, and configuration are restored. Installing an assistant plugin also rejects a tool-name prefix or `short_name` collision with another installed assistant plugin (`plugins.invalid_package`) before installation; an upgrade does not collide with its own previous record.
+An upgrade requires permission approval again, even when the permission list is unchanged. Configuration for fields that still exist is carried over; fields removed from the new manifest are dropped and new fields take their defaults. Assistant contribution switches for contributions declared in both versions and the plugin's extension order are preserved; newly declared contributions take their defaults (`replace-all` off, others on when authorized), and removed contributions are dropped. **Allow automatic model retries**, **Allow runtime limit requests**, confirmed policy limits, and content selection are preserved across upgrades. The two switches for permissions that are no longer granted turn off; revoking permissions clears the policy limits, content selection, and switches. Unpacked resources move to the new package-digest directory and old digest directories are removed after the new version activates. If the new version fails validation or activation, the previous version, grants, and configuration are restored. Installing an assistant plugin also rejects a tool-name prefix or `short_name` collision with another installed assistant plugin (`plugins.invalid_package`) before installation; an upgrade does not collide with its own previous record.
 
 During development, either bump the patch version for each package or uninstall and reinstall. Uninstalling keeps configuration but removes the registration, so reinstalling starts the plugin from its manifest defaults rather than the retained values; permissions are always approved again.
 
@@ -1629,23 +2196,30 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.invalid_package` | `plugin.wasm` is missing, duplicated, or not at the archive root | Include exactly one root `plugin.wasm` from `wasm-tools component new` |
 | `plugins.incompatible_version` | An export is missing, a signature differs, or the component imports an unknown interface such as WASI | Implement every interface of the world; check `wasm-tools component wit` against the WIT contract |
 | `plugins.invalid_package` | The archive contains `my-plugin/plugin.toml` instead of a root `plugin.toml` | Zip from inside the staging directory and name only `plugin.toml`, `plugin.wasm`, and `i18n` |
-| `plugins.invalid_package` | Extra root entries such as `Cargo.toml`, `README.md`, `src/`, or `.DS_Store` | Include only the allowed path kinds: `plugin.toml`, `plugin.wasm`, `i18n/`, `assets/`, and for 1.4.0 `skills/`, `teams/`, `tools/` |
+| `plugins.invalid_package` | Extra root entries such as `Cargo.toml`, `README.md`, `src/`, or `.DS_Store` | Include only the allowed path kinds: `plugin.toml`, `plugin.wasm`, `i18n/`, `assets/`, and for 1.4.0/1.5.0 `skills/`, `teams/`, `tools/` |
 | `plugins.invalid_package` | Directory entries other than `i18n`, `assets`, `skills`, `teams`, `tools`, and below those directories | Use `zip -D` |
 | `plugins.invalid_package` | `i18n/en.json` is missing | Add it; `en` is mandatory |
 | `plugins.invalid_package` | A node action `label_key` is missing from `en.json` | Add the exact key to `i18n/en.json` |
 | `plugins.invalid_package` | A manifest key is misspelled or unknown, for example `wit-version` or `nodeActions` | Use the exact snake_case keys in this guide |
 | `plugins.invalid_package` | `world` is `interactive` instead of `interactive-plugin` | Use one of the three exact world names |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, not `1.3.0`/`1.4.0` on an interactive plugin, or not `1.1.0`/`1.2.0` on a media provider; a 1.4.0 component omits `guest-assistant` | Set `wit_version` to the contract the component was built against and implement every export of that world |
-| `plugins.incompatible_version` | `node_write` or `storage` is declared on a non-1.3.0/1.4.0 or non-interactive manifest | Use `interactive-plugin` 1.3.0 or 1.4.0 or remove the permission |
-| `plugins.invalid_package` | Assistant permissions or `[contributions.assistant]` are declared on a non-1.4.0 or non-interactive manifest | Use `interactive-plugin` 1.4.0 or move the package to 1.3.0 without assistant declarations |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, not `1.3.0`/`1.4.0`/`1.5.0` on an interactive plugin, or not `1.1.0`/`1.2.0` on a media provider; a 1.4.0 or 1.5.0 component omits `guest-assistant` or its required exports | Set `wit_version` to the contract the component was built against and implement every export of that world |
+| `plugins.incompatible_version` | `node_write` or `storage` is declared on a non-1.3.0/1.4.0/1.5.0 or non-interactive manifest | Use `interactive-plugin` 1.3.0, 1.4.0, or 1.5.0 or remove the permission |
+| `plugins.invalid_package` | Assistant permissions or `[contributions.assistant]` are declared on a non-1.4.0/1.5.0 or non-interactive manifest | Use `interactive-plugin` 1.4.0 or 1.5.0 or move the package to 1.3.0 without assistant declarations |
+| `plugins.invalid_package` | A 1.5.0 permission (`assistant_step`, `assistant_request_view`, `assistant_history`, `assistant_stream`, `assistant_retry`, `assistant_model_params`, `assistant_tool_results`, `assistant_policy`, `assistant_surface`, `workspace_read`) or a 1.5.0 contribution table (`request`, `stream`, `tool_results`, `surfaces`) is declared on a 1.4.0 or lower manifest; a 1.5.0 `sections` table uses `timeout_secs` | Use `interactive-plugin` 1.5.0 and `timeout_ms` for 1.5.0 sections; remove the 1.5.0 fields from 1.4.0 packages |
+| `plugins.invalid_package` | A 1.5.0 contribution field is out of range or lacks its permission: request requires `assistant_step` and `overlay = true` also requires `assistant_request_view`; stream requires `assistant_stream` and non-zero retries require `assistant_retry`; tool_results requires `assistant_tool_results`; surfaces require `assistant_surface`; timeout_ms 50–2000, hold_chars 0–16384, batch_chars 1–1024, call_timeout_ms 50–1000, max_hold_ms 100–5000, max_retries 0–4, max_retries_per_turn 0–8, max_context_chars 0–8192; surface id 1–32 chars and unique, slot one of the three allowed strings, title_key 1–128 chars and present in `en.json`; prompt-help scope rejected | Declare the matching permission and use fields within the documented ranges; add the surface `title_key` to `i18n/en.json` |
 | `plugins.invalid_package` | A declared assistant contribution lacks its permission, `sections.replace_all = true` lacks `assistant_prompt_replace`, `before_turn` lacks `assistant_input`, `after_assistant` lacks `assistant_observe`, `tools` lacks `assistant_tools`, or `commands` lacks `assistant_commands` | Declare the matching permission in `[permissions]` |
 | `plugins.invalid_package` | Commands are declared without `short_name`, a tool/short_name collides with another installed assistant plugin, a tool schema path is not under `tools/` or is missing, or a tool `description_key`/command key is missing from `en.json` | Add `short_name`, choose a unique short name or plugin id (the tool prefix is derived from the id), add the schema file, and add the keys |
 | `plugins.invalid_package` | `skills = true` with no files under `skills/`, `teams = true` with no files under `teams/`, or a `skills/`/`teams/` directory present without the matching flag | Ship at least one file per declared directory and declare the matching flag |
 | `plugins.invalid_package` | A tool schema file is larger than 64 KiB, not UTF-8 JSON object, or the package has more than 32 files under `tools/` | Move parameters into the JSON Schema within 64 KiB and keep at most 32 schema files |
 | `plugins.read_only` | A team tool tried to write a resource of a plugin-provided team | Plugin teams are read-only; edit the package and upgrade it instead |
 | `plugins.plugin_busy` on a tool or slash command | A node action from the same plugin is still running | Wait for the node action to finish; tools return a busy tool error and commands report busy |
-| `plugins.invalid_input` from an assistant export | `prompt-sections` returned an empty, duplicate, or over-64-character name; a rewrite exceeded 100,000 characters; a reject reason exceeded 500 characters; `add-context` exceeded 8 KiB; `insert-text` exceeded 100,000 characters; or a toast exceeded 200 characters | Return values within the documented limits and return a `failure` instead of invalid data |
+| `plugins.invalid_input` from an assistant export or 1.5.0 host call | `prompt-sections` returned an empty, duplicate, or over-64-character name; a rewrite exceeded 100,000 characters; a reject reason exceeded 500 characters; `add-context` exceeded 8 KiB; `insert-text` exceeded 100,000 characters; or a toast exceeded 200 characters. For a 1.5.0 call or export: invalid transcript query, content selection containing an unknown or duplicate name, policy value outside 1–hard cap, workspace path/offset/UTF-8/NUL, asset chunk/path/offset, request overlay/context/parameter limit, or surface event/tree limit | Return values within the documented limits and return a `failure` instead of invalid data |
 | `plugins.permission_denied` from `host-assistant.set-contributions` | Called from the hook instance, a tool or node-action call, a scheduled run, without a foreground confirmation listener, or for an undeclared permission | Call it only from `on-settings-event` or `run-command` on the main instance with declared, authorized contributions |
+| `plugins.permission_denied` on a 1.5.0 hook or Runtime instance | Calling `set-config`, `host-node`, `set-contributions`, `request-policy`, `set-content-selection`, `sections-changed`, or `surfaces-changed` on Hook/Runtime, or requesting policy while **Allow runtime limit requests** is off, rejected, or without a foreground dialog | Call Main-only host methods on Main from the documented purposes; enable the user setting before requesting policy changes |
+| `plugins.permission_denied` on a 1.5.0 workspace read or transcript | Reading `.openflow`, `.agent`, `.git`, a protected canvas/manifest/`legacy`/`results` path, a symlink, a default or configured sensitive file, or reading a session transcript that does not belong to the current project | Read only ordinary project files outside the protected and sensitive rules; pass the current project's session id |
+| `plugins.invalid_input` on 1.5.0 `set-content-selection` or `request-policy` | A selected skill/team/tool/command is not declared or appears twice; a policy value is 0 or above its hard cap | Use only names declared in the package and unique per list; use values 1–512 KiB for tool output, 1–1 MiB for file reads, and 1–32,768 for request context |
+| `agent.assistant_aborted` | A `stream-gate` plugin returned `abort(reason)` or a blocking gate failure/timeout aborted the reply | Inspect the plugin reason; adjust or disable the plugin's **Stream gate** switch or **Allow automatic model retries** if needed |
+| `plugins.resource_limit` on a 1.5.0 asset or workspace read | Reading an asset file over 4 MiB or a workspace file over 1 MiB returns this code; asset reads also include domain code `asset_too_large` | Keep readable files within the host cap or split the workflow |
 | A hook never sees `activate()` state | `prompt-sections`, `before-turn`, or `after-assistant` depends on a static or memory initialized by `activate()` | Store hook state in `host-kv` or configuration and read it per call; re-read configuration in the hook |
 | `plugins.node_busy` / `plugins.plugin_busy` | A second node action runs on the same node or the same plugin already runs an action | Wait for the running action to finish; the menu greys out busy entries |
 | `plugins.lease_expired` | A 1.3.0 node action kept using its lease after cancellation, expiry or revocation | Stop calling node host functions after cancellation and return promptly |
@@ -1686,11 +2260,19 @@ During development, either bump the patch version for each package or uninstall 
 | Node action timeout | 120 seconds |
 | Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds; a 1.2.0 catalog may raise `generate` to 20 minutes, the task budget to 2 hours, and a `resume` call that stages a download to its `downloadMs` (at most 5 minutes) |
 | Assistant hooks (`prompt-sections`, `before-turn`, `after-assistant`) | 5 seconds default, 1–15 seconds declared; `before-turn` also has a combined 20-second budget across all plugins |
+| Assistant runtime hooks (`prompt-layout`, `before-model-request`, `stream-gate`, `after-tool-result`) | `prompt-layout` 50–2000 ms declared (default 500 ms); `before-model-request` 50–2000 ms (default 250 ms); `stream-gate` call 50–1000 ms (default 200 ms) and hold 100–5000 ms (default 3000 ms); `after-tool-result` 50–2000 ms (default 500 ms). Shared prompt-layout stage 2000 ms; gate wall 15 s/request and 30 s/turn; non-gate wall 10 s/request and 20 s/turn |
+| Assistant surface calls | `render-assistant-surface` 200 ms host override; `on-assistant-surface-event` 2 s host override |
 | Assistant tool call (`invoke-tool`) | 60 seconds default, 10–120 seconds declared |
 | Assistant slash command (`run-command`) | 10 seconds fixed |
-| Assistant system prompt | 50,000 characters total; plugin prefix + suffix 32,000 characters per plugin; replace-all 40,000 characters; 1,000-character host reserve |
-| Assistant section name | 1–64 Unicode characters, unique within one response |
+| Assistant system prompt (1.4.0) | 50,000 characters total; plugin prefix + suffix 32,000 characters per plugin; replace-all 40,000 characters; 1,000-character host reserve |
+| Assistant system prompt (1.5.0) | `max_system_prompt_chars` 8,000–100,000 characters (default 100,000); provider system cap 100,000 characters; request total 8 MiB; dynamic `prompt-budget`; plugin sections and replacement capped by `plugin-cap-chars`/`replace-cap-chars`; no silent truncation; host-required overflow returns `ContextOverflow` |
+| Assistant section name | 1–64 Unicode characters, unique within one response (1.4.0); 1.5.0 sections use name for order and audit identity |
 | Assistant rewrite / reject / context / command text | Rewrite 100,000 characters; reject reason 500 characters; added context 8 KiB; command args 4,096 characters (longer arguments are rejected before the plugin runs, with the composer text unchanged); `insert-text` 100,000 characters; toast 200 characters |
+| Request overlay and contexts (1.5.0) | 64 edits; 16 inserted messages (1–8 per insert); 32 KiB replace/insert each; 8 KiB append/append-last-user each; 64 KiB total added bytes; 32 tools in `only`; context 8 KiB per plugin, 32 KiB total; context id 1–64 chars, label 200 chars |
+| Stream gate and retries (1.5.0) | hold 16,384 chars / 5,000 ms per attempt; 4 retries/request, 8 retries/turn, 16 total streams/request, 24 extra streams/turn; abort reason 500 chars; retry reason 200 chars |
+| Tool-result hook (1.5.0) | Arguments input 8 KiB; output input 64 KiB; replacement 64 KiB |
+| Transcript / assets / workspace (1.5.0) | Transcript page 1–100 entries and 64 KiB total text; asset file 4 MiB, chunk 64 KiB, list 1–100, cache 64 MiB/32 digests; workspace file 1 MiB, chunk 64 KiB |
+| Runtime soft limits (1.5.0) | Tool output default 64 KiB, hard 512 KiB; file read default 64 KiB, hard 1 MiB; request context default 8,192, hard 32,768; policy and retry opt-ins default off |
 | Assistant tool output | 64 KiB UTF-8 bytes, truncated with the marker `已截断` |
 | Activation timeout | 5 seconds |
 | Deactivation timeout | 500 milliseconds |
@@ -1701,8 +2283,8 @@ During development, either bump the patch version for each package or uninstall 
 | Wasm stack | 1 MiB |
 | Queued calls per generation | 32 |
 | In-flight calls per plugin instance | 8 normal calls plus 2 long media generate calls |
-| Live plugin stores | 16, shared by main and hook instances; a hook that cannot get a store is resource-limited |
-| Faults before the instance latches | 3 within 10 minutes, counted separately per main and hook instance |
+| Live plugin stores | 32 by default, shared by main, hook, and runtime instances; an instance that cannot get a store is resource-limited |
+| Faults before the instance latches | 3 within 10 minutes, counted separately per main, hook, and runtime instance |
 | HTTP request and response | 2 MiB each outside provider calls; 128 MiB request and 64 MiB response during media provider calls, 128 MiB response for `send-staged` |
 | Reference lease | 100 MiB per lease, 512 MiB per plugin generation, 30 minute lifetime |
 | Host media read | 4 MiB per call |
@@ -1713,7 +2295,7 @@ During development, either bump the patch version for each package or uninstall 
 | Node actions | One running action per node across plugins and one per plugin; 120 seconds timeout; cancellation within 1 second |
 | Assistant package resources | Skills 4 MiB / 256 files / depth 4; teams 4 MiB / 512 files / depth 8; 32 tool schema files of 64 KiB each |
 
-Any call that traps, times out, or is cancelled destroys that instance's store. While the instance remains usable, the next call creates a fresh store; for the main instance it runs `activate` again, while a hook instance never runs `activate`. Cancellation does not count as a fault. An instance faults permanently after three counted faults within ten minutes; a hook fault disables only the hook capabilities and leaves the main instance usable, while a main fault faults the whole plugin and releases the hook instance. Disabling and enabling the plugin, or upgrading it, starts new generations with fresh fault counts; **Re-enable assistant extensions** resets a faulted hook. Calls are never replayed automatically.
+Any call that traps, times out, or is cancelled destroys that instance's store. While the instance remains usable, the next call creates a fresh store; for the main instance it runs `activate` again, while hook and runtime instances never run `activate`. Cancellation does not count as a fault. An instance faults permanently after three counted faults within ten minutes; a hook or runtime fault disables only that instance's capabilities and leaves the other instances usable, while a main fault faults the whole plugin and releases the hook and runtime instances. Disabling and enabling the plugin, or upgrading it, starts new generations with fresh fault counts; **Re-enable assistant extensions** resets a faulted hook or runtime. Calls are never replayed automatically; 1.5.0 plugin retries and replay fallback are explicit bounded decisions described in [Stream Gating, Bounded Retries, and Replay Fallback](#stream-gating-bounded-retries-and-replay-fallback-stream-gate).
 
 ## Example: Settings Page
 
@@ -2729,13 +3311,14 @@ The descriptor, model schema, price, and balance values are opaque JSON strings.
 
 | Subject | Source |
 | --- | --- |
-| WIT contract (1.0.0, 1.3.0, 1.4.0) | `crates/plugins/wit/plugin.wit`, `crates/plugins/wit/v1_3/plugin.wit`, `crates/plugins/wit/v1_4/plugin.wit` |
+| WIT contract (1.0.0, 1.3.0, 1.4.0, 1.5.0) | `crates/plugins/wit/plugin.wit`, `crates/plugins/wit/v1_3/plugin.wit`, `crates/plugins/wit/v1_4/plugin.wit`, `crates/plugins/wit/v1_5/plugin.wit` |
+| Plugin SDK (1.4.0 and `v1_5` module) | `crates/plugin-sdk/src/plugin_sdk.rs`, `crates/plugin-sdk/src/v1_5.rs` |
 | Manifest fields and constraints | `crates/plugins/src/manifest.rs` |
-| Package validation | `crates/plugins/src/package.rs` |
+| Package validation and asset cache | `crates/plugins/src/package.rs`, `crates/plugins/src/asset_cache.rs` |
 | Declarative UI schema | `crates/plugins/src/ui_schema.rs` |
 | Plugin ids, worlds, permissions, assistant contribution types, error codes, config types | `crates/plugins/src/contracts.rs` |
-| Runtime limits, call purposes, hook instances, provider API | `crates/plugins/src/runtime.rs` |
-| Assistant extension orchestration, switches, order, hooks, unpacked resources | `crates/app/src/plugin_assistant.rs`, `crates/app/src/adapters/plugin_agent_extensions.rs` |
-| Plugin tools, commands, skills, teams | `crates/app/src/adapters/plugin_tool_provider.rs`, `crates/app/src/assistant_commands.rs`, `crates/app/src/adapters/skill_catalog.rs`, `crates/app/src/adapters/team_catalog.rs` |
-| Prompt assembly, recording, before-turn and after-assistant integration | `crates/agent/src/context.rs`, `crates/agent/src/runtime.rs`, `crates/agent/src/extensions.rs`, `crates/agent/src/session.rs` |
+| Runtime limits, call purposes, three instances, restricted linker, provider API | `crates/plugins/src/runtime.rs` |
+| Assistant extension orchestration, switches, order, hooks, unpacked resources, surfaces, policy, content selection | `crates/app/src/plugin_assistant.rs`, `crates/app/src/adapters/plugin_agent_extensions.rs` |
+| Plugin tools, commands, skills, teams, workspace read, model catalog | `crates/app/src/adapters/plugin_tool_provider.rs`, `crates/app/src/assistant_commands.rs`, `crates/app/src/adapters/skill_catalog.rs`, `crates/app/src/adapters/team_catalog.rs`, `crates/app/src/adapters/plugin_workspace_read.rs`, `crates/app/src/adapters/plugin_model_catalog.rs` |
+| Prompt assembly, request views, stream gate, tool-result rewriting, audit store | `crates/agent/src/context.rs`, `crates/agent/src/prompt_v1_5.rs`, `crates/agent/src/request_view.rs`, `crates/agent/src/stream_gate_v1_5.rs`, `crates/agent/src/tool_results_v1_5.rs`, `crates/agent/src/plugin_audit.rs`, `crates/agent/src/runtime.rs`, `crates/agent/src/extensions.rs`, `crates/agent/src/session.rs` |
 | Acceptance fixtures for manifests, packages, UI, providers, and assistant extensions | `crates/plugins/tests/`, `crates/app/src/plugin_assistant.rs` tests, `crates/app/src/adapters/plugin_agent_extensions.rs` tests |
