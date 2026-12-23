@@ -44,7 +44,7 @@ A compact execution-permission button in the composer toolbar, between the model
 
 Choosing a mode takes effect immediately for the active conversation and is saved globally in settings, so it applies to new conversations and survives app restarts. Opening or switching a conversation synchronizes its runtime policy with the saved choice.
 
-Sandboxed commands can write only to the project folder and a temporary folder, cannot change canvas files, `openflow.toml` or `results`, have no network access, and cannot read the keys Openflow saves (`credentials.json` and the media connections folder) or `.ssh`, `.aws`, `.gnupg`, `.netrc` and `.config/gh` in your home folder. Project edits do not ask each time because you can undo them.
+Sandboxed commands can write only to the project folder and a temporary folder, cannot change canvas files, `openflow.toml` or `results`, have no network access, and cannot read the keys, settings and logs Openflow saves (`credentials.json`, the media connections folder, `settings.json` and `logs`). In your home folder they also cannot read `.ssh`, `.aws`, `.gnupg`, `.netrc`, `.config/gh`, `.npmrc`, `.pypirc`, `.docker`, `.kube`, `.git-credentials`, `.config/gcloud`, `.azure`, `.claude`, `.codex`, `.zsh_history`, `.bash_history`, `Library/Keychains` and `Library/Application Support`. A project stored inside one of these folders stays usable. Project edits do not ask each time because you can undo them.
 
 Safety boundaries always take precedence over the selected mode: Plan mode keeps read-only restrictions regardless of `Full access`, and scheduled automation runs never receive unsandboxed execution automatically, preserving their sandbox isolation.
 

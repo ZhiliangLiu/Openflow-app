@@ -62,7 +62,7 @@ pub(crate) fn build_profile(policy: SandboxPolicy, environment: &ExecutionEnviro
         ));
     }
     if writable {
-        push_protected_rules(&mut profile, environment, &root);
+        push_protected_rules(&mut profile, environment, &root, &unreadable);
     }
     profile
 }
@@ -82,24 +82,34 @@ fn push_unreadable_rules(profile: &mut String, path: &Path) {
     }
 }
 
-fn push_protected_rules(profile: &mut String, environment: &ExecutionEnvironment, root: &Path) {
-    let mut ancestors = BTreeSet::new();
-    for protected in &environment.protected_paths {
-        let path = canonical(&environment.root.join(protected));
-        profile.push_str(&format!("(deny file-write* (subpath {}))\n", quote(&path)));
-        if is_strictly_inside(&path, root) {
-            ancestors.extend(
+fn push_protected_rules(
+    profile: &mut String,
+    environment: &ExecutionEnvironment,
+    root: &Path,
+    unreadable: &[PathBuf],
+) {
+    let protected = environment
+        .protected_paths
+        .iter()
+        .map(|path| canonical(&environment.root.join(path)))
+        .collect::<Vec<_>>();
+    for path in &protected {
+        profile.push_str(&format!("(deny file-write* (subpath {}))\n", quote(path)));
+    }
+    let mut pinned = BTreeSet::from([root]);
+    for path in protected.iter().chain(unreadable) {
+        if is_strictly_inside(path, root) {
+            pinned.extend(
                 path.ancestors()
                     .skip(1)
-                    .take_while(|ancestor| *ancestor != root)
-                    .map(Path::to_path_buf),
+                    .take_while(|ancestor| *ancestor != root),
             );
         }
     }
-    for ancestor in ancestors {
+    for directory in pinned {
         profile.push_str(&format!(
             "(deny file-write-unlink (literal {}))\n",
-            quote(&ancestor)
+            quote(directory)
         ));
     }
 }
@@ -368,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn ancestors_of_protected_paths_cannot_be_unlinked() {
+    fn root_and_ancestors_of_denied_paths_cannot_be_unlinked() {
         let environment = ExecutionEnvironment::new(
             PathBuf::from("/openflow-root"),
             vec![
@@ -379,7 +389,11 @@ mod tests {
                 PathBuf::from("/openflow-elsewhere/file.json"),
             ],
             PathBuf::from("/openflow-tmp"),
-        );
+        )
+        .with_unreadable_paths(vec![
+            PathBuf::from("/openflow-root/.config/gh"),
+            PathBuf::from("/openflow-elsewhere/.config/gh"),
+        ]);
         let profile = build_profile(SandboxPolicy::WorkspaceWrite, &environment);
         let allowed = rule_position(&profile, "(allow file-write* (subpath \"/openflow-root\"))");
         let rules = profile
@@ -389,6 +403,8 @@ mod tests {
         assert_eq!(
             rules,
             [
+                "(deny file-write-unlink (literal \"/openflow-root\"))",
+                "(deny file-write-unlink (literal \"/openflow-root/.config\"))",
                 "(deny file-write-unlink (literal \"/openflow-root/canvases\"))",
                 "(deny file-write-unlink (literal \"/openflow-root/canvases/main\"))",
             ]

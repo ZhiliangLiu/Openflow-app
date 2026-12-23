@@ -144,12 +144,19 @@ fn temporary_directory_works_inside_an_unreadable_directory() {
 fn parent_directories_of_protected_files_cannot_be_renamed() {
     let fixture = Fixture::new();
     let canvas = fixture.root.path().join("canvases/main/canvas.json");
-    for script in ["mv canvases moved", "mv canvases/main canvases/moved"] {
+    for script in [
+        "mv canvases moved",
+        "mv canvases/main canvases/moved",
+        "mv \"$PWD\" \"$TMPDIR/moved\"",
+    ] {
         let output = fixture.run(false, script);
         assert!(!output.status.success(), "{script}: {output:?}");
         assert!(canvas.exists(), "{script}");
     }
-    let output = fixture.run(false, "printf hello > canvases/main/notes.txt");
+    let output = fixture.run(
+        false,
+        "printf hello > canvases/main/draft.txt && mv canvases/main/draft.txt canvases/main/notes.txt && rm canvases/main/notes.txt",
+    );
     assert!(output.status.success(), "{output:?}");
 }
 

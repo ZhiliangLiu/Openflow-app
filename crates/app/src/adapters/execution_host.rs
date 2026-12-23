@@ -25,6 +25,8 @@ use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
 
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
+#[cfg(target_os = "macos")]
+use crate::adapters::semantic_tools::is_private_path;
 use crate::adapters::semantic_tools::{AGENT_PATH_HINT, normalize_agent_path, scope_violation_hint};
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
@@ -33,8 +35,6 @@ is_reserved_agent_path,
 use crate::{AppError, AppHandle, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
-#[cfg(target_os = "macos")]
-const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
 const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
 const MAXIMUM_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const MAXIMUM_FIX_TEXT_BYTES: usize = 1_000;
@@ -1122,11 +1122,7 @@ impl AppWorkspaceFiles {
         let joined = segments.join("/");
         let workspace_path = WorkspacePath::parse(&joined)
             .map_err(|_| AgentError::InvalidCommand("invalid_path".to_owned()))?;
-        let first = workspace_path.as_str().split('/').next().unwrap_or_default();
-        if PRIVATE_SEGMENTS
-            .iter()
-            .any(|private| first.eq_ignore_ascii_case(private))
-        {
+        if is_private_path(workspace_path.as_str()) {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
         if for_write && is_protected_agent_path(workspace_path.as_str(), &self.protected_canvases) {
@@ -1809,6 +1805,9 @@ mod tests {
             ".agent/image.png",
             ".openflow/image.png",
             "./.GIT/image.png",
+            "vendor/library/.git/image.png",
+            "vendor/.Agent/image.png",
+            "vendor/.OPENFLOW",
         ] {
             for candidate in [PathBuf::from(relative), path.join(relative)] {
                 let error = files.read(candidate.clone()).await.expect_err("private read");
