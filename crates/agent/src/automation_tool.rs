@@ -558,8 +558,8 @@ mod tests {
         AgentDependencies, AgentError, AttachmentStore, AutomationRevision, AutomationSnapshot,
         AutomationStore, Clock, HostEnvironment, ImageInput, ImageReference, InternalRun,
         MentionMedia, ModelEvents, ModelResolveRequest, ModelResolver, ModelSelection, ModelStream,
-        PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort,
-        RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, SessionHandle,
+        PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RunAdmission,
+        RunCompletion, SessionHandle,
         SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
         TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, WorkspaceId,
     };
@@ -848,18 +848,6 @@ mod tests {
         }
     }
 
-    struct EmptyRemoteTeams;
-
-    impl RemoteTeamPort for EmptyRemoteTeams {
-        fn send<'a>(
-            &'a self,
-            _request: RemoteTeamRequest,
-            _cancel: types::CancellationToken,
-        ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-            Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-        }
-    }
-
     struct EmptyTools;
 
     impl ToolProvider for EmptyTools {
@@ -942,7 +930,6 @@ mod tests {
             Arc::new(EmptyQuestions),
             Arc::new(EmptySkills),
             Arc::new(EmptyTeams),
-            Arc::new(EmptyRemoteTeams),
             Arc::new(EmptyAdmission),
             automations.clone(),
             Arc::new(FixedClock),

@@ -248,18 +248,6 @@ impl ModelResolver for FixedResolver {
     }
 }
 
-struct UnusedRemoteTeams;
-
-impl RemoteTeamPort for UnusedRemoteTeams {
-    fn send<'a>(
-        &'a self,
-        _request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-    }
-}
-
 struct AcceptingAdmission;
 
 impl RunAdmission for AcceptingAdmission {
@@ -558,7 +546,6 @@ fn dependencies(
         Arc::new(ApprovingQuestions),
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
-        Arc::new(UnusedRemoteTeams),
         Arc::new(AcceptingAdmission),
         automations,
         Arc::new(FakeClock),

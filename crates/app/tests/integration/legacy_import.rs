@@ -1,8 +1,6 @@
 use crate::common;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,13 +30,6 @@ fn fixture() -> Value {
     serde_json::from_str(include_str!("../fixtures/legacy-connectors.json")).expect("fixture")
 }
 
-fn legacy_fixture(card_url: &str, offline_url: &str) -> Value {
-    let mut value = fixture();
-    value["remoteConnections"]["researchTeam"]["cardUrl"] = json!(card_url);
-    value["remoteConnections"]["offlineTeam"]["cardUrl"] = json!(offline_url);
-    value
-}
-
 fn write_settings(data: &Path, value: &Value) {
     fs::create_dir_all(data).expect("data directory");
     fs::write(
@@ -65,51 +56,6 @@ async fn start(root: &Path) -> (App, AppHandle, PathBuf, Arc<common::MemoryCrede
         .expect("app start");
     let handle = app.handle();
     (app, handle, data, credentials)
-}
-
-fn closed_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    drop(listener);
-    port
-}
-
-fn card_server() -> (u16, std::thread::JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    let handle = std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let mut request = [0u8; 4096];
-        if stream.read(&mut request).is_err() {
-            return;
-        }
-        let body = json!({
-            "name": "Research Team",
-            "description": "Fixture research team",
-            "version": "1.0.0",
-            "supportedInterfaces": [{
-                "url": format!("http://127.0.0.1:{port}/a2a"),
-                "protocolBinding": "JSONRPC",
-                "protocolVersion": "1.0"
-            }],
-            "capabilities": {"streaming": false},
-            "defaultInputModes": ["text/plain"],
-            "defaultOutputModes": ["text/plain"],
-            "skills": []
-        })
-        .to_string();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .expect("card response");
-    });
-    (port, handle)
 }
 
 fn skip_code<'a>(report: &'a LegacyImportReport, name: &str) -> Option<&'a str> {
@@ -152,10 +98,7 @@ fn assert_no_secrets_in_logs(root: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn imports_legacy_settings_with_report() {
     let root = tempfile::tempdir().expect("root");
-    let (port, server) = card_server();
-    let card_url = format!("http://127.0.0.1:{port}/card");
-    let offline_url = format!("http://127.0.0.1:{}/card", closed_port());
-    let expected = legacy_fixture(&card_url, &offline_url);
+    let expected = fixture();
     write_settings(&root.path().join("data"), &expected);
     let (mut app, handle, data, credentials) = start(root.path()).await;
 
@@ -163,13 +106,11 @@ async fn imports_legacy_settings_with_report() {
         .import_legacy_connector_settings()
         .await
         .expect("import");
-    server.join().expect("card server");
 
     for name in [
         "alpha",
         "beta",
         "bundled",
-        "researchTeam",
         "web_search",
         "web_fetch",
         "browser",
@@ -180,18 +121,13 @@ async fn imports_legacy_settings_with_report() {
         );
     }
     assert!(!contains_imported(&report, "gamma"));
-    assert!(!contains_imported(&report, "offlineTeam"));
+    for retired in ["researchTeam", "offlineTeam", "remoteConnections", "a2a"] {
+        assert!(!contains_imported(&report, retired));
+        assert_eq!(skip_code(&report, retired), None);
+    }
     assert_eq!(
         skip_code(&report, "gamma"),
         Some("legacy.unsupported_transport")
-    );
-    assert_eq!(
-        skip_code(&report, "offlineTeam"),
-        Some("legacy.card_unavailable")
-    );
-    assert_eq!(
-        skip_code(&report, "a2a"),
-        Some("legacy.inbound_not_imported")
     );
 
     let snapshot = handle.connector_settings().await.expect("settings");
@@ -236,21 +172,6 @@ async fn imports_legacy_settings_with_report() {
     let bundled = server_named("bundled");
     assert_eq!(bundled["transport"], json!("stdio"));
     assert_eq!(bundled["command"], json!("/example/bundles/bundled/server"));
-
-    let teams = snapshot.settings()["a2a"]["remote_teams"]
-        .as_object()
-        .expect("teams");
-    assert_eq!(teams.len(), 2);
-    let research = teams.get("researchTeam").expect("research team");
-    assert_eq!(research["enabled"], json!(true));
-    assert_eq!(research["card"]["name"], json!("Research Team"));
-    assert_eq!(research["card"]["version"], json!("1.0.0"));
-    assert_eq!(research["token_configured"], json!(true));
-    assert!(research.get("approved_service_origin").is_none());
-    let offline = teams.get("offlineTeam").expect("offline team");
-    assert_eq!(offline["enabled"], json!(false));
-    assert_eq!(offline["card"]["version"], json!("0.5.0"));
-    assert_eq!(offline["token_configured"], json!(true));
 
     let search = &snapshot.settings()["web_search"];
     assert_eq!(search["provider"], json!("deepseek"));
@@ -311,24 +232,16 @@ async fn imports_legacy_settings_with_report() {
         .expect("tavily reference");
     assert!(tavily.starts_with("keyring:v1:"));
     assert_ne!(tavily, TAVILY_SECRET);
-    let research_token = raw["connectors"]["a2a"]["remote_teams"]["researchTeam"]["token"]
-        .as_str()
-        .expect("research token reference");
-    assert!(research_token.starts_with("keyring:v1:"));
-    assert_ne!(research_token, TEAM_SECRET);
-    let offline_token = raw["connectors"]["a2a"]["remote_teams"]["offlineTeam"]["token"]
-        .as_str()
-        .expect("offline token reference");
-    assert!(offline_token.starts_with("keyring:v1:"));
-    assert_ne!(offline_token, OFFLINE_SECRET);
     for secret in [
         ALPHA_SECRET,
-        TEAM_SECRET,
-        OFFLINE_SECRET,
         SEARCH_SECRET,
         TAVILY_SECRET,
     ] {
         assert!(credentials.contains_secret(secret), "missing {secret}");
+    }
+    assert!(raw["connectors"].get("a2a").is_none());
+    for secret in [TEAM_SECRET, OFFLINE_SECRET, INBOUND_SECRET] {
+        assert!(!credentials.contains_secret(secret), "imported {secret}");
     }
     assert!(
         credentials.contains_secret(&format!("Bearer {BETA_SECRET}")),
@@ -379,8 +292,8 @@ async fn same_name_with_different_endpoints_imports_both_mcp_servers() {
         }
     ]);
     value["mcpBundles"] = json!({});
-    value["remoteConnections"] = json!({});
-    value["a2a"] = json!({});
+    value["remoteConnections"] = json!("not a map");
+    value["remoteTeams"] = json!([{"name": 7}]);
     write_settings(&root.path().join("data"), &value);
     let (mut app, handle, _data, _credentials) = start(root.path()).await;
 
@@ -416,20 +329,13 @@ async fn same_name_with_different_endpoints_imports_both_mcp_servers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_import_deduplicates_without_rewriting_settings() {
     let root = tempfile::tempdir().expect("root");
-    let (port, server) = card_server();
-    let card_url = format!("http://127.0.0.1:{port}/card");
-    let offline_url = format!("http://127.0.0.1:{}/card", closed_port());
-    write_settings(
-        &root.path().join("data"),
-        &legacy_fixture(&card_url, &offline_url),
-    );
+    write_settings(&root.path().join("data"), &fixture());
     let (mut app, handle, data, _credentials) = start(root.path()).await;
 
     handle
         .import_legacy_connector_settings()
         .await
         .expect("first import");
-    server.join().expect("card server");
     let first = fs::read(data.join("settings.json")).expect("settings");
 
     let report = handle
@@ -441,8 +347,6 @@ async fn repeated_import_deduplicates_without_rewriting_settings() {
         "alpha",
         "beta",
         "bundled",
-        "researchTeam",
-        "offlineTeam",
         "web_search",
         "web_fetch",
         "browser",
@@ -457,10 +361,6 @@ async fn repeated_import_deduplicates_without_rewriting_settings() {
         skip_code(&report, "gamma"),
         Some("legacy.unsupported_transport")
     );
-    assert_eq!(
-        skip_code(&report, "a2a"),
-        Some("legacy.inbound_not_imported")
-    );
 
     let second = fs::read(data.join("settings.json")).expect("settings");
     assert_eq!(first, second);
@@ -473,50 +373,6 @@ async fn repeated_import_deduplicates_without_rewriting_settings() {
             .len(),
         3
     );
-    assert_eq!(
-        snapshot.settings()["a2a"]["remote_teams"]
-            .as_object()
-            .expect("teams")
-            .len(),
-        2
-    );
     app.shutdown().await.expect("shutdown");
     assert_no_secrets_in_logs(root.path());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skips_remote_team_with_invalid_token_without_aborting_import() {
-    let root = tempfile::tempdir().expect("root");
-    let (port, server) = card_server();
-    let card_url = format!("http://127.0.0.1:{port}/card");
-    let offline_url = format!("http://127.0.0.1:{}/card", closed_port());
-    let mut settings = legacy_fixture(&card_url, &offline_url);
-    settings["remoteConnections"]["badTokenTeam"] = json!({
-        "name": "badTokenTeam",
-        "cardUrl": card_url,
-        "token": "invalid\ntoken",
-        "enabled": true
-    });
-    write_settings(&root.path().join("data"), &settings);
-    let (mut app, handle, _data, _credentials) = start(root.path()).await;
-
-    let report = handle
-        .import_legacy_connector_settings()
-        .await
-        .expect("import succeeds despite invalid remote team token");
-    server.join().expect("card server");
-
-    assert_eq!(
-        skip_code(&report, "badTokenTeam"),
-        Some("legacy.invalid_config")
-    );
-    assert!(contains_imported(&report, "researchTeam"));
-    let snapshot = handle.connector_settings().await.expect("settings");
-    let teams = snapshot.settings()["a2a"]["remote_teams"]
-        .as_object()
-        .expect("teams");
-    assert!(!teams.contains_key("badTokenTeam"));
-    assert!(teams.contains_key("researchTeam"));
-
-    app.shutdown().await.expect("shutdown");
 }

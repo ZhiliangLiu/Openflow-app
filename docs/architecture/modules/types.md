@@ -70,7 +70,7 @@ All four ID types preserve the original case and compare by bytes. Device names,
 
 `ErrorId` accepts only UUIDs because `logging`'s `error.id` field whitelist only admits 36-byte hyphenated hexadecimal UUIDs (`uuid` in `crates/logging/src/redact.rs`). Accepting other shapes would cause the error number to be silently lost from logs, and the number a user reports could not be located. Either case of hexadecimal letters is accepted and preserved as-is.
 
-Identifiers of external systems (A2A remote task IDs, provider task IDs) are not IDs of this crate and are stored by the owning module in its own fields.
+Identifiers of external systems (such as provider task IDs) are not IDs of this crate and are stored by the owning module in its own fields.
 
 ### Stable codes
 

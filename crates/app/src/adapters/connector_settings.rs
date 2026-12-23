@@ -1,18 +1,17 @@
 use super::attachment_store::sha256_hex;
 use super::connector_tools::{connect_config, revision_number};
-use super::remote_team::{endpoint_for, record_for};
 use crate::*;
 use connectors::{
-    A2aClient, A2aEndpoint, A2aTeamRecord, ConnectorError, ConnectorErrorCode, FetchOptions,
-    McpBundle, McpBundleDestination, McpBundleDigest, McpBundleEnvironment, McpBundlePlatform,
-    McpBundleRecord, McpBundleRuntime, McpBundleRuntimeKind, McpBundleState, McpBundleTreeDigest,
-    McpBundleTreeEntry, McpBundleValues, McpClient, McpServerDraft, McpServerRecord, McpTransport,
-    RequestContext, SearchOptions,
+    ConnectorError, ConnectorErrorCode, FetchOptions, McpBundle, McpBundleDestination,
+    McpBundleDigest, McpBundleEnvironment, McpBundlePlatform, McpBundleRecord, McpBundleRuntime,
+    McpBundleRuntimeKind, McpBundleState, McpBundleTreeDigest, McpBundleTreeEntry, McpBundleValues,
+    McpClient, McpServerDraft, McpServerRecord, McpTransport, RequestContext, SearchOptions,
+    is_loopback_host,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -23,10 +22,10 @@ use types::CancellationToken;
 use workspace::{ArchiveLimits, SettingsStore, Workspace, WorkspaceError, WorkspacePath};
 
 pub(crate) const CONNECTORS_KEY: &str = "connectors";
+const RETIRED_REMOTE_TEAMS_KEY: &str = "a2a";
 const SETTINGS_VERSION: u64 = 1;
 const MAX_MCP_SERVERS: usize = 128;
 const MAX_MCP_BUNDLES: usize = 128;
-const MAX_REMOTE_TEAMS: usize = 128;
 const MAX_SECRET_CHARS: usize = 4096;
 const MAX_BUNDLE_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_INSPECTED_BUNDLES: usize = 16;
@@ -59,12 +58,6 @@ struct McpSection {
     servers: Vec<McpServerRecord>,
     #[serde(default)]
     bundles: Vec<McpBundleRecord>,
-}
-
-#[derive(Deserialize)]
-struct A2aSection {
-    #[serde(default)]
-    remote_teams: BTreeMap<String, A2aTeamRecord>,
 }
 
 #[derive(Deserialize)]
@@ -104,9 +97,6 @@ enum ConnectorSettingsAction {
     RemoveMcpServer { server: Value },
     SetMcpServerEnabled { server: Value, enabled: bool },
     ImportMcpServers { source: Value },
-    UpsertRemoteTeam { name: String, team: Value },
-    RemoveRemoteTeam { name: String },
-    SetRemoteTeamEnabled { name: String, enabled: bool },
     ReplaceMcpBundles { bundles: Value },
     ReplaceBrowser { browser: Value },
     ReplaceWebSearch { web_search: Value },
@@ -152,7 +142,6 @@ pub(crate) fn default_connectors() -> Value {
             "mcp".to_owned(),
             serde_json::json!({"servers": [], "bundles": []}),
         ),
-        ("a2a".to_owned(), serde_json::json!({"remote_teams": {}})),
         ("browser".to_owned(), serde_json::json!({})),
         (
             "web_search".to_owned(),
@@ -396,61 +385,6 @@ impl AppHandle {
             }
         }
 
-        let previous_a2a_tokens: HashSet<String> = previous
-            .pointer("/a2a/remote_teams")
-            .and_then(Value::as_object)
-            .map(|teams| {
-                teams
-                    .iter()
-                    .filter(|(_, team)| {
-                        team.get("token")
-                            .and_then(Value::as_str)
-                            .is_some_and(|text| !text.is_empty())
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut active_a2a_tokens = HashSet::new();
-        if let Some(teams) = updated
-            .pointer_mut("/a2a/remote_teams")
-            .and_then(Value::as_object_mut)
-        {
-            for (name, team) in teams.iter_mut() {
-                let Some(object) = team.as_object_mut() else {
-                    continue;
-                };
-                if let Some(slot @ Value::String(_)) = object.get_mut("token") {
-                    let raw = slot.as_str().unwrap_or_default().to_owned();
-                    if !raw.is_empty() {
-                        let key = a2a_token_credential_key(name)?;
-                        let previous_token = previous
-                            .pointer("/a2a/remote_teams")
-                            .and_then(Value::as_object)
-                            .and_then(|teams| teams.get(name))
-                            .and_then(|team| team.get("token"))
-                            .and_then(Value::as_str);
-                        if let Some(parsed) = CredentialKey::parse_reference(&raw) {
-                            if parsed != key || previous_token != Some(raw.as_str()) {
-                                return Err(invalid_settings());
-                            }
-                        } else {
-                            operations.push(ConnectorCredentialOp::Set(
-                                key.clone(),
-                                logging::Secret::new(raw),
-                            ));
-                            *slot = Value::String(key.reference());
-                        }
-                        active_a2a_tokens.insert(name.clone());
-                    }
-                }
-            }
-        }
-        for removed in previous_a2a_tokens.difference(&active_a2a_tokens) {
-            let key = a2a_token_credential_key(removed)?;
-            operations.push(ConnectorCredentialOp::Delete(key));
-        }
-
         let previous_mcp_secrets = collect_mcp_secret_keys(previous);
         let mut active_mcp_secrets = HashSet::new();
         if let Some(servers) = updated
@@ -611,17 +545,6 @@ impl AppHandle {
                             .run_runtime_probe(kind, path, cancel)
                             .await
                             .map(ConnectorOperationResult::McpRuntime)
-                    })
-                    .await
-            }),
-            ConnectorOperation::A2aCard { team } => Box::pin(async move {
-                let runner = handle.clone();
-                handle
-                    .on_runtime(async move {
-                        runner
-                            .run_a2a_card(team, cancel)
-                            .await
-                            .map(ConnectorOperationResult::A2aCard)
                     })
                     .await
             }),
@@ -1003,26 +926,6 @@ impl AppHandle {
         Ok(snapshot)
     }
 
-    async fn run_a2a_card(
-        &self,
-        team: String,
-        cancel: CancellationToken,
-    ) -> Result<connectors::A2aCardSummary, AppError> {
-        if cancel.is_cancelled() {
-            return Err(app_error("connectors.cancelled"));
-        }
-        let (value, _) = self.connector_settings_value()?;
-        let record = record_for(&value, &team)?;
-        let endpoint = endpoint_for(self, &record)?;
-        let client = A2aClient::new().map_err(AppError::from)?;
-        let context = RequestContext::new(Instant::now() + CONNECTOR_OPERATION_TIMEOUT, cancel);
-        let connection = client
-            .connect(&endpoint, context)
-            .await
-            .map_err(AppError::from)?;
-        Ok(connection.card().clone())
-    }
-
     pub fn connector_operation_result(
         &self,
         _task: &TaskId,
@@ -1134,10 +1037,6 @@ fn validate_connectors(value: &Value) -> Result<(), AppError> {
         serde_json::from_value(Value::Object(section_object(value, "mcp")?.clone()))
             .map_err(|_| invalid_settings())?;
     validate_mcp(&mcp)?;
-    let a2a: A2aSection =
-        serde_json::from_value(Value::Object(section_object(value, "a2a")?.clone()))
-            .map_err(|_| invalid_settings())?;
-    validate_remote_teams(&a2a)?;
     let browser: BrowserSection =
         serde_json::from_value(Value::Object(section_object(value, "browser")?.clone()))
             .map_err(|_| invalid_settings())?;
@@ -1205,48 +1104,6 @@ fn validate_mcp(section: &McpSection) -> Result<(), AppError> {
         {
             return Err(invalid_settings());
         }
-    }
-    Ok(())
-}
-
-fn validate_remote_teams(section: &A2aSection) -> Result<(), AppError> {
-    if section.remote_teams.len() > MAX_REMOTE_TEAMS {
-        return Err(invalid_settings());
-    }
-    let mut names = Vec::new();
-    for (name, record) in &section.remote_teams {
-        validate_team_name(name)?;
-        if names
-            .iter()
-            .any(|existing: &String| existing.eq_ignore_ascii_case(name))
-        {
-            return Err(invalid_settings());
-        }
-        names.push(name.clone());
-        let endpoint = A2aEndpoint::new(record.card_url()).map_err(AppError::from)?;
-        let endpoint = match record.approved_service_origin() {
-            Some(origin) => endpoint
-                .with_approved_service_origin(origin)
-                .map_err(AppError::from)?,
-            None => endpoint,
-        };
-        if let Some(token) = record.token() {
-            endpoint.with_token(token).map_err(AppError::from)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_team_name(name: &str) -> Result<(), AppError> {
-    let bytes = name.as_bytes();
-    let Some(first) = bytes.first() else {
-        return Err(invalid_settings());
-    };
-    if !first.is_ascii_lowercase()
-        || bytes.len() > 96
-        || !bytes[1..].iter().all(u8::is_ascii_alphanumeric)
-    {
-        return Err(invalid_settings());
     }
     Ok(())
 }
@@ -1386,38 +1243,6 @@ fn apply_action(value: &mut Value, action: ConnectorSettingsAction) -> Result<()
             Ok(())
         }
         ConnectorSettingsAction::ImportMcpServers { source } => import_servers(value, &source),
-        ConnectorSettingsAction::UpsertRemoteTeam { name, team } => {
-            validate_team_name(&name)?;
-            let record: A2aTeamRecord =
-                serde_json::from_value(team).map_err(|_| invalid_settings())?;
-            let teams = remote_teams_mut(value)?;
-            let collision = teams
-                .keys()
-                .any(|existing| existing != &name && existing.eq_ignore_ascii_case(&name));
-            if collision {
-                return Err(invalid_settings());
-            }
-            teams.insert(
-                name,
-                serde_json::to_value(record).map_err(|_| invalid_settings())?,
-            );
-            Ok(())
-        }
-        ConnectorSettingsAction::RemoveRemoteTeam { name } => {
-            remote_teams_mut(value)?.remove(&name);
-            Ok(())
-        }
-        ConnectorSettingsAction::SetRemoteTeamEnabled { name, enabled } => {
-            let teams = remote_teams_mut(value)?;
-            let Some(team) = teams.get_mut(&name) else {
-                return Err(invalid_settings());
-            };
-            let Some(object) = team.as_object_mut() else {
-                return Err(invalid_settings());
-            };
-            object.insert("enabled".to_owned(), Value::Bool(enabled));
-            Ok(())
-        }
         ConnectorSettingsAction::ReplaceMcpBundles { bundles } => {
             let mcp = section_object_mut(value, "mcp")?;
             mcp.insert("bundles".to_owned(), bundles);
@@ -1529,14 +1354,6 @@ fn servers_mut(value: &mut Value) -> Result<&mut Vec<Value>, AppError> {
     entry.as_array_mut().ok_or_else(invalid_settings)
 }
 
-fn remote_teams_mut(value: &mut Value) -> Result<&mut Map<String, Value>, AppError> {
-    let a2a = section_object_mut(value, "a2a")?;
-    let teams = a2a
-        .entry("remote_teams".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    teams.as_object_mut().ok_or_else(invalid_settings)
-}
-
 pub(crate) fn servers_from(value: &Value) -> Result<Vec<McpServerRecord>, AppError> {
     let mcp = section_object(value, "mcp")?;
     serde_json::from_value(
@@ -1600,23 +1417,12 @@ pub(crate) fn requires_non_loopback_approval(transport: &McpTransport) -> bool {
     match transport {
         McpTransport::Stdio { .. } => false,
         McpTransport::StreamableHttp { url, .. } => match url::Url::parse(url) {
-            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => !is_loopback_url(&parsed),
+            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+                !parsed.host_str().is_some_and(is_loopback_host)
+            }
             _ => true,
         },
         _ => true,
-    }
-}
-
-fn is_loopback_url(parsed: &url::Url) -> bool {
-    match parsed.host() {
-        Some(url::Host::Domain(domain)) => {
-            let normalized = domain.trim_end_matches('.');
-            normalized.eq_ignore_ascii_case("localhost")
-                || normalized.to_ascii_lowercase().ends_with(".localhost")
-        }
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
     }
 }
 
@@ -1782,24 +1588,9 @@ fn connector_settings_view(value: &Value) -> ConnectorSettingsView {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let remote_teams = value
-        .pointer("/a2a/remote_teams")
-        .and_then(Value::as_object)
-        .map(|teams| {
-            teams
-                .iter()
-                .filter_map(|(name, team)| {
-                    serde_json::from_value(team.clone())
-                        .ok()
-                        .map(|team| (name.clone(), team))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     ConnectorSettingsView {
         mcp_servers,
         mcp_bundles,
-        remote_teams,
         browser: value
             .get("browser")
             .cloned()
@@ -1946,15 +1737,6 @@ fn connector_command_value(
             "action": "import_mcp_servers",
             "source": source,
         })),
-        ConnectorSettingsCommand::RemoveRemoteTeam { name } => Ok(serde_json::json!({
-            "action": "remove_remote_team",
-            "name": name,
-        })),
-        ConnectorSettingsCommand::SetRemoteTeamEnabled { name, enabled } => Ok(serde_json::json!({
-            "action": "set_remote_team_enabled",
-            "name": name,
-            "enabled": enabled,
-        })),
         ConnectorSettingsCommand::ReplaceBrowser { executable_path } => {
             let mut browser = Map::new();
             browser.insert(
@@ -2010,25 +1792,15 @@ fn connector_command_value(
 
 fn project_settings(value: &Value) -> Value {
     let mut projected = value.clone();
+    if let Some(root) = projected.as_object_mut() {
+        root.remove(RETIRED_REMOTE_TEAMS_KEY);
+    }
     if let Some(servers) = projected
         .pointer_mut("/mcp/servers")
         .and_then(Value::as_array_mut)
     {
         for server in servers {
             redact_server(server);
-        }
-    }
-    if let Some(teams) = projected
-        .pointer_mut("/a2a/remote_teams")
-        .and_then(Value::as_object_mut)
-    {
-        for team in teams.values_mut() {
-            if let Some(object) = team.as_object_mut() {
-                let configured = object
-                    .remove("token")
-                    .is_some_and(|value| value.as_str().is_some_and(|text| !text.is_empty()));
-                object.insert("token_configured".to_owned(), Value::Bool(configured));
-            }
         }
     }
     if let Some(search) = projected
@@ -2082,11 +1854,6 @@ pub(crate) fn web_search_credential_key(field: &str) -> Result<CredentialKey, Ap
         _ => return Err(invalid_settings()),
     };
     CredentialKey::text_provider(suffix)
-}
-
-pub(crate) fn a2a_token_credential_key(team_name: &str) -> Result<CredentialKey, AppError> {
-    let hash = sha256_hex(team_name.as_bytes());
-    CredentialKey::text_provider(&format!("connector-a2a-{hash}"))
 }
 
 fn mcp_env_credential_key(server_id: &str, name: &str) -> Result<CredentialKey, AppError> {
@@ -2229,6 +1996,36 @@ mod tests {
 
         let remote = McpTransport::streamable_http("https://remote.example/mcp");
         assert!(requires_non_loopback_approval(&remote));
+    }
+
+    #[test]
+    fn non_loopback_approval_matches_connector_loopback_hosts() {
+        for (url, requires_approval) in [
+            ("http://localhost:8080/mcp", false),
+            ("http://sub.localhost:8080/mcp", false),
+            ("http://127.0.0.1:8080/mcp", false),
+            ("http://[::1]:8080/mcp", false),
+            ("http://example.com/mcp", true),
+        ] {
+            assert_eq!(
+                requires_non_loopback_approval(&McpTransport::streamable_http(url)),
+                requires_approval,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn retired_remote_teams_stay_valid_and_out_of_the_projection() {
+        for retired in [
+            json!({"remote_teams": {"team": {"card_url": 7, "token": "retired-secret"}}}),
+            json!("retired-secret"),
+        ] {
+            let mut value = default_connectors();
+            value[RETIRED_REMOTE_TEAMS_KEY] = retired;
+            validate_connectors(&value).expect("retired section is ignored");
+            assert!(!project_settings(&value).to_string().contains("retired-secret"));
+        }
     }
 
     #[test]

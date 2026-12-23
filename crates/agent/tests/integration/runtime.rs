@@ -281,18 +281,6 @@ impl ModelResolver for UnusedModelResolver {
     }
 }
 
-struct UnusedRemoteTeams;
-
-impl RemoteTeamPort for UnusedRemoteTeams {
-    fn send<'a>(
-        &'a self,
-        _request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-    }
-}
-
 struct FixedTools {
     tools: Vec<Arc<dyn Tool>>,
 }
@@ -809,7 +797,6 @@ fn dependencies_with_admission(
         Arc::new(ApprovingQuestions),
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
-        Arc::new(UnusedRemoteTeams),
         admission,
         Arc::new(MemoryAutomations),
         Arc::new(FakeClock),
@@ -3115,7 +3102,6 @@ async fn rewind_keeps_the_branch_when_the_replacement_attachment_fails() {
             Arc::new(ApprovingQuestions),
             Arc::new(EmptySkills),
             Arc::new(EmptyTeams),
-            Arc::new(UnusedRemoteTeams),
             Arc::new(AcceptingAdmission),
             Arc::new(MemoryAutomations),
             Arc::new(FakeClock),
@@ -3319,7 +3305,6 @@ fn dependencies_with_tools(
         Arc::new(ApprovingQuestions),
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
-        Arc::new(UnusedRemoteTeams),
         Arc::new(AcceptingAdmission),
         Arc::new(MemoryAutomations),
         Arc::new(FakeClock),

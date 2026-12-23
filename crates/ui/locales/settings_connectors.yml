@@ -143,33 +143,9 @@ connectors.mcp.import_json:
 connectors.mcp.import_hint:
   en: 'Paste an MCP server JSON block'
   zh-CN: '粘贴 MCP 服务器 JSON 配置'
-connectors.a2a.title:
-  en: 'A2A teams'
-  zh-CN: 'A2A 团队'
-connectors.a2a.empty:
-  en: 'No A2A teams configured'
-  zh-CN: '尚未配置 A2A 团队'
-connectors.a2a.empty_hint:
-  en: 'Remote teams imported from legacy settings appear here, ready to enable or disable.'
-  zh-CN: '从旧版设置导入的远程团队会显示在这里，可在此启用或停用。'
 connectors.current:
   en: 'Current values'
   zh-CN: '当前值'
-connectors.a2a.connect:
-  en: 'Connect team…'
-  zh-CN: '连接团队…'
-connectors.a2a.enable:
-  en: 'Enable'
-  zh-CN: '启用'
-connectors.a2a.disconnect:
-  en: 'Disconnect'
-  zh-CN: '断开连接'
-connectors.a2a.online:
-  en: 'Online'
-  zh-CN: '在线'
-connectors.a2a.offline:
-  en: 'Offline'
-  zh-CN: '离线'
 connectors.approval.binary_caveat:
   en: 'Approval covers this configuration digest only and does not cover later changes to external executables.'
   zh-CN: '此授权仅覆盖当前配置摘要，不覆盖外部可执行文件后续内容变化。'

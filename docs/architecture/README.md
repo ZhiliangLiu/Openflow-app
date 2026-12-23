@@ -16,7 +16,7 @@ This directory owns the crate-level design specifications, public API contracts,
 | [agent](modules/agent.md) | `crates/agent/` | Agent turn loop, tool framework, macOS sandbox, session storage, teams, subagents, and automation scheduling |
 | [app](modules/app.md) | `crates/app/` | Composition root, project lifecycle and transactions, task snapshots, approvals, and cross-module coordination |
 | [canvas](modules/canvas.md) | `crates/canvas/` | Canvas document model, layout commands, clipboard, queries, and file patches |
-| [connectors](modules/connectors.md) | `crates/connectors/` | Outbound MCP, A2A remote teams, browser CDP, web search, and page fetching |
+| [connectors](modules/connectors.md) | `crates/connectors/` | Outbound MCP, browser CDP, web search, and page fetching |
 | [local-models](modules/local-models.md) | `crates/local-models/` | Local model catalog, downloads, in-process inference, and speech processing |
 | [logging](modules/logging.md) | `crates/logging/` | Structured log capture, redaction, SQLite retention, live queries, and diagnostic export |
 | [media](modules/media.md) | `crates/media/` | Media probing, playback, waveforms, previews, transcoding, frame analysis, and video export |

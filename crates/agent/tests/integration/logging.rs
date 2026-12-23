@@ -325,18 +325,6 @@ impl TeamCatalog for EmptyTeams {
     }
 }
 
-struct EmptyRemoteTeams;
-
-impl RemoteTeamPort for EmptyRemoteTeams {
-    fn send<'a>(
-        &'a self,
-        _request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-    }
-}
-
 struct FixedResolver;
 
 impl ModelResolver for FixedResolver {
@@ -623,7 +611,6 @@ fn build_runtime(
             Arc::new(NoQuestions),
             Arc::new(EmptySkills),
             Arc::new(EmptyTeams),
-            Arc::new(EmptyRemoteTeams),
             Arc::new(AcceptingAdmission),
             automations,
             Arc::new(InstantClock),

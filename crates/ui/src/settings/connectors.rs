@@ -20,7 +20,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, ColumnWidth, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, Field, FieldRow, FormActions, FormSection, InlineAlert, InputField,
-    SectionHeader, SelectField, SettingRow, SimpleTable, StatusBadge, StatusTone, Surface,
+    SectionHeader, SelectField, SimpleTable, StatusBadge, StatusTone, Surface,
     SwitchField, TableColumn, TableRow, TextareaField, action_button, typography,
 };
 use crate::format;
@@ -1737,64 +1737,6 @@ impl ConnectorsPage {
             })
             .into_any_element()
     }
-
-    fn render_teams(
-        &self,
-        teams: &BTreeMap<String, app::RemoteTeamView>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if teams.is_empty() {
-            return EmptyState::new(
-                "connectors-a2a-empty",
-                Icon::new(concept(Concept::Assistant)),
-                t!("connectors.a2a.empty"),
-            )
-            .variant(EmptyStateVariant::Inline)
-            .description(t!("connectors.a2a.empty_hint"))
-            .action(
-                action_button("connector-teams-reload", true, cx)
-                    .label(t!("shell.action.reload"))
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
-            .into_any_element();
-        }
-        let mut rows = v_flex().w_full().min_w_0();
-        let count = teams.len();
-        for (index, (name, team)) in teams.iter().enumerate() {
-            let name = name.clone();
-            let enabled = team.enabled;
-            rows = rows.child(
-                SettingRow::new(name.clone())
-                    .description(team.card_url.clone())
-                    .divider(index + 1 < count)
-                    .control(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_3()
-                            .items_center()
-                            .child(team_status(enabled))
-                            .child(
-                                action_button(format!("team-toggle-{name}"), true, cx)
-                                    .label(if enabled {
-                                        t!("connectors.a2a.disconnect")
-                                    } else {
-                                        t!("connectors.a2a.enable")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply(
-                                            app::ConnectorSettingsCommand::SetRemoteTeamEnabled {
-                                                name: name.clone(),
-                                                enabled: !enabled,
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            );
-        }
-        rows.into_any_element()
-    }
 }
 
 fn server_status(enabled: bool) -> StatusBadge {
@@ -1808,21 +1750,6 @@ fn server_status(enabled: bool) -> StatusBadge {
             t!("connectors.mcp.running")
         } else {
             t!("connectors.mcp.stopped")
-        },
-    )
-}
-
-fn team_status(enabled: bool) -> StatusBadge {
-    StatusBadge::new(
-        if enabled {
-            StatusTone::Success
-        } else {
-            StatusTone::Neutral
-        },
-        if enabled {
-            t!("connectors.a2a.online")
-        } else {
-            t!("connectors.a2a.offline")
         },
     )
 }
@@ -1892,11 +1819,6 @@ impl Render for ConnectorsPage {
                     .child(SectionHeader::new(t!("connectors.mcp.title"))),
             )
             .child(self.render_servers(&view.mcp_servers, cx));
-        let teams_card = settings_card_with(
-            SectionHeader::new(t!("connectors.a2a.title")),
-            self.render_teams(&view.remote_teams, cx),
-            &theme,
-        );
         let browser_card = settings_card_with(
             SectionHeader::new(t!("connectors.browser.title")),
             v_flex()
@@ -2344,7 +2266,6 @@ impl Render for ConnectorsPage {
                 cx,
             ))
             .child(mcp_card)
-            .child(teams_card)
             .child(browser_card)
             .child(search_card)
             .child(fetch_card)

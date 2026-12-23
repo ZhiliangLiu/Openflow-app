@@ -106,17 +106,11 @@ fn dependency_surface_compiles() {
         tokio::io::sink(),
     );
 
-    let client = reqwest::Client::builder()
+    let _client = reqwest::Client::builder()
         .dns_resolver(FixedResolver(SocketAddr::from(([127, 0, 0, 1], 1))))
         .connector_layer(PeerGuard)
         .build()
         .expect("client");
-    let _jsonrpc = a2a_client::jsonrpc::JsonRpcTransport::new(
-        client.clone(),
-        "http://127.0.0.1:1/".to_owned(),
-    );
-    let _rest = a2a_client::rest::RestTransport::new(client, "http://127.0.0.1:1/".to_owned());
-    let _factory = a2a_client::A2AClientFactory::builder();
 
     let executable = std::env::current_exe().expect("current executable");
     let _browser_config = chromiumoxide::BrowserConfig::builder()

@@ -265,7 +265,6 @@ impl TeamCatalog for StoryboardTeams {
                     "分镜创作团队",
                     "由导演统筹编写与审阅成员，整理可审阅的文字分镜方案。",
                 ),
-                TeamSummary::new("remoteTeam", "Remote Team", "远端 A2A 团队").with_remote(true),
             ])
         })
     }
@@ -296,39 +295,6 @@ impl TeamCatalog for StoryboardTeams {
     ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
         self.writes.lock().unwrap().push((team_id, path, content));
         Box::pin(async { Ok(()) })
-    }
-}
-
-struct RemoteTeams {
-    replies: Mutex<VecDeque<RemoteTeamReply>>,
-    requests: Mutex<Vec<RemoteTeamRequest>>,
-}
-
-impl RemoteTeams {
-    fn new(replies: Vec<RemoteTeamReply>) -> Self {
-        Self {
-            replies: Mutex::new(replies.into()),
-            requests: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-impl RemoteTeamPort for RemoteTeams {
-    fn send<'a>(
-        &'a self,
-        request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        self.requests.lock().unwrap().push(request);
-        let reply = self
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(RemoteTeamReply::Failed {
-                code: "unexpected".to_owned(),
-            });
-        Box::pin(async move { Ok(reply) })
     }
 }
 
@@ -679,14 +645,12 @@ fn workspace() -> WorkspaceId {
 fn dependencies(
     model: Arc<dyn ModelStream>,
     teams: Arc<dyn TeamCatalog>,
-    remote: Arc<dyn RemoteTeamPort>,
     sessions: Arc<MemorySessions>,
     tools: Vec<Arc<dyn Tool>>,
 ) -> AgentDependencies {
     dependencies_with_admission(
         model,
         teams,
-        remote,
         sessions,
         tools,
         Arc::new(AcceptingAdmission),
@@ -696,7 +660,6 @@ fn dependencies(
 fn dependencies_with_admission(
     model: Arc<dyn ModelStream>,
     teams: Arc<dyn TeamCatalog>,
-    remote: Arc<dyn RemoteTeamPort>,
     sessions: Arc<MemorySessions>,
     tools: Vec<Arc<dyn Tool>>,
     admission: Arc<dyn RunAdmission>,
@@ -709,7 +672,6 @@ fn dependencies_with_admission(
         Arc::new(ApprovingQuestions),
         Arc::new(EmptySkills),
         teams,
-        remote,
         admission,
         Arc::new(MemoryAutomations),
         Arc::new(FakeClock),
@@ -817,7 +779,6 @@ async fn spawn_agent_runs_children_and_reports_usage() {
     let runtime = AgentRuntime::new(dependencies(
         model,
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         Arc::new(MemorySessions::new()),
         Vec::new(),
     ))
@@ -850,7 +811,6 @@ async fn spawn_agent_background_returns_running_and_wait_agent_converges() {
     let runtime = AgentRuntime::new(dependencies(
         Arc::new(BackgroundWaitModel::new()),
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         Arc::new(MemorySessions::new()),
         Vec::new(),
     ))
@@ -884,103 +844,6 @@ async fn spawn_agent_background_returns_running_and_wait_agent_converges() {
         .find(|target| target["file"] == child_file)
         .expect("waited child");
     assert_eq!(target["status"], "completed");
-}
-
-#[tokio::test]
-async fn remote_team_input_required_continues_with_original_ids() {
-    let model = Arc::new(ScriptedModel::new(vec![
-        vec![
-            providers::TextEvent::ToolCallStarted {
-                block_id: "block-remote-1".to_owned(),
-                call_id: "remote-1".to_owned(),
-                name: "spawn_agent".to_owned(),
-            },
-            providers::TextEvent::ToolCallFinished {
-                block_id: "block-remote-1".to_owned(),
-                call_id: "remote-1".to_owned(),
-                arguments: json!({
-                    "name": "remote",
-                    "task": "draft a scene",
-                    "team": "remoteTeam",
-                    "taskId": "task-1",
-                    "contextId": "context-1"
-                }),
-            },
-            providers::TextEvent::Finished {
-                reason: providers::FinishReason::ToolCalls,
-            },
-        ],
-        vec![
-            providers::TextEvent::ToolCallStarted {
-                block_id: "block-remote-2".to_owned(),
-                call_id: "remote-2".to_owned(),
-                name: "spawn_agent".to_owned(),
-            },
-            providers::TextEvent::ToolCallFinished {
-                block_id: "block-remote-2".to_owned(),
-                call_id: "remote-2".to_owned(),
-                arguments: json!({
-                    "name": "remote",
-                    "task": "the answer is blue",
-                    "team": "remoteTeam",
-                    "taskId": "task-1",
-                    "contextId": "context-1"
-                }),
-            },
-            providers::TextEvent::Finished {
-                reason: providers::FinishReason::ToolCalls,
-            },
-        ],
-        vec![
-            providers::TextEvent::TextDelta {
-                block_id: "remote-done".to_owned(),
-                text: "remote done".to_owned(),
-            },
-            providers::TextEvent::Finished {
-                reason: providers::FinishReason::Stop,
-            },
-        ],
-    ]));
-    let remote = Arc::new(RemoteTeams::new(vec![
-        RemoteTeamReply::InputRequired {
-            task_id: "task-1".to_owned(),
-            context_id: Some("context-1".to_owned()),
-            question: "which color?".to_owned(),
-        },
-        RemoteTeamReply::Completed {
-            text: "blue storyboard".to_owned(),
-            usage: Some(providers::TokenUsage::new(5, 2, 0, 0)),
-        },
-    ]));
-    let runtime = AgentRuntime::new(dependencies(
-        model,
-        Arc::new(StoryboardTeams::default()),
-        remote.clone(),
-        Arc::new(MemorySessions::new()),
-        Vec::new(),
-    ))
-    .unwrap();
-    let session = runtime.open_session(workspace(), None).await.unwrap();
-    let outcome = drive(&runtime, &session, "ask the remote team").await;
-    assert!(matches!(outcome, RunOutcome::Completed));
-    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    let results = tool_results(&snapshot, "spawn_agent");
-    assert_eq!(results.len(), 2);
-    let first: Value =
-        serde_json::from_str(results[0].result.as_deref().unwrap_or_default()).unwrap();
-    assert_eq!(first["status"], "inputRequired");
-    assert_eq!(first["taskId"], "task-1");
-    assert_eq!(first["contextId"], "context-1");
-    assert_eq!(first["result"], "which color?");
-    let second: Value =
-        serde_json::from_str(results[1].result.as_deref().unwrap_or_default()).unwrap();
-    assert_eq!(second["status"], "completed");
-    assert_eq!(second["result"], "blue storyboard");
-    assert_eq!(second["usage"]["input"], 5);
-    let requests = remote.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].task_id.as_deref(), Some("task-1"));
-    assert_eq!(requests[1].context_id.as_deref(), Some("context-1"));
 }
 
 #[tokio::test]
@@ -1027,7 +890,6 @@ async fn local_team_entry_receives_member_instructions() {
     let runtime = AgentRuntime::new(dependencies(
         model.clone(),
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         Arc::new(MemorySessions::new()),
         Vec::new(),
     ))
@@ -1100,7 +962,6 @@ async fn team_entry_delegates_to_members_that_get_their_own_tools() {
     let runtime = AgentRuntime::new(dependencies(
         model.clone(),
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         Arc::new(MemorySessions::new()),
         Vec::new(),
     ))
@@ -1175,7 +1036,6 @@ async fn report_rejects_forged_parent_relationship() {
     let runtime = AgentRuntime::new(dependencies(
         model,
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
     ))
@@ -1240,7 +1100,6 @@ async fn spawn_agent_rejects_unknown_team_without_running_a_child() {
     let runtime = AgentRuntime::new(dependencies(
         model,
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
     ))
@@ -1378,7 +1237,6 @@ async fn peer_messages_round_trip_between_siblings() {
     let runtime = AgentRuntime::new(dependencies_with_admission(
         model,
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
         admission.clone(),
@@ -1642,7 +1500,6 @@ async fn spawn_agent_creates_child_listed_by_list_agents() {
     let runtime = AgentRuntime::new(dependencies(
         model,
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
     ))
@@ -1688,7 +1545,6 @@ async fn wait_agent_returns_when_child_is_idle() {
     let runtime = AgentRuntime::new(dependencies(
         Arc::new(WaitModel),
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
     ))
@@ -1735,7 +1591,6 @@ async fn interrupt_agent_and_stop_agent_stop_running_children() {
     let runtime = AgentRuntime::new(dependencies(
         Arc::new(ControlModel),
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
     ))
@@ -1841,7 +1696,6 @@ async fn old_agent_tool_names_are_not_registered() {
     let runtime = AgentRuntime::new(dependencies(
         model,
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
     ))
@@ -1981,7 +1835,6 @@ async fn spawn_agent_background_runs_children_concurrently_and_wait_agent_conver
     let runtime = AgentRuntime::new(dependencies(
         Arc::new(ConcurrentChildrenModel::new(started_children.clone())),
         Arc::new(StoryboardTeams::default()),
-        Arc::new(RemoteTeams::new(Vec::new())),
         Arc::new(MemorySessions::new()),
         Vec::new(),
     ))

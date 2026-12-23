@@ -7834,8 +7834,8 @@ mod session_lifecycle_tests {
         AgentDependencies, AttachmentStore, AutomationLease, AutomationRevision,
         AutomationSnapshot, AutomationStore, Clock, HostEnvironment, ImageInput, ImageReference,
         InternalRun, MentionMedia, ModelEvents, ModelResolveRequest, ModelResolver, ModelStream,
-        PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort,
-        RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, SessionFile,
+        PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RunAdmission,
+        RunCompletion, SessionFile,
         SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
         TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, WorkspaceId,
     };
@@ -8074,18 +8074,6 @@ mod session_lifecycle_tests {
             _cancel: types::CancellationToken,
         ) -> BoxFuture<'_, Result<(), AgentError>> {
             Box::pin(async { Ok(()) })
-        }
-    }
-
-    struct NoRemoteTeams;
-
-    impl RemoteTeamPort for NoRemoteTeams {
-        fn send<'a>(
-            &'a self,
-            _request: RemoteTeamRequest,
-            _cancel: types::CancellationToken,
-        ) -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-            Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
         }
     }
 
@@ -8355,7 +8343,6 @@ mod session_lifecycle_tests {
             Arc::new(NoQuestions),
             Arc::new(EmptySkills),
             Arc::new(EmptyTeams),
-            Arc::new(NoRemoteTeams),
             Arc::new(NoAdmission),
             Arc::new(NoAutomations),
             Arc::new(FixedClock),

@@ -1,4 +1,3 @@
-mod a2a;
 mod browser;
 mod dependencies;
 mod mcp;

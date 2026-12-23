@@ -6,7 +6,7 @@ use agent::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentRuntime, Attachment,
     AttachmentStore, CommandOutcome, ContextLimit, EventStream, ForkPoint, ForkedSession,
     HostEnvironment, ImageInput, ImageReference, InternalRun, MentionMedia, QueueCommand,
-    QueueOutcome, RemoteTeamPort, RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion,
+    QueueOutcome, RunAdmission, RunCompletion,
     RunHandle, RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile, SessionHandle,
     SessionListing, SessionRevision, SessionSnapshot, SessionStore, StoredSession, TeamCatalog,
     TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, ToolScope, ToolStatus,
@@ -414,28 +414,6 @@ impl ToolProvider for GracefulConnectorToolProvider {
     }
 }
 
-struct WeakRemoteTeamPort {
-    handle: Weak<Shared>,
-}
-
-impl RemoteTeamPort for WeakRemoteTeamPort {
-    fn send<'a>(
-        &'a self,
-        request: RemoteTeamRequest,
-        cancel: CancellationToken,
-    ) -> PortFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
-                return Err(AgentError::Cancelled);
-            };
-            handle.remote_team_port().send(request, cancel).await
-        })
-    }
-}
-
 struct AppRunAdmission {
     handle: Weak<Shared>,
     runs: Arc<RunRegistry>,
@@ -636,9 +614,6 @@ impl AgentManager {
                 Arc::new(AppQuestionSink::new(Weak::clone(&weak), Arc::clone(&runs))),
                 Arc::new(AppSkillCatalog::new(Weak::clone(&weak))),
                 Arc::clone(&dynamic) as Arc<dyn TeamCatalog>,
-                Arc::new(WeakRemoteTeamPort {
-                    handle: Weak::clone(&weak),
-                }),
                 Arc::new(AppRunAdmission {
                     handle: Weak::clone(&weak),
                     runs: Arc::clone(&runs),

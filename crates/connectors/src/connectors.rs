@@ -1,4 +1,3 @@
-pub mod a2a;
 pub mod browser;
 pub mod contracts;
 pub mod managed_browser;
@@ -9,18 +8,6 @@ pub mod web;
 pub use contracts::*;
 
 pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
-    "connectors.a2a_cancel_task_projection_failed",
-    "connectors.a2a_card_fetched",
-    "connectors.a2a_connection_ready",
-    "connectors.a2a_degraded",
-    "connectors.a2a_event_limit_exceeded",
-    "connectors.a2a_response_limit_exceeded",
-    "connectors.a2a_response_received",
-    "connectors.a2a_run_receiver_dropped_before_final_event",
-    "connectors.a2a_run_started",
-    "connectors.a2a_stream_opened",
-    "connectors.a2a_task_cancel_finished",
-    "connectors.a2a_task_query_finished",
     "connectors.browser_action_failed",
     "connectors.browser_action_finished",
     "connectors.browser_cleanup_failed",

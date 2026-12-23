@@ -90,7 +90,6 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("connectors.timeout", ErrorClass::Server),
     ("connectors.protocol_error", ErrorClass::Server),
     ("connectors.remote_error", ErrorClass::Server),
-    ("connectors.a2a_remote_failed", ErrorClass::Server),
     ("workspace.permission_denied", ErrorClass::FilePermission),
     ("workspace.protected", ErrorClass::FilePermission),
     ("connectors.permission_denied", ErrorClass::FilePermission),

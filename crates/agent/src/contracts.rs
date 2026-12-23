@@ -536,7 +536,6 @@ pub struct TeamSummary {
     pub name: String,
     pub display_name: String,
     pub description: String,
-    pub remote: bool,
     pub enabled: bool,
     pub source: ResourceSource,
 }
@@ -551,15 +550,9 @@ impl TeamSummary {
             name: name.into(),
             display_name: display_name.into(),
             description: description.into(),
-            remote: false,
             enabled: true,
             source: ResourceSource::Builtin,
         }
-    }
-
-    pub fn with_remote(mut self, remote: bool) -> Self {
-        self.remote = remote;
-        self
     }
 
     pub fn with_enabled(mut self, enabled: bool) -> Self {
@@ -2957,60 +2950,6 @@ pub trait TeamCatalog: Send + Sync {
     ) -> BoxFuture<'_, Result<(), AgentError>>;
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct RemoteTeamRequest {
-    pub team: String,
-    pub message: String,
-    pub task_id: Option<String>,
-    pub context_id: Option<String>,
-}
-
-impl RemoteTeamRequest {
-    pub fn new(team: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            team: team.into(),
-            message: message.into(),
-            ..Self::default()
-        }
-    }
-
-    pub fn with_task_id(mut self, task_id: impl Into<String>) -> Self {
-        self.task_id = Some(task_id.into());
-        self
-    }
-
-    pub fn with_context_id(mut self, context_id: impl Into<String>) -> Self {
-        self.context_id = Some(context_id.into());
-        self
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum RemoteTeamReply {
-    Completed {
-        text: String,
-        usage: Option<providers::TokenUsage>,
-    },
-    InputRequired {
-        task_id: String,
-        context_id: Option<String>,
-        question: String,
-    },
-    Failed {
-        code: String,
-    },
-}
-
-pub trait RemoteTeamPort: Send + Sync {
-    fn send<'a>(
-        &'a self,
-        request: RemoteTeamRequest,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>>;
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPromptSnapshotRecord {
     pub sha256: String,
@@ -3084,7 +3023,6 @@ pub struct AgentDependencies {
     pub questions: Arc<dyn QuestionSink>,
     pub skills: Arc<dyn SkillCatalog>,
     pub teams: Arc<dyn TeamCatalog>,
-    pub remote_teams: Arc<dyn RemoteTeamPort>,
     pub admission: Arc<dyn RunAdmission>,
     pub automations: Arc<dyn AutomationStore>,
     pub clock: Arc<dyn Clock>,
@@ -3113,7 +3051,6 @@ impl AgentDependencies {
         questions: Arc<dyn QuestionSink>,
         skills: Arc<dyn SkillCatalog>,
         teams: Arc<dyn TeamCatalog>,
-        remote_teams: Arc<dyn RemoteTeamPort>,
         admission: Arc<dyn RunAdmission>,
         automations: Arc<dyn AutomationStore>,
         clock: Arc<dyn Clock>,
@@ -3127,7 +3064,6 @@ impl AgentDependencies {
             questions,
             skills,
             teams,
-            remote_teams,
             admission,
             automations,
             clock,

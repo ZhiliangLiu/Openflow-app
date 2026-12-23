@@ -298,18 +298,6 @@ impl ModelResolver for NoResolver {
     }
 }
 
-struct NoRemoteTeams;
-
-impl RemoteTeamPort for NoRemoteTeams {
-    fn send<'a>(
-        &'a self,
-        _request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-    }
-}
-
 struct NoTools;
 
 impl ToolProvider for NoTools {
@@ -422,7 +410,6 @@ fn runtime(sessions: Arc<FakeSessions>) -> AgentRuntime {
             Arc::new(NoQuestions),
             Arc::new(NoSkills),
             Arc::new(NoTeams),
-            Arc::new(NoRemoteTeams),
             Arc::new(NoAdmission),
             Arc::new(NoAutomations),
             Arc::new(FixedClock),

@@ -1,27 +1,22 @@
 use crate::*;
 use connectors::{
-    A2aCardSummary, A2aClient, A2aEndpoint, A2aTeamRecord, FetchOptions, McpServerDraft,
-    McpServerId, McpServerRecord, McpTransport, RequestContext, SearchOptions,
+    FetchOptions, McpServerDraft, McpServerId, McpServerRecord, McpTransport, SearchOptions,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::{Duration, Instant};
-use types::CancellationToken;
+use std::time::Duration;
 use workspace::SettingsStore;
 
 use super::connector_settings::servers_from;
 
 const LEGACY_IMPORT_MARKER: &str = "legacy_import";
-const TEAM_CARD_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_SECRET_CHARS: usize = 4096;
 
 struct LegacySettings {
     mcp_servers: Option<Value>,
     mcp_bundles: Option<Value>,
-    remote_connections: Option<Value>,
     tool_configs: Option<Value>,
-    inbound_a2a: bool,
 }
 
 impl LegacySettings {
@@ -29,9 +24,7 @@ impl LegacySettings {
         Self {
             mcp_servers: store.get("mcpServers"),
             mcp_bundles: store.get("mcpBundles"),
-            remote_connections: store.get("remoteConnections"),
             tool_configs: store.get("toolConfigs"),
-            inbound_a2a: store.get("a2a").is_some(),
         }
     }
 }
@@ -50,11 +43,7 @@ impl AppHandle {
         let mut updated = current.clone();
         let mut report = LegacyImportReport::default();
         import_mcp_servers(&legacy, &mut updated, &mut report)?;
-        import_remote_teams(&legacy, &mut updated, &mut report).await?;
         import_tool_configs(self, &legacy, &mut updated, &mut report)?;
-        if legacy.inbound_a2a {
-            skip(&mut report, "a2a", "legacy.inbound_not_imported");
-        }
         let marked = updated.get(LEGACY_IMPORT_MARKER).is_some();
         let changed = updated != current;
         if changed || !report.imported().is_empty() || !marked {
@@ -213,141 +202,6 @@ fn write_servers(value: &mut Value, records: &[McpServerRecord]) -> Result<(), A
     let mcp = object_mut(value, &["mcp"])?;
     mcp.insert("servers".to_owned(), Value::Array(serialized));
     Ok(())
-}
-
-async fn import_remote_teams(
-    legacy: &LegacySettings,
-    updated: &mut Value,
-    report: &mut LegacyImportReport,
-) -> Result<(), AppError> {
-    let Some(value) = &legacy.remote_connections else {
-        return Ok(());
-    };
-    let Some(connections) = value.as_object() else {
-        skip(report, "remoteConnections", "legacy.invalid_config");
-        return Ok(());
-    };
-    let client = A2aClient::new().ok();
-    for (key, entry) in connections {
-        let Some(object) = entry.as_object() else {
-            skip(report, key.clone(), "legacy.invalid_config");
-            continue;
-        };
-        let name = object
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(key)
-            .trim();
-        if !valid_team_name(name) {
-            skip(report, key.clone(), "legacy.invalid_name");
-            continue;
-        }
-        let Some(card_url) = object.get("cardUrl").and_then(Value::as_str) else {
-            skip(report, name.to_owned(), "legacy.invalid_config");
-            continue;
-        };
-        if let Some(existing) = remote_teams(updated)?.get(name) {
-            let code = match existing.get("card_url").and_then(Value::as_str) {
-                Some(url) if url == card_url => "legacy.duplicate",
-                _ => "legacy.conflict",
-            };
-            skip(report, name.to_owned(), code);
-            continue;
-        }
-        let collides = remote_teams(updated)?
-            .keys()
-            .any(|existing| existing != name && existing.eq_ignore_ascii_case(name));
-        if collides {
-            skip(report, name.to_owned(), "legacy.conflict");
-            continue;
-        }
-        let token = match object.get("token") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(text)) if text.is_empty() => None,
-            Some(Value::String(text)) => Some(text.as_str()),
-            Some(_) => {
-                skip(report, name.to_owned(), "legacy.invalid_config");
-                continue;
-            }
-        };
-        let enabled = match object.get("enabled") {
-            None => true,
-            Some(Value::Bool(enabled)) => *enabled,
-            Some(_) => {
-                skip(report, name.to_owned(), "legacy.invalid_config");
-                continue;
-            }
-        };
-        let endpoint = match A2aEndpoint::new(card_url) {
-            Ok(endpoint) => endpoint,
-            Err(_) => {
-                skip(report, name.to_owned(), "legacy.invalid_config");
-                continue;
-            }
-        };
-        let endpoint = match token {
-            Some(token) => match endpoint.with_token(token) {
-                Ok(endpoint) => endpoint,
-                Err(_) => {
-                    skip(report, name.to_owned(), "legacy.invalid_config");
-                    continue;
-                }
-            },
-            None => endpoint,
-        };
-        let fallback = legacy_card(object.get("card"), name);
-        let fetched = fetch_team_card(client.as_ref(), &endpoint).await;
-        let (card, enabled, skipped_code) = match fetched {
-            Some(card) => (card, enabled, None),
-            None => (fallback, false, Some("legacy.card_unavailable")),
-        };
-        let record = A2aTeamRecord::new(card_url, card, now_ms());
-        let record = match token {
-            Some(token) => record.with_token(token),
-            None => record,
-        }
-        .with_enabled(enabled);
-        let serialized = serde_json::to_value(&record).map_err(serialization_error)?;
-        remote_teams(updated)?.insert(name.to_owned(), serialized);
-        match skipped_code {
-            Some(code) => skip(report, name.to_owned(), code),
-            None => report.imported.push(name.to_owned()),
-        }
-    }
-    Ok(())
-}
-
-async fn fetch_team_card(
-    client: Option<&A2aClient>,
-    endpoint: &A2aEndpoint,
-) -> Option<A2aCardSummary> {
-    let client = client?;
-    let request = RequestContext::new(
-        Instant::now() + TEAM_CARD_DEADLINE,
-        CancellationToken::new(),
-    );
-    client
-        .connect(endpoint, request)
-        .await
-        .ok()
-        .map(|connection| connection.card().clone())
-}
-
-fn legacy_card(value: Option<&Value>, fallback_name: &str) -> A2aCardSummary {
-    let object = value.and_then(Value::as_object);
-    let name = object
-        .and_then(|card| card.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or(fallback_name);
-    let description = object
-        .and_then(|card| card.get("description"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let version = object
-        .and_then(|card| card.get("version"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    A2aCardSummary::new(name, description, version)
 }
 
 fn import_tool_configs(
@@ -574,19 +428,6 @@ fn object_mut<'a>(
     current.as_object_mut().ok_or_else(invalid_settings)
 }
 
-fn remote_teams(value: &mut Value) -> Result<&mut Map<String, Value>, AppError> {
-    object_mut(value, &["a2a", "remote_teams"])
-}
-
-fn valid_team_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes.len() <= 96
-        && bytes
-            .get(1..)
-            .is_some_and(|rest| rest.iter().all(u8::is_ascii_alphanumeric))
-}
-
 fn serialization_error(error: serde_json::Error) -> AppError {
     AppError::builder(invalid_settings().code().clone())
         .source(error)
@@ -615,8 +456,6 @@ mod tests {
                 "known-server": {},
                 "orphaned-bundle": {}
             })),
-            remote_connections: None,
-            inbound_a2a: false,
             tool_configs: None,
         };
         let mut report = LegacyImportReport::default();

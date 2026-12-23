@@ -13,7 +13,7 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | Layout verification covers only small single-line graphs; multi-line and tall components and `rust-sugiyama` geometry on all three platforms are not covered. |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | Parse, edit, undo and save time and memory for 2k/5k nodes are unmeasured. |
 | [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP and browser child processes are verified only on macOS. |
-| [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | There is no redacted integration testing against real MCP, A2A and search services. |
+| [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | There is no redacted integration testing against real MCP and search services. |
 | [`connectors-web-tls-verification.md`](connectors-web-tls-verification.md) | connectors | Web fetching has no end-to-end fixture for TLS peer verification. |
 | [`logging-diagnostics-export.md`](logging-diagnostics-export.md) | logging | Diagnostic export time, peak memory, compression and cancellation near the capacity threshold are unverified. |
 | [`logging-performance.md`](logging-performance.md) | logging | GPUI production load, queue saturation, slow-disk latency and keyword `LIKE` queries are unmeasured. |
@@ -37,7 +37,6 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`ui-canvas-viewport-shortcut-bindings.md`](ui-canvas-viewport-shortcut-bindings.md) | ui | Canvas fit view, reset zoom and snap to grid have no registered keyboard shortcuts and cannot show shortcut hints in the blank-canvas context menu. |
 | [`ui-gpu-bench-host-verification.md`](ui-gpu-bench-host-verification.md) | ui | The canvas and chat frame-budget benchmarks and the canvas performance-log overhead cannot be verified on the headless build host. |
 | [`ui-macos-dark-bundle-icon.md`](ui-macos-dark-bundle-icon.md) | ui | Finder, Launchpad and the pre-launch Dock show only the light bundle icon under Dark appearance because the packaging toolchain cannot compile a dark-capable Icon Composer bundle icon. |
-| [`ui-a2a-connect-flow.md`](ui-a2a-connect-flow.md) | ui | The Connectors page cannot connect or remove a remote A2A team because the host exposes no card-discovery or upsert command. |
 | [`ui-media-provider-source-management.md`](ui-media-provider-source-management.md) | ui | The Media Models page lacks template import preview, live test runs and source switching between built-in, template and plugin sources. |
 | [`ui-real-window-performance.md`](ui-real-window-performance.md) | ui | There are no records of real-window performance and resource reclamation for large canvases, million-character sessions and continuous video. |
 | [`ui-voice-binding-source.md`](ui-voice-binding-source.md) | ui | Character default voice binding has no provider voice catalog, so the Creative Studio bind controls are disabled until a real TTS source is configured. |

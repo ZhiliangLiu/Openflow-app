@@ -3,7 +3,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub use crate::a2a::*;
 pub use crate::browser::*;
 pub use crate::managed_browser::*;
 pub use crate::mcp::*;
@@ -54,10 +53,6 @@ pub enum ConnectorErrorCode {
     McpBundleDigestChanged,
     McpBundleRuntimeMissing,
     McpBundleStorageFailed,
-    A2aInterfaceUnsupported,
-    A2aIdentityMismatch,
-    A2aRemoteFailed,
-    A2aResultUnknown,
     BrowserBusy,
     BrowserMissing,
     BrowserLaunchFailed,
@@ -97,10 +92,6 @@ impl ConnectorErrorCode {
             Self::McpBundleDigestChanged => "connectors.mcpb_digest_changed",
             Self::McpBundleRuntimeMissing => "connectors.mcpb_runtime_missing",
             Self::McpBundleStorageFailed => "connectors.mcpb_storage_failed",
-            Self::A2aInterfaceUnsupported => "connectors.a2a_interface_unsupported",
-            Self::A2aIdentityMismatch => "connectors.a2a_identity_mismatch",
-            Self::A2aRemoteFailed => "connectors.a2a_remote_failed",
-            Self::A2aResultUnknown => "connectors.a2a_result_unknown",
             Self::BrowserBusy => "connectors.browser_busy",
             Self::BrowserMissing => "connectors.browser_missing",
             Self::BrowserLaunchFailed => "connectors.browser_launch_failed",
@@ -295,10 +286,6 @@ mod tests {
         assert_eq!(
             ConnectorErrorCode::McpAuthRequired.code().as_str(),
             "connectors.mcp_auth_required"
-        );
-        assert_eq!(
-            ConnectorErrorCode::A2aResultUnknown.code().as_str(),
-            "connectors.a2a_result_unknown"
         );
         assert_eq!(
             ConnectorErrorCode::BrowserNavigationFailed.code().as_str(),
