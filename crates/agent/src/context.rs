@@ -15,10 +15,11 @@ use crate::contracts::{
     RunSource, SkillEntry, ToolAccess, ToolScope, UserMessage, WorkspaceId,
 };
 use crate::extensions::{
-    ContextPositionV15, FailurePolicyV15, HostPromptBlockV15, ModelParameterValueV15,
-    ModelRequestV15, PluginPrompt, PluginRef, PluginRequestHookMeta, PromptDrop,
-    PromptDropReason, PromptInterpolator, PromptLayoutRequestV15, PromptPart,
-    PromptSectionRequest, RebuildReasonV15, ReplacePart, RequestExtensionV15, RequestTriggerV15,
+    ContextPositionV15, FailurePolicyV15, HostPromptBlockV15, MessageOriginV15,
+    ModelParameterValueV15, ModelRequestV15, PluginPrompt, PluginRef, PluginRequestHookMeta,
+    PromptDrop, PromptDropReason, PromptInterpolator, PromptLayoutRequestV15, PromptPart,
+    PromptSectionRequest, RebuildReasonV15, ReplacePart, RequestExtensionV15, RequestRoleV15,
+    RequestTriggerV15,
 };
 use crate::plugin_audit::{
     AuditPromptSection, DroppedExtensionKind, PluginAuditEvent, PluginAuditStore,
@@ -29,9 +30,9 @@ use crate::prompt_v1_5::{
     block_infos, drop_mixed_v1_4_parts, reinterpolate_prompt_v1_5,
 };
 use crate::request_view::{
-    BlockOrigin, MessageOriginV15, PluginExtensionOutcome, RequestRoleV15, RequestSnapshot,
-    RequestView, ViewBlock, ViewMessage, apply_model_parameters, apply_plugin_extension,
-    serialize_request_snapshot, validate_plugin_parameters,
+    BlockOrigin, PluginExtensionOutcome, RequestSnapshot, RequestView, ViewBlock, ViewMessage,
+    apply_model_parameters, apply_plugin_extension, serialize_request_snapshot,
+    validate_plugin_parameters,
 };
 use crate::mentions::extract_mention_media;
 use crate::model_client::reasoning_replay;
