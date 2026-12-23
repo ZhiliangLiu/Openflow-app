@@ -19,6 +19,8 @@ pub const MAX_TEXT_ATTACHMENT_CHARS: usize = 100_000;
 pub const DEFAULT_EVENT_CAPACITY: usize = 256;
 pub const DEFAULT_MAX_REQUEST_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SYSTEM_PROMPT_LENGTH: usize = 50000;
+pub const DEFAULT_MAX_SYSTEM_PROMPT_CHARS_V15: usize = 100_000;
+pub const MIN_SYSTEM_PROMPT_CHARS_V15: usize = 8_000;
 pub const MAX_PLAN_LENGTH: usize = 64000;
 pub const DEFAULT_MAX_GOAL_ROUNDS: u32 = 256;
 
@@ -942,6 +944,13 @@ impl ContextBudget {
 
     pub fn is_enabled(&self) -> bool {
         self.context_window > 0 && self.input_budget > 0
+    }
+
+    pub fn with_max_output_tokens(mut self, max_output_tokens: u64) -> Self {
+        self.max_output_tokens = max_output_tokens
+            .max(1)
+            .min(self.max_output_tokens.max(1));
+        self
     }
 
     pub fn tail_tokens(&self, transcript_tokens: u64) -> u64 {
@@ -2272,6 +2281,8 @@ pub struct AgentStats {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextUsage {
     pub tokens: u64,
+    pub base_estimated: u64,
+    pub plugin_injected: u64,
     pub context_window: u64,
     pub model_context_window: u64,
     pub session_context_limit: ContextLimit,
@@ -2299,6 +2310,8 @@ impl ContextUsage {
         };
         Self {
             tokens: self.tokens,
+            base_estimated: self.base_estimated,
+            plugin_injected: self.plugin_injected,
             context_window: budget.context_window,
             model_context_window,
             session_context_limit,
@@ -3274,6 +3287,7 @@ pub struct AgentDependencies {
     extensions: Arc<dyn crate::extensions::AgentExtensions>,
     event_capacity: usize,
     max_request_image_bytes: u64,
+    max_system_prompt_chars: usize,
 }
 
 impl AgentDependencies {
@@ -3316,6 +3330,7 @@ impl AgentDependencies {
             extensions: Arc::new(crate::extensions::NoExtensions),
             event_capacity: DEFAULT_EVENT_CAPACITY,
             max_request_image_bytes: DEFAULT_MAX_REQUEST_IMAGE_BYTES,
+            max_system_prompt_chars: DEFAULT_MAX_SYSTEM_PROMPT_CHARS_V15,
         }
     }
 
@@ -3388,6 +3403,15 @@ impl AgentDependencies {
 
     pub fn max_request_image_bytes(&self) -> u64 {
         self.max_request_image_bytes
+    }
+
+    pub fn with_max_system_prompt_chars(mut self, chars: usize) -> Self {
+        self.max_system_prompt_chars = chars.max(MIN_SYSTEM_PROMPT_CHARS_V15);
+        self
+    }
+
+    pub fn max_system_prompt_chars(&self) -> usize {
+        self.max_system_prompt_chars
     }
 }
 
@@ -3993,5 +4017,35 @@ mod tests {
             100_000
         );
         assert_eq!(ContextLimit::default(), ContextLimit::Auto);
+    }
+
+    #[test]
+    fn budget_output_cap_and_usage_recalculation_preserve_base_fields() {
+        let budget = ContextBudget::new(100_000, 4_096);
+        let reduced = budget.with_max_output_tokens(2_048);
+        assert_eq!(reduced.max_output_tokens, 2_048);
+        assert_eq!(reduced.context_window, budget.context_window);
+        assert_eq!(reduced.output_floor, budget.output_floor);
+        assert_eq!(reduced.buffer, budget.buffer);
+        assert_eq!(reduced.input_budget, budget.input_budget);
+        assert_eq!(reduced.compact_at, budget.compact_at);
+        assert_eq!(reduced.prune_at, budget.prune_at);
+        assert_eq!(budget.with_max_output_tokens(8_000).max_output_tokens, 4_096);
+        assert_eq!(budget.with_max_output_tokens(0).max_output_tokens, 1);
+        let usage = ContextUsage {
+            tokens: 10_000,
+            base_estimated: 8_000,
+            plugin_injected: 2_000,
+            context_window: 100_000,
+            model_context_window: 100_000,
+            session_context_limit: ContextLimit::Auto,
+            input_budget: 75_000,
+            compact_at: 65_000,
+            percent: 10.0,
+        };
+        let recalculated = usage.recalculated(100_000, 8_000, ContextLimit::Auto);
+        assert_eq!(recalculated.base_estimated, 8_000);
+        assert_eq!(recalculated.plugin_injected, 2_000);
+        assert_eq!(recalculated.percent, 10.0);
     }
 }

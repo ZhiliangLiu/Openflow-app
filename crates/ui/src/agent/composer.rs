@@ -3739,6 +3739,8 @@ mod tests {
     fn usage(tokens: u64, context_window: u64, compact_at: u64, percent: f64) -> app::ContextUsage {
         app::ContextUsage {
             tokens,
+            base_estimated: tokens,
+            plugin_injected: 0,
             context_window,
             model_context_window: context_window,
             session_context_limit: app::ContextLimit::Auto,
@@ -3952,6 +3954,8 @@ mod tests {
             composer.set_context_usage(
                 Some(app::ContextUsage {
                     tokens: 124_000,
+                    base_estimated: 124_000,
+                    plugin_injected: 0,
                     context_window: 400_000,
                     model_context_window: 1_000_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -4093,6 +4097,8 @@ mod tests {
             composer.set_context_usage(
                 Some(app::ContextUsage {
                     tokens: 10_000,
+                    base_estimated: 10_000,
+                    plugin_injected: 0,
                     context_window: 400_000,
                     model_context_window: 1_000_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -5315,6 +5321,8 @@ mod tests {
             composer.set_context_usage(
                 Some(app::ContextUsage {
                     tokens: 0,
+                    base_estimated: 0,
+                    plugin_injected: 0,
                     context_window: 1_000_000,
                     model_context_window: 1_000_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -5476,6 +5484,8 @@ mod tests {
             composer.set_context_usage(
                 Some(app::ContextUsage {
                     tokens: 18_240,
+                    base_estimated: 18_240,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,

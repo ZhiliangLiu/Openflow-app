@@ -6023,6 +6023,8 @@ fn compute_context(
     let percent = ((tokens as f64 / budget.context_window as f64) * 100.0).clamp(0.0, 100.0);
     Some(ContextUsage {
         tokens,
+        base_estimated: tokens,
+        plugin_injected: 0,
         context_window: budget.context_window,
         model_context_window,
         session_context_limit,

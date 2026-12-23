@@ -3290,6 +3290,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 18_240,
+                    base_estimated: 18_240,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -3336,6 +3338,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 18_240,
+                    base_estimated: 18_240,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -3378,6 +3382,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 24_680,
+                    base_estimated: 24_680,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -3714,6 +3720,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 21_400,
+                    base_estimated: 21_400,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -3825,6 +3833,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 18_240,
+                    base_estimated: 18_240,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -3907,6 +3917,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 21_860,
+                    base_estimated: 21_860,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
@@ -3991,6 +4003,8 @@ impl AgentPanel {
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 21_400,
+                    base_estimated: 21_400,
+                    plugin_injected: 0,
                     context_window: 200_000,
                     model_context_window: 200_000,
                     session_context_limit: app::ContextLimit::Auto,
