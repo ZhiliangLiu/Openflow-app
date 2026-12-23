@@ -6724,6 +6724,7 @@ impl SemanticInspector {
                                 &snapshot,
                                 &address,
                                 Some(&variant),
+                                false,
                                 window,
                                 cx,
                             );
