@@ -46,6 +46,7 @@ impl DiagnosticCode {
     pub const LIMIT_EXCEEDED: Self = Self::new("limit_exceeded");
     pub const IMPLICIT_SLOT_DROPPED: Self = Self::new("implicit_slot_dropped");
     pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");
+    pub const ANCHOR_MISSING: Self = Self::new("project_model.ref.anchor_missing");
     pub const PROMPT_CHARACTER_NAME: Self = Self::new("project_model.prompt.character_name");
     pub const STALE_PLAN: Self = Self::new("stale_plan");
 
@@ -1598,6 +1599,7 @@ pub fn selector_text(selector: SelectorValue) -> String {
         SelectorValue::Name => "name".to_owned(),
         SelectorValue::Summary => "summary".to_owned(),
         SelectorValue::Desc => "desc".to_owned(),
+        SelectorValue::Anchor => "anchor".to_owned(),
         SelectorValue::Image => "image".to_owned(),
         SelectorValue::Output => "output".to_owned(),
         SelectorValue::First => "first".to_owned(),
@@ -1836,6 +1838,7 @@ impl SymbolCategory {
 pub(crate) struct SymbolDetails {
     pub(crate) summary: Option<String>,
     pub(crate) description: Option<String>,
+    pub(crate) anchor_en: Option<String>,
     pub(crate) media_source: Option<String>,
     pub(crate) media_type: Option<MediaType>,
     pub(crate) prompt: Option<String>,
@@ -1928,6 +1931,10 @@ impl SymbolRow {
 
     pub fn description(&self) -> Option<&str> {
         self.details.description.as_deref()
+    }
+
+    pub fn anchor_en(&self) -> Option<&str> {
+        self.details.anchor_en.as_deref()
     }
 
     pub fn media_source(&self) -> Option<&str> {

@@ -1755,7 +1755,9 @@ fn render_preview_prompt(plan: &CompilePlan, schema: &ModelParameterSchema) -> S
             _ => {}
         }
     }
-    if omitted_slot {
+    if omitted_slot && omits_visual_markers(schema) {
+        clean_omitted_markers(&text)
+    } else if omitted_slot {
         normalize_omitted_slot_spacing(&text)
     } else {
         text
@@ -1771,6 +1773,35 @@ fn is_opening_delimiter(character: char) -> bool {
         character,
         '(' | '（' | '[' | '【' | '{' | '“' | '"' | '\'' | '‘' | '《' | '<'
     )
+}
+
+fn omits_visual_markers(schema: &ModelParameterSchema) -> bool {
+    matches!(
+        schema.media_type,
+        Some(providers::MediaType::Image | providers::MediaType::Video)
+    ) && schema.effective_prompt_slot_syntax() == PromptSlotSyntax::semantic_omit()
+}
+
+fn clean_omitted_markers(prompt: &str) -> String {
+    prompt
+        .split('\n')
+        .map(clean_omitted_marker_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn clean_omitted_marker_line(line: &str) -> String {
+    let mut output = String::with_capacity(line.len());
+    for character in line.trim_matches([' ', '\t', '\r']).chars() {
+        if character == ' ' && output.ends_with([' ', '(']) {
+            continue;
+        }
+        if matches!(character, ',' | '.' | ';' | ':' | '!' | '?' | ')') && output.ends_with(' ') {
+            output.pop();
+        }
+        output.push(character);
+    }
+    output
 }
 
 fn normalize_omitted_slot_spacing(prompt: &str) -> String {
@@ -1943,6 +1974,11 @@ fn translate_model_schema(
             prompt_markers.image.is_some(),
             prompt_markers.video.is_some(),
             prompt_markers.audio.is_some(),
+        )
+        .with_prefer_english_anchor(
+            kind == GenerationKind::Video
+                && (prompt_markers == PromptSlotSyntax::picture_tag()
+                    || prompt_markers == PromptSlotSyntax::semantic_omit()),
         );
     for parameter in &provider_schema.parameters {
         if is_structural_parameter(&parameter.key) {
@@ -3563,15 +3599,30 @@ impl AppHandle {
         }
         let model = plan.params().get("model").unwrap_or_default().to_owned();
         let selection = MediaSelection::new(provider.provider_id().to_owned(), model);
-        let rendered = providers::render_generation(&provider_schema, selection, neutral).map_err(
-            |failure| {
+        let mut rendered = providers::render_generation(&provider_schema, selection, neutral)
+            .map_err(|failure| {
                 failure
                     .diagnostics()
                     .first()
                     .map(schema_failure)
                     .unwrap_or_else(|| app_error("model_unavailable"))
-            },
-        )?;
+            })?;
+        if omits_visual_markers(&provider_schema)
+            && plan
+                .prompt()
+                .iter()
+                .any(|part| matches!(part, PromptPart::Slot(_)))
+        {
+            match &mut rendered.request {
+                providers::MediaRequest::Image(request) => {
+                    request.prompt = clean_omitted_markers(&request.prompt);
+                }
+                providers::MediaRequest::Video(request) => {
+                    request.prompt = clean_omitted_markers(&request.prompt);
+                }
+                _ => {}
+            }
+        }
         Ok(SemanticProviderRequest::Media {
             request: rendered.request,
             identity: ready.provider().clone(),
@@ -4131,6 +4182,7 @@ fn frame_selector(
                 SelectorValue::Name
                 | SelectorValue::Summary
                 | SelectorValue::Desc
+                | SelectorValue::Anchor
                 | SelectorValue::Output
                 | SelectorValue::Unknown,
             )
@@ -4143,7 +4195,10 @@ fn frame_selector(
 
 #[cfg(test)]
 mod tests {
-    use super::{explicit_creative_override, provider_schema_digest, select_reference_video_frame};
+    use super::{
+        clean_omitted_markers, explicit_creative_override, omits_visual_markers,
+        provider_schema_digest, select_reference_video_frame, translate_model_schema,
+    };
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
@@ -4153,7 +4208,7 @@ mod tests {
     };
     use media::playback::PixelSize;
     use project_model::{
-        FrameIndex, RatioBasisPoints, SelectorValue, TimeMilliseconds,
+        FrameIndex, GenerationKind, RatioBasisPoints, SelectorValue, TimeMilliseconds,
     };
     use providers::{
         CreativeField, ExclusiveRolePair, InputRoleSpec, MediaType, ModelParameterSchema,
@@ -4343,6 +4398,63 @@ mod tests {
             .clone()
             .with_prompt_slot_syntax(PromptSlotSyntax::qwen_image_tag());
         assert_ne!(base, provider_schema_digest(&changed));
+    }
+
+    #[test]
+    fn omitted_markers_leave_no_stray_spaces_and_keep_line_breaks() {
+        assert_eq!(
+            clean_omitted_markers(
+                " A woman  walks , then stops . \n\n( a grey coat ) Really ?  Yes !\n\tEnd ; done : ok "
+            ),
+            "A woman walks, then stops.\n\n(a grey coat) Really? Yes!\nEnd; done: ok"
+        );
+        assert_eq!(clean_omitted_markers("她  走 ，停下。"), "她 走 ，停下。");
+    }
+
+    #[test]
+    fn omitted_marker_cleanup_applies_only_to_visual_semantic_omit_models() {
+        let schema = |model: &str, media_type| {
+            ModelParameterSchema::new("fake", model, "fake", media_type)
+        };
+        assert!(omits_visual_markers(&schema("gemini-omni", MediaType::Video)));
+        assert!(!omits_visual_markers(&schema("minimax-h3", MediaType::Video)));
+        assert!(!omits_visual_markers(&schema("kling", MediaType::Video)));
+        assert!(!omits_visual_markers(&schema("image-model", MediaType::Image)));
+        assert!(!omits_visual_markers(&schema("voice-model", MediaType::Audio)));
+    }
+
+    #[test]
+    fn english_body_video_models_prefer_the_english_anchor() {
+        let prefers = |model: &str, media_type, kind| {
+            translate_model_schema(
+                &ModelParameterSchema::new("fake", model, "fake", media_type),
+                kind,
+            )
+            .ok()
+            .map(|schema| schema.prefer_english_anchor())
+        };
+        for model in ["minimax-h3", "hailuo-2.3", "gemini-omni", "veo-3.1"] {
+            assert_eq!(
+                prefers(model, MediaType::Video, GenerationKind::Video),
+                Some(true),
+                "{model}"
+            );
+        }
+        for model in ["kling-v3", "seedance-2.0"] {
+            assert_eq!(
+                prefers(model, MediaType::Video, GenerationKind::Video),
+                Some(false),
+                "{model}"
+            );
+        }
+        assert_eq!(
+            prefers("image-model", MediaType::Image, GenerationKind::Image),
+            Some(false)
+        );
+        assert_eq!(
+            prefers("voice-model", MediaType::Audio, GenerationKind::Audio),
+            Some(false)
+        );
     }
 
     #[test]

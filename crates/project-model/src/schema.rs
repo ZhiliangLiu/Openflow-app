@@ -163,6 +163,7 @@ pub struct Variant {
     name: String,
     aliases: Vec<String>,
     description: String,
+    anchors: BTreeMap<String, String>,
     media: Vec<MediaBinding>,
 }
 
@@ -173,6 +174,7 @@ impl Variant {
             name: name.into(),
             aliases: Vec::new(),
             description: String::new(),
+            anchors: BTreeMap::new(),
             media: Vec::new(),
         }
     }
@@ -191,6 +193,11 @@ impl Variant {
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+
+    pub fn with_anchor(mut self, lang: impl Into<String>, text: impl Into<String>) -> Self {
+        self.anchors.insert(lang.into(), text.into());
         self
     }
 
@@ -213,6 +220,17 @@ impl Variant {
 
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    pub fn anchor(&self, lang: &str) -> Option<&str> {
+        self.anchors
+            .get(lang)
+            .map(String::as_str)
+            .filter(|text| !text.trim().is_empty())
+    }
+
+    pub fn english_anchor(&self) -> Option<&str> {
+        self.anchor("en")
     }
 
     pub fn media(&self) -> &[MediaBinding] {
@@ -510,6 +528,11 @@ fn write_variant(writer: &mut XmlWriter, variant: &Variant) {
         writer.text_element(2, "alias", alias);
     }
     writer.text_element(2, "desc", &variant.description);
+    for lang in variant.anchors.keys() {
+        if let Some(text) = variant.anchor(lang) {
+            writer.attributed_text_element(2, "anchor", &[("lang", lang.as_str())], text);
+        }
+    }
     for media in &variant.media {
         let mut attributes = vec![("id", media.id.as_str()), ("src", media.source.as_str())];
         if let Some(name) = &media.name {
@@ -914,6 +937,24 @@ impl XmlWriter {
             self.text.push_str(" />\n");
             return;
         }
+        self.text.push_str(&escape_xml_text(value));
+        self.text.push_str("</");
+        self.text.push_str(name);
+        self.text.push_str(">\n");
+    }
+
+    fn attributed_text_element(
+        &mut self,
+        depth: usize,
+        name: &str,
+        attributes: &[(&str, &str)],
+        value: &str,
+    ) {
+        self.indent(depth);
+        self.text.push('<');
+        self.text.push_str(name);
+        self.write_attributes(attributes);
+        self.text.push('>');
         self.text.push_str(&escape_xml_text(value));
         self.text.push_str("</");
         self.text.push_str(name);
@@ -1370,7 +1411,7 @@ fn inside_text_field(text: &str, index: usize) -> bool {
         .chars()
         .take_while(|character| character.is_ascii_alphanumeric() || *character == '-')
         .collect();
-    matches!(name.as_str(), "prompt" | "desc")
+    matches!(name.as_str(), "prompt" | "desc" | "anchor")
 }
 
 fn start_tag_range(source: &str, element: Node<'_, '_>) -> Range<usize> {
@@ -1570,6 +1611,14 @@ fn element_text(
         );
         return None;
     }
+    plain_text(element, field, context)
+}
+
+fn plain_text(
+    element: Node<'_, '_>,
+    field: &str,
+    context: &mut ParseContext<'_>,
+) -> Option<String> {
     let mut value = String::new();
     let mut plain = true;
     for child in element.children() {
@@ -2389,6 +2438,7 @@ fn parse_variant(
 
     let mut description = None;
     let mut description_range = None;
+    let mut anchors = BTreeMap::new();
     let mut media_values = Vec::new();
     for child in element.children().filter(|child| child.is_element()) {
         match child.tag_name().name() {
@@ -2408,6 +2458,7 @@ fn parse_variant(
                     description_range = Some(child.range());
                 }
             }
+            "anchor" => parse_anchor(child, text, &mut anchors, context),
             "media" => {
                 if let Some(media) = parse_media(child, text, context) {
                     media_values.push(media);
@@ -2418,7 +2469,7 @@ fn parse_variant(
                     DiagnosticCode::INVALID_XML,
                     child.range(),
                     Some("variant"),
-                    Some("alias|desc|media"),
+                    Some("alias|desc|anchor|media"),
                 );
             }
         }
@@ -2458,9 +2509,46 @@ fn parse_variant(
         name,
         aliases: alias_values(&aliases),
         description,
+        anchors,
         media: media_values.into_iter().map(|media| media.media).collect(),
     };
     Some(ParsedVariant { variant, id_range })
+}
+
+fn parse_anchor(
+    element: Node<'_, '_>,
+    text: &str,
+    anchors: &mut BTreeMap<String, String>,
+    context: &mut ParseContext<'_>,
+) {
+    let attributes = collect_attributes(element, &["lang"], "variant.anchor", context);
+    let lang = required_attribute(
+        &attributes,
+        "lang",
+        "variant.anchor.lang",
+        text,
+        element,
+        context,
+    );
+    let value = plain_text(element, "variant.anchor", context);
+    let Some(lang) = lang else {
+        return;
+    };
+    let name = lang.value().trim();
+    let expected = if name.is_empty() {
+        "non-empty-lang"
+    } else if anchors.contains_key(name) {
+        "unique-lang"
+    } else {
+        anchors.insert(name.to_owned(), value.unwrap_or_default());
+        return;
+    };
+    context.error(
+        DiagnosticCode::INVALID_XML,
+        lang.range_value(),
+        Some("variant.anchor.lang"),
+        Some(expected),
+    );
 }
 
 struct ParsedMedia {

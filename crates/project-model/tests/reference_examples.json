@@ -253,6 +253,27 @@
       }
     },
     {
+      "name": "conformance_variant_anchor",
+      "input": "@{linxiao/default#anchor}",
+      "valid": true,
+      "span": [
+        0,
+        25
+      ],
+      "canonical": "@{linxiao/default#anchor}",
+      "root": "linxiao",
+      "members": [
+        "default"
+      ],
+      "selector": {
+        "form": "anchor",
+        "keyword_span": [
+          18,
+          24
+        ]
+      }
+    },
+    {
       "name": "conformance_node_output",
       "input": "@{shot01#output}",
       "valid": true,
