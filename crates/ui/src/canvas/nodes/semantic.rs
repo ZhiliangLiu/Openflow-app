@@ -7153,7 +7153,8 @@ impl SemanticCanvasPanel {
                 }
             }
             GraphEvent::NodeClicked(node) => {
-                let started = self.perf.take_press();
+                let started = Instant::now();
+                self.perf.take_press();
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
@@ -7179,9 +7180,7 @@ impl SemanticCanvasPanel {
                     return;
                 };
                 cx.emit(SemanticCanvasEvent::OpenInspector(target));
-                if let Some(started) = started {
-                    self.log_interaction(InteractionKind::Inspector, started, 1, window, cx);
-                }
+                self.log_interaction(InteractionKind::Inspector, started, 1, window, cx);
             }
             GraphEvent::NodeActivated(node) => {
                 let started = self.perf.take_press();
@@ -8448,6 +8447,8 @@ fn semantic_generation_video_frame(
     let presentation = poster.as_ref().map(frame_presentation);
     let state = if presentation.is_some() {
         MediaState::Ready
+    } else if extraction.read(cx).poster_failed(&item) {
+        MediaState::PosterUnavailable
     } else {
         MediaState::Loading
     };
@@ -8584,20 +8585,7 @@ fn semantic_generation_frame(
     let mut measurement = None;
     if let Some(item) = result {
         let cached = cache.read(cx).best_contained(&item);
-        let state = if crate::canvas::perf::detailed() {
-            let probe = ThumbnailRequest::new(
-                item.clone(),
-                gpui_kit::size(px(1.0), px(1.0)),
-                1.0,
-                MediaFit::Contain,
-                DecodeTier::Thumbnail,
-            );
-            cache.read(cx).presentation(&probe).state().clone()
-        } else if cached.is_some() {
-            MediaState::Ready
-        } else {
-            MediaState::Loading
-        };
+        let state = cache.read(cx).state(&item);
         perf.record_thumbnail(&item, cached.as_ref(), &state);
         let presentation = cached.map(ThumbnailPresentation::instant);
         frame = frame.result(
@@ -8659,20 +8647,7 @@ fn semantic_thumbnail(
 ) -> AnyElement {
     let scale = window.scale_factor();
     let cached = cache.read(cx).best_contained(&item);
-    let state = if crate::canvas::perf::detailed() {
-        let probe = ThumbnailRequest::new(
-            item.clone(),
-            gpui_kit::size(px(1.0), px(1.0)),
-            1.0,
-            fit,
-            DecodeTier::Thumbnail,
-        );
-        cache.read(cx).presentation(&probe).state().clone()
-    } else if cached.is_some() {
-        MediaState::Ready
-    } else {
-        MediaState::Loading
-    };
+    let state = cache.read(cx).state(&item);
     perf.record_thumbnail(&item, cached.as_ref(), &state);
     let presentation = cached.map(ThumbnailPresentation::instant);
     let frame = MediaFrame::new(item.id().clone(), item.source().clone())
