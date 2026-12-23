@@ -834,7 +834,7 @@ impl RuntimeInner {
                                 )
                                 .await?;
                             let measured = v15_measured_base_tokens(state, selection);
-                            let cooldown = built.effective_estimated.max(measured);
+                            let cooldown = built.base_estimated.max(measured);
                             run_v15.compaction_cooldown = Some((cooldown, turn_index));
                             request = finalize_v15_request_output(
                                 built.request,
@@ -974,6 +974,7 @@ impl RuntimeInner {
                             plugin_id: source_plugin.id.clone(),
                             attempt: source_attempt,
                         });
+                        logical.sent = false;
                         return Ok(fallback_turn);
                     }
                     Err(reason) => {
@@ -1272,8 +1273,10 @@ impl RuntimeInner {
         let mut events = Vec::new();
         for decision in decisions {
             let mut reason = decision.reason.clone();
-            if decision.decision == "retry" && reason.is_none() {
-                reason = refusal_reason.clone();
+            if decision.decision == "retry"
+                && let Some(refusal) = refusal_reason.as_ref()
+            {
+                reason = Some(refusal.clone());
             }
             events.push(PluginAuditEvent::PluginStreamDecision {
                 request_id: identity.request_id.clone(),
@@ -2511,6 +2514,12 @@ impl RuntimeInner {
             "stopReason".to_owned(),
             Value::String(stop_reason.to_owned()),
         );
+        if failed || turn.reason.is_none() {
+            message.insert(
+                "errorMessage".to_owned(),
+                Value::String("模型请求失败".to_owned()),
+            );
+        }
         if let Some(meta) = &plugin_replayed {
             message.insert(
                 crate::plugin_audit::PLUGIN_REPLAY_METADATA_KEY.to_owned(),

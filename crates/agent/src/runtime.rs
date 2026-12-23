@@ -3753,6 +3753,7 @@ impl RuntimeInner {
             let cooling = v15_compaction_cooling_usize(run_v15, turn_index, threshold_estimate);
             if threshold_estimate >= budget.compact_at
                 && !logical.compact_done
+                && !logical.pre_turn_disabled
                 && !cooling
                 && !compaction_paused
             {

@@ -2759,6 +2759,9 @@ impl RuntimeInner {
             let extension = match result {
                 Ok(Ok(extension)) => extension,
                 Ok(Err(error)) => {
+                    if matches!(&error, AgentError::Cancelled) {
+                        return Err(AgentError::Cancelled);
+                    }
                     let reason = error.to_string();
                     record_request_dropped(
                         audit,
@@ -2928,7 +2931,9 @@ impl RuntimeInner {
             for transaction in &transactions {
                 if !transaction.parameters.is_empty() {
                     param_groups.push(transaction.parameters.clone());
-                    param_submitters.push(transaction.meta.plugin.clone());
+                    for _ in &transaction.parameters {
+                        param_submitters.push(transaction.meta.plugin.clone());
+                    }
                 }
             }
             let preview = working_view.project_to_text_request(
@@ -3041,7 +3046,7 @@ impl RuntimeInner {
                 reinterpolate_prompt_v1_5(&mut assembled, effective_interpolator.as_ref());
                 continue;
             }
-            if over_budget {
+            if over_budget || limits_invalid {
                 if assembled.has_v1_4_mixed_parts {
                     let drops = drop_mixed_v1_4_parts(&mut assembled);
                     for drop in &drops {
@@ -3078,9 +3083,6 @@ impl RuntimeInner {
                 final_param_result = Some(param_result);
                 final_effective_estimated = effective_estimated;
                 break;
-            }
-            if limits_invalid {
-                return Err(AgentError::ContextOverflow);
             }
         }
         let final_request = final_request.ok_or(AgentError::ContextOverflow)?;
