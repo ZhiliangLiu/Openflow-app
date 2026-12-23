@@ -11,7 +11,7 @@ the app only after a rebuild.
 
 The system prompt carries only the catalog entry: `name`, `display_name`, `description` and `location`
 ([`crates/agent/src/context.rs`](../../crates/agent/src/context.rs)). The body loads on demand through `read_skill`
-([`crates/app/src/adapters/skill_tools.rs`](../../crates/app/src/adapters/skill_tools.rs)), which accepts up to eight
+([`crates/app/src/adapters/skill_tools.rs`](../../crates/app/src/adapters/skill_tools.rs)), which accepts one or more
 names, or one name with one relative `reference` path owned by that skill. A built-in reference resolves only when it is
 listed in `BUILTIN_SKILL_REFERENCES` ([`builtin_assets.rs`](../../crates/app/src/builtin_assets.rs)); links do not
 discover files. Prompt-help injects the full `image-prompting` or `video-prompting` body into every context pack

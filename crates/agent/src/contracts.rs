@@ -3282,10 +3282,8 @@ pub enum AgentError {
     PlanInvalid,
     #[error("run failed")]
     RunFailed,
-    #[error("maximum turn limit reached")]
-    TurnLimitReached,
-    #[error("repeated failing tool loop detected")]
-    ToolLoopDetected,
+    #[error("model output was truncated repeatedly")]
+    OutputTruncated,
     #[error("compaction failed")]
     CompactionFailed,
     #[error("reasoning effort is not supported")]
@@ -3349,8 +3347,7 @@ impl AgentError {
             Self::GoalConflict => "agent.goal_conflict",
             Self::PlanInvalid => "agent.plan_invalid",
             Self::RunFailed => "agent.run_failed",
-            Self::TurnLimitReached => "agent.turn_limit_reached",
-            Self::ToolLoopDetected => "agent.tool_loop_detected",
+            Self::OutputTruncated => "agent.output_truncated",
             Self::CompactionFailed => "agent.compaction_failed",
             Self::UnsupportedReasoningEffort => "agent.unsupported_reasoning_effort",
             Self::MentionInvalid => "agent.mention_invalid",
@@ -3504,8 +3501,7 @@ mod tests {
             AgentError::GoalConflict,
             AgentError::PlanInvalid,
             AgentError::RunFailed,
-            AgentError::TurnLimitReached,
-            AgentError::ToolLoopDetected,
+            AgentError::OutputTruncated,
             AgentError::CompactionFailed,
             AgentError::UnsupportedReasoningEffort,
             AgentError::MentionInvalid,

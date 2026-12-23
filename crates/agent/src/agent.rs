@@ -88,7 +88,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.run_failed",
     "agent.run_interrupted",
     "agent.run_limited",
-    "agent.run_reached_maximum_turn_limit",
     "agent.run_result_unknown",
     "agent.run_started",
     "agent.sandbox_cleanup_failed",

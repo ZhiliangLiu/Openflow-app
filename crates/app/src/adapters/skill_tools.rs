@@ -9,8 +9,6 @@ use serde_json::{Value, json};
 use crate::adapters::skill_catalog::read_skill_content;
 use crate::{AppHandle, PortFuture, Shared};
 
-const MAX_BATCH_SKILLS: usize = 8;
-
 pub(crate) struct ReadSkillTool {
     handle: Weak<Shared>,
 }
@@ -32,8 +30,7 @@ impl Tool for ReadSkillTool {
                     "names": {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1 },
-                        "minItems": 1,
-                        "maxItems": MAX_BATCH_SKILLS
+                        "minItems": 1
                     },
                     "reference": {
                         "type": "string",
@@ -59,7 +56,7 @@ impl Tool for ReadSkillTool {
                 .get("names")
                 .and_then(Value::as_array)
                 .ok_or_else(|| ToolError::InvalidArguments("names".to_owned()))?;
-            if names.is_empty() || names.len() > MAX_BATCH_SKILLS {
+            if names.is_empty() {
                 return Err(ToolError::InvalidArguments("names".to_owned()));
             }
             let mut requested = Vec::with_capacity(names.len());
@@ -124,8 +121,6 @@ impl Tool for ReadSkillTool {
     }
 }
 
-const MAX_BATCH_TEMPLATES: usize = 8;
-
 pub(crate) struct ReadTemplateTool {
     handle: Weak<Shared>,
 }
@@ -147,8 +142,7 @@ impl Tool for ReadTemplateTool {
                     "ids": {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1 },
-                        "minItems": 1,
-                        "maxItems": MAX_BATCH_TEMPLATES
+                        "minItems": 1
                     }
                 },
                 "required": ["ids"],
@@ -170,7 +164,7 @@ impl Tool for ReadTemplateTool {
                 .get("ids")
                 .and_then(Value::as_array)
                 .ok_or_else(|| ToolError::InvalidArguments("ids".to_owned()))?;
-            if ids.is_empty() || ids.len() > MAX_BATCH_TEMPLATES {
+            if ids.is_empty() {
                 return Err(ToolError::InvalidArguments("ids".to_owned()));
             }
             let mut requested = Vec::with_capacity(ids.len());

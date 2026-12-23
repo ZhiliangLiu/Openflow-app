@@ -3190,135 +3190,82 @@ async fn rewind_keeps_the_branch_when_the_replacement_attachment_fails() {
     );
 }
 
-#[tokio::test]
-async fn turn_limit_returns_limited_turn_limit_reached_and_publishes_error_event() {
-    struct YieldingCountingTool {
-        calls: Arc<AtomicU64>,
+fn tool_turn(index: usize, name: &str, reason: providers::FinishReason) -> Vec<providers::TextEvent> {
+    vec![
+        providers::TextEvent::ToolCallStarted {
+            block_id: format!("block-call-{index}"),
+            call_id: format!("call-{index}"),
+            name: name.to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: format!("block-call-{index}"),
+            call_id: format!("call-{index}"),
+            arguments: json!({}),
+        },
+        providers::TextEvent::Finished { reason },
+    ]
+}
+
+struct CountingFailure {
+    calls: Arc<AtomicU64>,
+}
+
+impl Tool for CountingFailure {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new("failing", "Fail", json!({"type": "object", "properties": {}}))
     }
 
-    impl Tool for YieldingCountingTool {
-        fn definition(&self) -> ToolDefinition {
-            ToolDefinition::new(
-                "echo",
-                "Echo text",
-                json!({
-                    "type": "object",
-                    "properties": {"text": {"type": "string"}},
-                    "required": ["text"],
-                    "additionalProperties": false
-                }),
-            )
-        }
-
-        fn execute(
-            &self,
-            call: ToolInvocation,
-            _context: ToolContext,
-        ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
-            let calls = self.calls.clone();
-            Box::pin(async move {
-                calls.fetch_add(1, Ordering::SeqCst);
-                tokio::task::yield_now().await;
-                Ok(ToolOutput::text(
-                    call.arguments
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("ok")
-                        .to_owned(),
-                ))
-            })
-        }
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(ToolOutput::failure("boom")) })
     }
+}
 
+async fn run_scripted_turns(
+    turns: Vec<Vec<providers::TextEvent>>,
+) -> (RunOutcome, u64) {
     let calls = Arc::new(AtomicU64::new(0));
-    let turns = (0..64)
-        .map(|index| {
-            vec![
-                providers::TextEvent::ToolCallStarted {
-                    block_id: format!("block-call-{index}"),
-                    call_id: format!("call-{index}"),
-                    name: "echo".to_owned(),
-                },
-                providers::TextEvent::ToolCallFinished {
-                    block_id: format!("block-call-{index}"),
-                    call_id: format!("call-{index}"),
-                    arguments: json!({"text": format!("step-{index}")}),
-                },
-                providers::TextEvent::Finished {
-                    reason: providers::FinishReason::ToolCalls,
-                },
-            ]
-        })
-        .collect::<Vec<_>>();
-    let model = Arc::new(ScriptedModel::new(turns));
     let runtime = AgentRuntime::new(dependencies(
-        model,
-        vec![Arc::new(YieldingCountingTool {
+        Arc::new(ScriptedModel::new(turns)),
+        vec![Arc::new(CountingFailure {
             calls: calls.clone(),
         })],
     ))
     .unwrap();
     let session = runtime.open_session(workspace(), None).await.unwrap();
-    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
-    let handle = match runtime
-        .send(
-            &session,
-            UserMessage::new("keep working"),
-            RunOptions::new(selection()),
-        )
-        .await
-        .unwrap()
-    {
-        SendOutcome::Prepared(handle) => handle,
-        _ => panic!("unexpected send outcome"),
-    };
-    let collector = tokio::spawn(async move {
-        let mut collected = Vec::new();
-        while let Some(delivery) = events.next().await {
-            if let SessionDelivery::Event { event, .. } = delivery {
-                let done = matches!(event, AgentEvent::Done { .. });
-                collected.push(event);
-                if done {
-                    break;
-                }
-            }
-        }
-        collected
-    });
-    handle.start().unwrap();
-    let outcome = handle.completion().await;
-    let received = collector.await.unwrap();
-    assert_eq!(outcome, RunOutcome::Limited(AgentError::TurnLimitReached));
-    assert_eq!(calls.load(Ordering::SeqCst), 64);
-
-    let mut saw_turn_limit_error = false;
-    let mut saw_done_limited = false;
-    for event in received {
-        match event {
-            AgentEvent::Error { error }
-                if error.code().as_str() == "agent.turn_limit_reached" =>
-            {
-                saw_turn_limit_error = true;
-            }
-            AgentEvent::Done {
-                outcome: RunOutcome::Limited(AgentError::TurnLimitReached),
-                ..
-            } => {
-                saw_done_limited = true;
-            }
-            _ => {}
-        }
-    }
-    assert!(saw_turn_limit_error);
-    assert!(saw_done_limited);
-
-    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    assert_eq!(
-        snapshot.terminal,
-        Some(RunOutcome::Limited(AgentError::TurnLimitReached))
-    );
+    let handle = start_send(&runtime, &session, "keep working").await;
+    (handle.completion().await, calls.load(Ordering::SeqCst))
 }
 
+#[tokio::test]
+async fn long_runs_and_repeated_failures_continue_until_the_model_stops() {
+    let mut turns = (0..70)
+        .map(|index| tool_turn(index, "failing", providers::FinishReason::ToolCalls))
+        .collect::<Vec<_>>();
+    turns.push(reply_events("done", "finished"));
+    let (outcome, calls) = run_scripted_turns(turns).await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(calls, 70);
+}
+
+#[tokio::test]
+async fn truncated_output_skips_its_calls_and_stops_after_three_in_a_row() {
+    let truncated = |index| tool_turn(index, "failing", providers::FinishReason::Length);
+    let (outcome, calls) = run_scripted_turns(vec![
+        truncated(0),
+        truncated(1),
+        reply_events("done", "finished"),
+    ])
+    .await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(calls, 0);
+    let (outcome, _) = run_scripted_turns((0..3).map(truncated).collect()).await;
+    assert_eq!(outcome, RunOutcome::Limited(AgentError::OutputTruncated));
+}
 
 struct RecordingToolProvider {
     tools: Vec<Arc<dyn Tool>>,
@@ -4625,50 +4572,15 @@ async fn after_assistant_skips_cancelled_compact_limited_and_unknown_runs() {
         1
     );
 
-    struct FailingTool;
-    impl Tool for FailingTool {
-        fn definition(&self) -> ToolDefinition {
-            ToolDefinition::new(
-                "failing",
-                "Fail",
-                json!({"type": "object", "properties": {}, "additionalProperties": false}),
-            )
-        }
-        fn execute(
-            &self,
-            _call: ToolInvocation,
-            _context: ToolContext,
-        ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
-            Box::pin(async { Ok(ToolOutput::failure("boom")) })
-        }
-    }
     let limited_turns = (0..3)
-        .map(|index| {
-            vec![
-                providers::TextEvent::TextDelta {
-                    block_id: format!("text-{index}"),
-                    text: "attempt".to_owned(),
-                },
-                providers::TextEvent::ToolCallStarted {
-                    block_id: format!("call-block-{index}"),
-                    call_id: format!("call-{index}"),
-                    name: "failing".to_owned(),
-                },
-                providers::TextEvent::ToolCallFinished {
-                    block_id: format!("call-block-{index}"),
-                    call_id: format!("call-{index}"),
-                    arguments: json!({}),
-                },
-                providers::TextEvent::Finished {
-                    reason: providers::FinishReason::ToolCalls,
-                },
-            ]
-        })
+        .map(|index| tool_turn(index, "failing", providers::FinishReason::Length))
         .collect::<Vec<_>>();
     let extensions = Arc::new(TestExtensions::default());
     let runtime = AgentRuntime::new(test_dependencies(
         Arc::new(ScriptedModel::new(limited_turns)),
-        vec![Arc::new(FailingTool)],
+        vec![Arc::new(CountingFailure {
+            calls: Arc::new(AtomicU64::new(0)),
+        })],
         Arc::new(MemorySessions::new()),
         &extensions,
     ))
@@ -4677,7 +4589,7 @@ async fn after_assistant_skips_cancelled_compact_limited_and_unknown_runs() {
     let handle = start_send(&runtime, &session, "limited").await;
     assert!(matches!(
         handle.completion().await,
-        RunOutcome::Limited(AgentError::ToolLoopDetected)
+        RunOutcome::Limited(AgentError::OutputTruncated)
     ));
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(

@@ -9436,7 +9436,7 @@ impl AgentPanel {
                 SharedString::from(t!("agent.retry.countdown", seconds = seconds).into_owned())
             },
         );
-        let action = if chat_error.error.code().as_str() == "agent.turn_limit_reached"
+        let action = if chat_error.error.code().as_str() == "agent.output_truncated"
             && !self.session_running
             && !self.session_readonly
         {
@@ -9805,7 +9805,7 @@ fn subagent_status_label(status: app::SubAgentStatus) -> SharedString {
 fn error_tone(error: &app::AppError) -> StatusTone {
     if matches!(
         error.code().as_str(),
-        "agent.turn_limit_reached" | "agent.tool_loop_detected" | "agent.tool_result_unknown"
+        "agent.output_truncated" | "agent.tool_result_unknown"
     ) {
         return StatusTone::Warning;
     }
@@ -11719,8 +11719,7 @@ mod tests {
         for code in [
             "providers.network",
             "providers.rate_limited",
-            "agent.turn_limit_reached",
-            "agent.tool_loop_detected",
+            "agent.output_truncated",
             "agent.tool_result_unknown",
         ] {
             let error = AppError::builder(app::ErrorCode::from_static(code)).build();
@@ -14003,13 +14002,8 @@ mod tests {
         });
         let cases = [
             (
-                app::RunOutcome::Limited(app::AgentError::TurnLimitReached),
-                "agent.turn_limit_reached",
-                StatusTone::Warning,
-            ),
-            (
-                app::RunOutcome::Limited(app::AgentError::ToolLoopDetected),
-                "agent.tool_loop_detected",
+                app::RunOutcome::Limited(app::AgentError::OutputTruncated),
+                "agent.output_truncated",
                 StatusTone::Warning,
             ),
             (

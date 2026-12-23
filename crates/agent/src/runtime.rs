@@ -50,10 +50,8 @@ use crate::session::{
     CompactionAnchor, SessionDocument, SessionEntry, SubAgentRecord, new_session_document, now_iso,
 };
 
-const MAX_TURNS_PER_RUN: usize = 64;
-const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const COMPACTION_COOLDOWN_TURNS: usize = 3;
-const MAX_CONSECUTIVE_LENGTH_COMPACTIONS: u8 = 1;
+const MAX_CONSECUTIVE_TRUNCATED_OUTPUTS: u8 = 3;
 const MAX_CONSECUTIVE_COMPACTION_FAILURES: u64 = 3;
 const PROTECTED_TOOL_RESULTS: &[&str] = &[
     "exit_plan_mode",
@@ -3753,16 +3751,10 @@ impl RuntimeInner {
         goal_round: &mut Option<GoalRoundState>,
     ) -> RunOutcome {
         let mut turn_index = 0usize;
-        let mut consecutive_length_compactions: u8 = 0;
-        let mut last_failed_signature: Option<String> = None;
-        let mut repeated_failures: u8 = 0;
+        let mut truncated_outputs: u8 = 0;
         let mut compaction_cooldown: Option<(u64, usize)> = None;
         let mut run_v15 = RunV15State::new();
         loop {
-            if turn_index >= MAX_TURNS_PER_RUN {
-                logging::warn!(turns = turn_index, "agent.run_reached_maximum_turn_limit");
-                return RunOutcome::Limited(AgentError::TurnLimitReached);
-            }
             if cancel.is_cancelled() {
                 state
                     .streaming
@@ -3970,7 +3962,7 @@ impl RuntimeInner {
                 self.publish_stats(state, selection);
             }
             if !matches!(turn.reason, Some(providers::FinishReason::Length)) {
-                consecutive_length_compactions = 0;
+                truncated_outputs = 0;
             }
             if let Some(reason) = &turn.reason {
                 match reason {
@@ -3978,37 +3970,20 @@ impl RuntimeInner {
                         if turn.all_calls_complete() && !turn.calls.is_empty() =>
                     {
                         let task_id = logical.task_id(run_id);
-                        let (outcome, all_failed) = self
+                        if let Some(outcome) = self
                             .execute_tools(state, run_id, tools, &turn, cancel, &task_id)
-                            .await;
-                        if let Some(outcome) = outcome {
+                            .await
+                        {
                             return outcome;
-                        }
-                        if all_failed {
-                            let signature = turn_tool_signature(&turn.calls);
-                            if last_failed_signature.as_deref() == Some(signature.as_str()) {
-                                repeated_failures = repeated_failures.saturating_add(1);
-                            } else {
-                                last_failed_signature = Some(signature);
-                                repeated_failures = 1;
-                            }
-                            if repeated_failures >= MAX_REPEATED_TOOL_FAILURES {
-                                logging::warn!(
-                                    repeated_failures,
-                                    "agent.loop_guard_stopped_repeated_failing_tool_calls"
-                                );
-                                return RunOutcome::Limited(AgentError::ToolLoopDetected);
-                            }
-                        } else {
-                            last_failed_signature = None;
-                            repeated_failures = 0;
                         }
                         continue;
                     }
                     providers::FinishReason::Length => {
                         for call in &turn.calls {
                             let output =
-                                ToolOutput::failure("模型输出因长度限制被截断，工具调用未执行。");
+                                ToolOutput::failure(
+                                "模型输出因长度限制被截断，工具调用未执行。请减少单次输出的内容后重试。",
+                            );
                             if let Err(error) = self
                                 .persist_tool_result(state, call, &output, None, true, true, cancel)
                                 .await
@@ -4016,44 +3991,30 @@ impl RuntimeInner {
                                 return error_outcome(error);
                             }
                         }
-                        if consecutive_length_compactions < MAX_CONSECUTIVE_LENGTH_COMPACTIONS {
-                            let tokens_before = active_context_tokens(state);
-                            match self.compact_run(state, selection, None, None, cancel).await {
-                                Ok(Compaction::Compacted) => {
-                                    record_compaction_result(state, selection, true);
-                                    let tokens_after = active_context_tokens(state);
-                                    if tokens_after >= tokens_before {
-                                        return RunOutcome::Limited(AgentError::ContextOverflow);
-                                    }
-                                    let continuation_timestamp =
-                                        now_iso(self.dependencies.clock.as_ref());
-                                    if let Err(error) = self
-                                        .commit(state, |document| {
-                                            document.append_custom_message(
-                                                "openflowLengthContinuation",
-                                                "The previous response was truncated by the length limit and the context was compacted. Continue completing the unfinished task."
-                                                    .to_owned(),
-                                                false,
-                                                None,
-                                                &continuation_timestamp,
-                                            )?;
-                                            Ok(())
-                                        })
-                                        .await
-                                    {
-                                        return error_outcome(error);
-                                    }
-                                    consecutive_length_compactions =
-                                        consecutive_length_compactions.saturating_add(1);
-                                    continue;
-                                }
-                                Ok(Compaction::NothingToCompact | Compaction::Failed) => {
-                                    record_compaction_result(state, selection, false)
-                                }
-                                Err(error) => return error_outcome(error),
+                        truncated_outputs = truncated_outputs.saturating_add(1);
+                        if truncated_outputs >= MAX_CONSECUTIVE_TRUNCATED_OUTPUTS {
+                            return RunOutcome::Limited(AgentError::OutputTruncated);
+                        }
+                        if turn.calls.is_empty() {
+                            let timestamp = now_iso(self.dependencies.clock.as_ref());
+                            if let Err(error) = self
+                                .commit(state, |document| {
+                                    document.append_custom_message(
+                                        "openflowLengthContinuation",
+                                        "The previous response was cut off by the output length limit. Continue from where it stopped."
+                                            .to_owned(),
+                                        false,
+                                        None,
+                                        &timestamp,
+                                    )?;
+                                    Ok(())
+                                })
+                                .await
+                            {
+                                return error_outcome(error);
                             }
                         }
-                        return RunOutcome::Limited(AgentError::ContextOverflow);
+                        continue;
                     }
                     providers::FinishReason::ContentFilter => {
                         return RunOutcome::Failed(AgentError::RunFailed);
@@ -4615,10 +4576,9 @@ impl RuntimeInner {
         turn: &Turn,
         cancel: &types::CancellationToken,
         task_id: &str,
-    ) -> (Option<RunOutcome>, bool) {
+    ) -> Option<RunOutcome> {
         let plan_active = self.plan_active_for(state);
         let mut index = 0usize;
-        let mut all_failed = !turn.calls.is_empty();
         while index < turn.calls.len() {
             let mode = tools
                 .iter()
@@ -4645,11 +4605,6 @@ impl RuntimeInner {
                 let results = futures::future::join_all(futures).await;
                 let mut stop_outcome = None;
                 for (call, execution) in calls.iter().zip(results) {
-                    if let ToolExecution::Output { output, .. } = &execution
-                        && !output.failed
-                    {
-                        all_failed = false;
-                    }
                     if let Some(outcome) = self
                         .finish_tool_execution(state, call, execution, cancel)
                         .await
@@ -4669,18 +4624,13 @@ impl RuntimeInner {
                         )
                         .await;
                     }
-                    return (Some(outcome), all_failed);
+                    return Some(outcome);
                 }
             } else {
                 let call = &turn.calls[index];
                 let execution = self
                     .execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                     .await;
-                if let ToolExecution::Output { output, .. } = &execution
-                    && !output.failed
-                {
-                    all_failed = false;
-                }
                 index += 1;
                 if let Some(outcome) = self
                     .finish_tool_execution(state, call, execution, cancel)
@@ -4695,11 +4645,11 @@ impl RuntimeInner {
                         )
                         .await;
                     }
-                    return (Some(outcome), all_failed);
+                    return Some(outcome);
                 }
             }
         }
-        (None, all_failed)
+        None
     }
 
     #[expect(
@@ -4871,6 +4821,9 @@ impl RuntimeInner {
                 match definition.timeout {
                     Some(timeout) => match tokio::time::timeout(timeout, future).await {
                         Ok(result) => result,
+                        Err(_) if definition.access == ToolAccess::ReadOnly => {
+                            Err(ToolError::Failed("tool timed out".to_owned()))
+                        }
                         Err(_) => Err(ToolError::ResultUnknown("tool timed out".to_owned())),
                     },
                     None => future.await,
@@ -5430,7 +5383,15 @@ fn validate_arguments_at(schema: &Value, value: &Value, path: &str) -> Result<()
     if let Some(options) = object.get("enum").and_then(Value::as_array)
         && !options.iter().any(|option| option == value)
     {
-        return Err(format!("{} 不在允许的枚举内", argument_path(path)));
+        let allowed = options
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "{} 不在允许的枚举内，可选值：{allowed}",
+            argument_path(path)
+        ));
     }
     if let Some(number) = value.as_f64() {
         if let Some(minimum) = object.get("minimum").and_then(Value::as_f64)
@@ -6057,17 +6018,6 @@ pub(crate) fn record_compaction_result(
             window,
             compacted,
         );
-}
-
-fn active_context_tokens(state: &SessionState) -> u64 {
-    let loaded = state
-        .document
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let branch = loaded.document.branch();
-    let active = active_branch_slice(&loaded.document, &branch);
-    let pruned = pruned_entry_ids(&branch);
-    estimate_active_tokens(active, &pruned)
 }
 
 fn active_branch_slice<'a>(
@@ -7081,14 +7031,6 @@ fn error_outcome(error: AgentError) -> RunOutcome {
         AgentError::Cancelled => RunOutcome::Cancelled,
         other => RunOutcome::Failed(other),
     }
-}
-
-fn turn_tool_signature(calls: &[TurnCall]) -> String {
-    calls
-        .iter()
-        .map(|call| format!("{}:{}", call.name, call.arguments))
-        .collect::<Vec<_>>()
-        .join("|")
 }
 
 fn select_first_kept_entry(
