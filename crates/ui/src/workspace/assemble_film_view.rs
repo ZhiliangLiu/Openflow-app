@@ -109,6 +109,7 @@ pub enum AssembleFilmEvent {
     RenderNode(String),
     StartRender,
     CancelRender,
+    ExportSubtitles,
 }
 
 #[derive(Default)]
@@ -2377,6 +2378,18 @@ impl Render for AssembleFilmPanel {
             Some(tooltip) => preview_button.tooltip(tooltip.clone()),
             None => preview_button,
         };
+        let subtitles_button = action_button("assemble-film-subtitles", has_selection, cx)
+            .label(t!("assemble_film.action.export_subtitles").to_string())
+            .outline()
+            .flex_shrink_0()
+            .with_size(ControlSize::Small)
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(AssembleFilmEvent::ExportSubtitles);
+            }));
+        let subtitles_button = match disabled_tooltip.clone() {
+            Some(tooltip) => subtitles_button.tooltip(tooltip),
+            None => subtitles_button,
+        };
         let generate_button = action_button(
             "assemble-film-render",
             has_selection && !rendering,
@@ -2474,6 +2487,7 @@ impl Render for AssembleFilmPanel {
                                 )
                             })
                             .child(preview_button)
+                            .child(subtitles_button)
                             .child(generate_button),
                     ),
             )

@@ -69,6 +69,12 @@ If the duration of a clip cannot be read, the film is not rendered and Openflow 
 
 The project name is sanitized for use as a file name; if it contains no usable characters, the file name uses `film` instead. If a file with that name already exists, a numeric suffix such as `-2` is appended before `.mp4`. Rendering and preview preparation require FFmpeg and FFprobe. Openflow uses FFmpeg and FFprobe from your system PATH and, on macOS, also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`; if either tool is not found, `Generate video` stops with an `FFmpeg was not found` message, and `Preview` falls back to clip-by-clip playback with the `Install or set FFmpeg in Settings for seamless preview` alert and `Open settings` button. Cached previews still play when FFmpeg is unavailable.
 
+### Exporting Subtitles
+
+Click `Export Subtitles (.srt)` to save the dialogue of the selected clips next to the film, as `media/outputs/<project>-<timestamp>.srt`. A message shows the path. Lines come from the storyboard row with the same node ID (`speaker: line`, or quoted text) in the project's `docs/` folder; a clip without a row uses the dialogue in its video prompt. Sound notes are left out.
+
+Timing follows the trimmed clips and row durations and is an estimate, so check it against the film. If no dialogue is found, no file is written. If a clip's duration is unknown, reading it requires FFmpeg.
+
 If the current canvas has no video generation nodes, the panel shows the empty state `No video shots yet`.
 
 ---

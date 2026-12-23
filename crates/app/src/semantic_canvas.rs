@@ -8,9 +8,10 @@ use canvas::{
     MediaContent, MediaNodeKind, NodeId, NodeLayout, ViewPatch, Viewport,
 };
 use project_model::{
-    GenerationKind, NodeKey, SymbolId, SymbolRow, SymbolScope, Target, order_shot_symbols,
-    resolve_in_scope,
+    EntityKind, GenerationKind, InputRole, NodeKey, SelectorValue, SymbolId, SymbolRow,
+    SymbolScope, Target, order_shot_symbols, resolve_in_scope,
 };
+use providers::{ExclusiveRolePair, InputRoleSpec};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
@@ -23,7 +24,9 @@ use crate::platform_entry::{
 use crate::project_trash::{
     TrashReason, remove_trash_entry_directory, stage_paths_trash,
 };
-use crate::{AppError, AppHandle, SemanticSnapshot, app_error};
+use crate::{
+    AppError, AppHandle, SemanticGenerationNodeRequest, SemanticSnapshot, app_error,
+};
 
 const MAX_CANVAS_SCAN_ENTRIES: usize = 500;
 const MAX_CANVAS_BYTES: u64 = 2 * 1024 * 1024;
@@ -460,6 +463,13 @@ impl SeamEdge {
         match self {
             Self::First => project_model::SelectorValue::First,
             Self::Last => project_model::SelectorValue::Last,
+        }
+    }
+
+    fn input_role(self) -> InputRole {
+        match self {
+            Self::First => InputRole::FirstFrame,
+            Self::Last => InputRole::LastFrame,
         }
     }
 }
@@ -1558,6 +1568,139 @@ impl AppHandle {
             let receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
             Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn create_video_keyframes(
+        &self,
+        video: NodeKey,
+        keyframes: Vec<(SeamEdge, SemanticGenerationNodeRequest, canvas::Point)>,
+        cancel: CancellationToken,
+    ) -> Result<Vec<(NodeKey, Option<InputRole>)>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let epoch = keyframes
+                .first()
+                .map(|(_, request, _)| request.epoch().clone())
+                .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+            let schema = handle.semantic_node_schema_in_runtime(&video).await;
+            let limits = schema
+                .as_ref()
+                .map(|schema| (schema.input_roles(), schema.exclusive_role_groups()));
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let snapshot = semantic.snapshot();
+            let scope = video.scope();
+            let row = snapshot
+                .core()
+                .row_in_scope(scope, video.id().as_str())
+                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+            if row.generation_kind() != Some(GenerationKind::Video) || !row.members().is_empty() {
+                return Err(app_error("project_model.ref.selector_forbidden"));
+            }
+            let canvas_path = canvas_path_for_id(
+                canvas_id(scope).ok_or_else(|| app_error("app.invalid_path"))?,
+            )?;
+            let video_path = WorkspacePath::parse(row.file())?;
+            let (video_bytes, video_revision) =
+                workspace.read(&video_path, &cancel).await?.into_parts();
+            let source = String::from_utf8(video_bytes)
+                .map_err(|_| app_error("project_model.invalid_schema"))?;
+            let parsed = project_model::parse_generation_node(&source, video_revision.as_str());
+            let node = parsed
+                .value()
+                .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+            let references = keyframe_references(snapshot.core(), scope, node);
+            let mut bound = bound_visual_roles(snapshot.core(), scope, node);
+            let mut inputs = node.inputs().to_vec();
+            let mut occupied = [SymbolScope::Global, scope.clone()]
+                .iter()
+                .flat_map(|scope| snapshot.core().rows_in_scope(scope))
+                .filter(|row| row.members().is_empty())
+                .map(|row| row.root().clone())
+                .collect::<BTreeSet<_>>();
+            let mut patches = Vec::new();
+            let mut layouts = Vec::new();
+            let mut created = Vec::new();
+            for (edge, request, position) in keyframes {
+                if request.kind() != GenerationKind::Image || request.name().trim().is_empty() {
+                    return Err(app_error("app.semantic_transaction_invalid"));
+                }
+                let id = project_model::generate_id(
+                    request.name(),
+                    crate::semantic::generation_kind_prefix(GenerationKind::Image),
+                    &occupied,
+                );
+                occupied.insert(id.clone());
+                let prompt = [request.prompt(), &references.join(" ")]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let mut params = project_model::GenerationParams::new();
+                if let Some(ratio) = node
+                    .params()
+                    .get("aspect-ratio")
+                    .filter(|ratio| ratio.contains(':'))
+                {
+                    params = params.with_attribute("aspect-ratio", ratio);
+                }
+                let keyframe = project_model::GenerationNode::new(
+                    id.clone(),
+                    GenerationKind::Image,
+                    request.name().trim(),
+                    params,
+                    prompt,
+                );
+                patches.push(ProjectPatch::write(
+                    node_path_in(scope, &id)?,
+                    keyframe.to_xml().into_bytes(),
+                    None,
+                ));
+                let role = keyframe_role(edge, &bound, limits);
+                if let Some(role) = role {
+                    if role == InputRole::FirstFrame {
+                        inputs = with_replaced_frame_sequence(snapshot.core(), scope, inputs);
+                    }
+                    inputs = updated_inputs(&inputs, role, id.as_str());
+                    bound.push(role);
+                }
+                layouts.push(ViewPatch::SetLayout {
+                    layout: NodeLayout::new(NodeId::parse(id.as_str())?, position),
+                });
+                created.push((NodeKey::new(scope.clone(), id), role));
+            }
+            if created.iter().any(|(_, role)| role.is_some()) {
+                let (range, replacement) =
+                    inputs_replacement(&source, video_revision.as_str(), &inputs)?;
+                let expected_text = source
+                    .get(range.clone())
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?
+                    .to_owned();
+                patches.push(ProjectPatch::text(
+                    video_path,
+                    video_revision,
+                    range,
+                    expected_text,
+                    replacement,
+                ));
+            }
+            let (canvas_bytes, canvas_revision) =
+                workspace.read(&canvas_path, &cancel).await?.into_parts();
+            let document = parse_semantic_canvas(&canvas_bytes)?;
+            let (canvas_bytes, _) = encode_canvas_patches(&document, &layouts, &snapshot, scope)?;
+            patches.push(ProjectPatch::write(
+                canvas_path,
+                canvas_bytes,
+                Some(canvas_revision),
+            ));
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            handle.commit_locked(transaction, cancel).await?;
+            drop(lane);
+            Ok(created)
         })
         .await
     }
@@ -3244,6 +3387,187 @@ fn ensure_role_allowed(
     }
 }
 
+fn prompt_targets(prompt: &str) -> Vec<Target> {
+    let range = 0..prompt.len();
+    project_model::scan_references(prompt, std::slice::from_ref(&range))
+        .filter(|reference| reference.is_valid())
+        .filter_map(|reference| Target::parse(&reference.canonical()).ok())
+        .collect()
+}
+
+fn keyframe_references(
+    core: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    video: &project_model::GenerationNode,
+) -> Vec<String> {
+    let mut entities = Vec::new();
+    let mut previous = Vec::new();
+    let inputs = video
+        .inputs()
+        .iter()
+        .filter_map(|binding| {
+            let target = Target::parse(binding.target()).ok()?;
+            Some((InputRole::parse(binding.role()), target))
+        });
+    let inline = prompt_targets(video.prompt())
+        .into_iter()
+        .map(|target| (None, target));
+    for (role, target) in inputs.chain(inline) {
+        let Ok(resolved) = resolve_in_scope(core, scope, &target) else {
+            continue;
+        };
+        match resolved.entity_kind() {
+            Some(EntityKind::Voice) => {}
+            Some(_) => {
+                let image = target.clone().with_selector(SelectorValue::Image);
+                let selected = if resolve_in_scope(core, scope, &image).is_ok() {
+                    image
+                } else {
+                    target.with_selector(SelectorValue::Desc)
+                };
+                let reference = selected.as_braced();
+                if !entities.contains(&reference) {
+                    entities.push(reference);
+                }
+            }
+            None => {
+                let visual = resolved.media().is_some_and(|media| {
+                    media.media_type().is_image() || media.media_type().is_video()
+                });
+                let linked = matches!(role, Some(InputRole::Sequence | InputRole::FirstFrame));
+                if linked && visual && resolved.generation_kind() == Some(GenerationKind::Video) {
+                    let selector = target.selector().unwrap_or(SelectorValue::Last);
+                    let reference = target.with_selector(selector).as_braced();
+                    if !previous.contains(&reference) {
+                        previous.push(reference);
+                    }
+                }
+            }
+        }
+    }
+    entities.extend(previous);
+    entities
+}
+
+fn with_replaced_frame_sequence(
+    core: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    mut inputs: Vec<project_model::InputBinding>,
+) -> Vec<project_model::InputBinding> {
+    let role = |binding: &project_model::InputBinding| InputRole::parse(binding.role());
+    if inputs
+        .iter()
+        .any(|binding| role(binding) == Some(InputRole::Sequence))
+    {
+        return inputs;
+    }
+    let previous = inputs
+        .iter()
+        .filter(|binding| role(binding) == Some(InputRole::FirstFrame))
+        .filter_map(|binding| Target::parse(binding.target()).ok())
+        .find(|target| {
+            resolve_in_scope(core, scope, target)
+                .is_ok_and(|resolved| resolved.generation_kind() == Some(GenerationKind::Video))
+        })
+        .and_then(|target| target.root().cloned());
+    if let Some(previous) = previous {
+        inputs.push(project_model::InputBinding::new(
+            InputRole::Sequence.as_str(),
+            previous.as_str(),
+        ));
+    }
+    inputs
+}
+
+fn bound_visual_roles(
+    core: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    video: &project_model::GenerationNode,
+) -> Vec<InputRole> {
+    let mut roles = video
+        .inputs()
+        .iter()
+        .filter_map(|binding| InputRole::parse(binding.role()))
+        .collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    for target in prompt_targets(video.prompt()) {
+        if matches!(
+            target.selector(),
+            Some(
+                SelectorValue::Name
+                    | SelectorValue::Summary
+                    | SelectorValue::Desc
+                    | SelectorValue::Anchor
+            )
+        ) || !seen.insert(target.as_str().to_owned())
+        {
+            continue;
+        }
+        let Ok(resolved) = resolve_in_scope(core, scope, &target) else {
+            continue;
+        };
+        let kind = resolved.generation_kind();
+        let media_type = resolved.media().map(|media| media.media_type());
+        if media_type.is_some_and(|media_type| media_type.is_image())
+            || kind == Some(GenerationKind::Image)
+        {
+            roles.push(InputRole::ReferenceImage);
+        } else if media_type.is_some_and(|media_type| media_type.is_video())
+            || kind == Some(GenerationKind::Video)
+        {
+            roles.push(if selector_is_frame(target.selector()) {
+                InputRole::ReferenceImage
+            } else {
+                InputRole::ReferenceVideo
+            });
+        }
+    }
+    roles
+}
+
+fn keyframe_role(
+    edge: SeamEdge,
+    bound: &[InputRole],
+    limits: Option<(&[InputRoleSpec], &[ExclusiveRolePair])>,
+) -> Option<InputRole> {
+    let fits = |role: InputRole| {
+        let Some((specs, exclusive)) = limits else {
+            return role == InputRole::ReferenceImage
+                || !bound.iter().any(|bound| {
+                    matches!(
+                        bound,
+                        InputRole::ReferenceImage
+                            | InputRole::StyleReference
+                            | InputRole::ReferenceVideo
+                    )
+                });
+        };
+        let used = if role.is_single_value() {
+            0
+        } else {
+            bound.iter().filter(|bound| **bound == role).count()
+        };
+        let has_room = specs
+            .iter()
+            .any(|spec| spec.role.as_str() == role.as_str() && used < usize::from(spec.maximum));
+        let lists = |side: &[providers::ReferenceRole], role: InputRole| {
+            side.iter()
+                .any(|candidate| candidate.as_str() == role.as_str())
+        };
+        let taken = |side: &[providers::ReferenceRole]| {
+            bound.iter().any(|bound| lists(side, *bound))
+        };
+        has_room
+            && !exclusive.iter().any(|pair| {
+                (lists(&pair.left, role) && taken(&pair.right))
+                    || (lists(&pair.right, role) && taken(&pair.left))
+            })
+    };
+    [edge.input_role(), InputRole::ReferenceImage]
+        .into_iter()
+        .find(|role| fits(*role))
+}
+
 fn selector_is_frame(selector: Option<project_model::SelectorValue>) -> bool {
     matches!(
         selector,
@@ -3867,6 +4191,198 @@ mod tests {
             let text = read_text(&handle, "canvases/main/nodes/existing.xml").await;
             assert!(text.contains("role=\"first-frame\" target=\"opening\""));
         }
+    }
+
+    #[test]
+    fn keyframe_roles_never_mix_exclusive_inputs() {
+        use providers::ReferenceRole;
+        let specs = [
+            InputRoleSpec::single(ReferenceRole::FirstFrame),
+            InputRoleSpec::single(ReferenceRole::LastFrame),
+            InputRoleSpec::new(ReferenceRole::ReferenceImage, 2),
+        ];
+        let exclusive = [ExclusiveRolePair::new(
+            vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
+            vec![ReferenceRole::ReferenceImage],
+        )];
+        let no_pairs: &[ExclusiveRolePair] = &[];
+        let limits = Some((specs.as_slice(), exclusive.as_slice()));
+        let image = InputRole::ReferenceImage;
+        for (edge, bound, limits, expected) in [
+            (SeamEdge::First, vec![], limits, Some(InputRole::FirstFrame)),
+            (
+                SeamEdge::First,
+                vec![InputRole::FirstFrame, InputRole::Sequence],
+                limits,
+                Some(InputRole::FirstFrame),
+            ),
+            (
+                SeamEdge::Last,
+                vec![InputRole::FirstFrame],
+                limits,
+                Some(InputRole::LastFrame),
+            ),
+            (SeamEdge::First, vec![image], limits, Some(image)),
+            (SeamEdge::First, vec![image, image], limits, None),
+            (SeamEdge::Last, vec![InputRole::FirstFrame, image], limits, None),
+            (
+                SeamEdge::First,
+                vec![image],
+                Some((specs.as_slice(), no_pairs)),
+                Some(InputRole::FirstFrame),
+            ),
+            (SeamEdge::Last, vec![], None, Some(InputRole::LastFrame)),
+            (SeamEdge::Last, vec![image], None, Some(image)),
+        ] {
+            assert_eq!(
+                keyframe_role(edge, &bound, limits),
+                expected,
+                "{edge:?} {bound:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn locking_keyframes_creates_wires_and_undoes_in_one_step_without_generating() {
+        use crate::test_support::ScriptedMediaProvider;
+        use providers::{MediaType, ProviderDescriptor, ProviderModel, ProviderModelType, ReferenceRole};
+
+        let (harness, handle, _canvas) = start_project().await;
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1");
+        descriptor.models = vec![ProviderModel::new(
+            "video-preview",
+            "Video",
+            ProviderModelType::Video,
+        )];
+        descriptor.requires_secret = false;
+        let provider = Arc::new(
+            ScriptedMediaProvider::new(descriptor).with_input_roles(
+                "video-preview",
+                MediaType::Video,
+                &[
+                    ReferenceRole::FirstFrame,
+                    ReferenceRole::LastFrame,
+                    ReferenceRole::ReferenceImage,
+                ],
+            ),
+        );
+        harness.install_media_provider(provider.clone());
+        write_new(
+            &handle,
+            "entities/walker.xml",
+            "<entity id=\"walker\" kind=\"character\" name=\"Walker\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Grey coat</desc>\n    <media id=\"front\" src=\"media/imports/walker.png\" name=\"Front\" />\n  </variant>\n</entity>\n",
+        )
+        .await;
+        write_new(
+            &handle,
+            "entities/pier.xml",
+            "<entity id=\"pier\" kind=\"location\" name=\"Pier\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Wooden pier</desc>\n  </variant>\n</entity>\n",
+        )
+        .await;
+        let plain = video_node("plain", "").replace("Rain.", "Rain on @{pier#desc}.");
+        let cast = video_node("cast", "").replace("Rain.", "@{walker#image} @{walker#desc} walks.");
+        write_new(&handle, "canvases/main/nodes/plain.xml", &plain).await;
+        write_new(&handle, "canvases/main/nodes/cast.xml", &cast).await;
+        let follow = video_node(
+            "follow",
+            "\n  <inputs>\n    <ref role=\"first-frame\" target=\"plain#last\" />\n  </inputs>",
+        );
+        write_new(&handle, "canvases/main/nodes/follow.xml", &follow).await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let canvas_before = read_text(&handle, "canvases/main/canvas.json").await;
+        let key = |id: &str| {
+            NodeKey::new(
+                SymbolScope::Canvas(SymbolId::parse("main").expect("main")),
+                SymbolId::parse(id).expect("node"),
+            )
+        };
+        let epoch = handle.project_epoch().expect("epoch");
+        let draft = |edge, x| {
+            (
+                edge,
+                SemanticGenerationNodeRequest::new(
+                    epoch.clone(),
+                    "Keyframe",
+                    GenerationKind::Image,
+                )
+                .with_prompt("One still."),
+                canvas::Point::new(x, 0.0).expect("point"),
+            )
+        };
+
+        let both = handle
+            .create_video_keyframes(
+                key("plain"),
+                vec![draft(SeamEdge::First, -480.0), draft(SeamEdge::Last, -840.0)],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("lock both frames");
+        assert_eq!(
+            both.iter().map(|(_, role)| *role).collect::<Vec<_>>(),
+            [Some(InputRole::FirstFrame), Some(InputRole::LastFrame)]
+        );
+        assert_ne!(both[0].0, both[1].0);
+        let wired = read_text(&handle, "canvases/main/nodes/plain.xml").await;
+        let document = CanvasDocument::parse(
+            read_text(&handle, "canvases/main/canvas.json").await.as_bytes(),
+        )
+        .expect("canvas");
+        for ((created, _), role) in both.iter().zip(["first-frame", "last-frame"]) {
+            assert!(wired.contains(&format!("role=\"{role}\" target=\"{}\"", created.id())));
+            let card = NodeId::parse(created.id().as_str()).expect("card");
+            assert!(document.layout(&card).is_some());
+            let path = format!("canvases/main/nodes/{}.xml", created.id());
+            let keyframe = read_text(&handle, &path).await;
+            assert!(keyframe.starts_with("<image-gen"));
+            assert!(keyframe.contains("One still.\n\n@{pier#desc}"));
+        }
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("one undo step");
+        assert_eq!(read_text(&handle, "canvases/main/nodes/plain.xml").await, plain);
+        assert_eq!(read_text(&handle, "canvases/main/canvas.json").await, canvas_before);
+        for (created, _) in &both {
+            let path = node_path_in(created.scope(), created.id()).expect("path");
+            assert!(handle.read_project_file(&path).await.is_err());
+        }
+
+        let unwired = handle
+            .create_video_keyframes(
+                key("cast"),
+                vec![draft(SeamEdge::First, -480.0)],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("lock with a full reference slot");
+        assert_eq!(unwired[0].1, None);
+        assert_eq!(read_text(&handle, "canvases/main/nodes/cast.xml").await, cast);
+        let path = format!("canvases/main/nodes/{}.xml", unwired[0].0.id());
+        let keyframe = read_text(&handle, &path).await;
+        assert!(keyframe.contains("@{walker#image}"));
+        assert!(!keyframe.contains("@{walker#desc}"));
+
+        let followed = handle
+            .create_video_keyframes(
+                key("follow"),
+                vec![draft(SeamEdge::First, -480.0)],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("lock a linked shot");
+        let linked = read_text(&handle, "canvases/main/nodes/follow.xml").await;
+        assert!(linked.contains("role=\"sequence\" target=\"plain\""));
+        assert!(linked.contains(&format!(
+            "role=\"first-frame\" target=\"{}\"",
+            followed[0].0.id()
+        )));
+        assert!(!linked.contains("plain#last"));
+        assert!(provider.recorded_requests().is_empty());
     }
 
     #[tokio::test]

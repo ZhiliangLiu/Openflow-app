@@ -65,6 +65,15 @@ assemble_film.preview.ffmpeg_fallback:
 assemble_film.toast_saved:
   en: 'Film saved: %{path}'
   zh-CN: '成片已保存：%{path}'
+assemble_film.action.export_subtitles:
+  en: 'Export Subtitles (.srt)'
+  zh-CN: '导出字幕 (.srt)'
+assemble_film.subtitles_saved:
+  en: 'Subtitles saved: %{path}'
+  zh-CN: '字幕已保存：%{path}'
+assemble_film.subtitles_empty:
+  en: 'No dialogue found for the selected shots. Add spoken lines to the storyboard or the prompts.'
+  zh-CN: '所选镜头没有找到台词。请在分镜表或提示词中写入对白。'
 assemble_film.action.render:
   en: 'Render'
   zh-CN: '渲染'

@@ -30,7 +30,7 @@ use node_graph::{
     GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection, PortId,
     PortRef, PortSide, Selection, Viewport,
 };
-use project_model::{EntityKind, SelectorValue};
+use project_model::{EntityKind, InputRole, SelectorValue};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use theme::{AppTheme, Category, FocusRingPlacement, SharedAppTheme, TypographyRole};
@@ -2193,6 +2193,41 @@ pub enum SemanticCanvasEvent {
 
 impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
 
+const KEYFRAME_CARD_SIZE: (f64, f64) = (320.0, 240.0);
+const KEYFRAME_GAP: f64 = 160.0;
+
+fn is_video_shot(card: &SemanticCard) -> bool {
+    card.generation() == Some(SemanticGenerationCategory::Video)
+}
+
+fn keyframe_positions(
+    video: (f64, f64),
+    count: usize,
+    existing: &[(f64, f64, f64, f64)],
+) -> Vec<(f64, f64)> {
+    let (width, height) = KEYFRAME_CARD_SIZE;
+    let column_step = width + KEYFRAME_GAP / 2.0;
+    let row_step = app::MOUNT_ROW_STEP;
+    let rows = (0..count)
+        .map(|row| video.1 + row as f64 * row_step)
+        .collect::<Vec<_>>();
+    let is_free = |x: f64| {
+        rows.iter().all(|y| {
+            !existing.iter().any(|(left, top, other_width, other_height)| {
+                x < left + other_width
+                    && x + width > *left
+                    && *y < top + other_height
+                    && y + height > *top
+            })
+        })
+    };
+    let mut x = video.0 - KEYFRAME_GAP - width;
+    while !is_free(x) {
+        x -= column_step;
+    }
+    rows.into_iter().map(|y| (x, y)).collect()
+}
+
 pub struct SemanticCanvasActions {
     handle: AppHandle,
     path: WorkspacePath,
@@ -2346,6 +2381,16 @@ impl SemanticCanvasActions {
         let target = app::SemanticNodeTarget::canvas(self.path.clone());
         self.handle
             .create_generation_node(request, target, Some(mount), Default::default())
+            .await
+    }
+
+    pub async fn create_keyframes(
+        &self,
+        video: NodeKey,
+        keyframes: Vec<(app::SeamEdge, app::SemanticGenerationNodeRequest, Point)>,
+    ) -> Result<Vec<(NodeKey, Option<InputRole>)>, AppError> {
+        self.handle
+            .create_video_keyframes(video, keyframes, Default::default())
             .await
     }
 
@@ -3229,22 +3274,129 @@ impl SemanticCanvasPanel {
         changed
     }
 
-    fn seam_node(&self, cx: &App) -> Option<app::NodeKey> {
+    fn selected_video(&self) -> Option<&SemanticCard> {
         let [id] = self.selection.nodes() else {
             return None;
         };
-        let is_video = |card: &SemanticCard| {
-            card.generation() == Some(SemanticGenerationCategory::Video)
-        };
-        let cards = self.projection.cards();
-        let selected = cards
+        self.projection
+            .cards()
             .iter()
-            .find(|card| card.id().as_str() == id.as_str() && is_video(card))?;
-        if cards.iter().filter(|card| is_video(card)).count() < 2 {
+            .find(|card| card.id().as_str() == id.as_str() && is_video_shot(card))
+    }
+
+    fn keyframe_target(&self) -> Option<&SemanticCard> {
+        self.selected_video()
+            .filter(|card| !card.local_title_card() && !card.derived())
+    }
+
+    fn seam_node(&self, cx: &App) -> Option<app::NodeKey> {
+        let selected = self.selected_video()?;
+        let shots = self.projection.cards().iter().filter(|card| is_video_shot(card));
+        if shots.count() < 2 {
             return None;
         }
         let symbol = app::SymbolId::parse(selected.address()?).ok()?;
         Some(self.app_state.read(cx).node_key(&symbol))
+    }
+
+    fn lock_keyframes(&mut self, edges: &[app::SeamEdge], cx: &mut Context<Self>) {
+        let Some(video) = self.keyframe_target() else {
+            return;
+        };
+        let Some(symbol) = video
+            .address()
+            .and_then(|address| app::SymbolId::parse(address).ok())
+        else {
+            return;
+        };
+        let Some(scope) = crate::state::app_state::canvas_scope_for_path(&self.path) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        let existing = self
+            .projection
+            .cards()
+            .iter()
+            .map(|card| {
+                let graph_id = node_graph::NodeId::new(card.id().as_str().to_owned());
+                let (width, height) = self
+                    .node_sizes
+                    .get(&graph_id)
+                    .map(|(size, _)| *size)
+                    .or(card.size())
+                    .map_or(KEYFRAME_CARD_SIZE, |size| {
+                        (f64::from(size.width), f64::from(size.height))
+                    });
+                (card.position().x(), card.position().y(), width, height)
+            })
+            .collect::<Vec<_>>();
+        let video_position = (video.position().x(), video.position().y());
+        let title = video.title().to_owned();
+        let keyframes = edges
+            .iter()
+            .zip(keyframe_positions(video_position, edges.len(), &existing))
+            .filter_map(|(edge, (x, y))| {
+                let (name, prompt) = match edge {
+                    app::SeamEdge::First => (
+                        t!("canvas.semantic.keyframe.first_name", name = title.as_str()),
+                        t!("canvas.semantic.keyframe.first_prompt"),
+                    ),
+                    app::SeamEdge::Last => (
+                        t!("canvas.semantic.keyframe.last_name", name = title.as_str()),
+                        t!("canvas.semantic.keyframe.last_prompt"),
+                    ),
+                };
+                let request = app::SemanticGenerationNodeRequest::new(
+                    epoch.clone(),
+                    name,
+                    app::GenerationKind::Image,
+                )
+                .with_prompt(prompt);
+                Some((*edge, request, Point::new(x, y).ok()?))
+            })
+            .collect::<Vec<_>>();
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions
+                .create_keyframes(NodeKey::new(scope, symbol), keyframes)
+                .await;
+            if handle.project_epoch().ok() != Some(epoch) {
+                return;
+            }
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(created) => panel.keyframes_created(&created, cx),
+                    Err(error) => {
+                        panel.handle_canvas_edit_error("canvas.semantic.keyframe", error, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn keyframes_created(
+        &mut self,
+        created: &[(NodeKey, Option<InputRole>)],
+        cx: &mut Context<Self>,
+    ) {
+        self.reload(cx);
+        let roles = created.iter().map(|(_, role)| *role).collect::<Vec<_>>();
+        if roles.contains(&None) {
+            self.show_notice(t!("canvas.semantic.keyframe.unwired").into(), cx);
+        } else if roles.contains(&Some(InputRole::ReferenceImage)) {
+            self.show_notice(t!("canvas.semantic.keyframe.wired_reference").into(), cx);
+        } else {
+            self.show_transient_notice(t!("canvas.semantic.keyframe.wired_frame").into(), cx);
+        }
+        if let Some((node, _)) = created.first() {
+            cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusPrompt(
+                SemanticInspectorTarget::Address(node.id().as_str().to_owned()),
+            ));
+        }
     }
 
     fn refresh_staleness(&mut self, cx: &mut Context<Self>) {
@@ -4902,6 +5054,7 @@ impl SemanticCanvasPanel {
                 .as_deref()
                 .and_then(|address| entity_generation_action(&self.app_state, address, cx))
         };
+        let keyframe_target = !multi && self.keyframe_target().is_some();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             node_menu(
                 panel.clone(),
@@ -4910,6 +5063,7 @@ impl SemanticCanvasPanel {
                 multi,
                 plugin_actions.clone(),
                 entity_action.clone(),
+                keyframe_target,
                 derived,
             )
             .build_in(menu, window, cx)
@@ -7607,6 +7761,18 @@ impl SemanticCanvasPanel {
                                             },
                                         )),
                                     )
+                                    .when(self.keyframe_target().is_some(), |toolbar| {
+                                        toolbar.child(
+                                            IconButton::new(
+                                                "semantic-canvas-keyframe",
+                                                Icon::new(concept(Concept::Image)),
+                                                t!("canvas.semantic.keyframe.toolbar"),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.lock_keyframes(&[app::SeamEdge::First], cx);
+                                            })),
+                                        )
+                                    })
                                     .when_some(self.seam_node(cx), |toolbar, node| {
                                         toolbar.child(
                                             action_button("semantic-canvas-seams", true, cx)
@@ -10399,6 +10565,22 @@ fn plain_media_menu(panel: WeakEntity<SemanticCanvasPanel>, media: PlainMediaMen
     )
 }
 
+fn keyframe_item(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    label: SharedString,
+    edges: &'static [app::SeamEdge],
+) -> AppMenuItem {
+    AppMenuItem::new(label).on_select(move |_, _, cx| {
+        if let Some(panel) = panel.upgrade() {
+            panel.update(cx, |panel, cx| panel.lock_keyframes(edges, cx));
+        }
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the menu is assembled from independent card facts"
+)]
 fn node_menu(
     panel: WeakEntity<SemanticCanvasPanel>,
     plain_media: Option<PlainMediaMenu>,
@@ -10406,6 +10588,7 @@ fn node_menu(
     multi: bool,
     plugin_actions: Vec<app::PluginNodeAction>,
     entity_action: Option<(String, bool)>,
+    keyframe_target: bool,
     derived: bool,
 ) -> AppMenu {
     if !multi && let Some(media) = plain_media {
@@ -10472,6 +10655,29 @@ fn node_menu(
             Concept::AutoArrange,
             t!("canvas.semantic.node_menu.arrange"),
             arrange_menu,
+        );
+        leading = true;
+    }
+    if keyframe_target {
+        menu = menu.submenu_with_concept(
+            Concept::Image,
+            t!("canvas.semantic.keyframe.action"),
+            AppMenu::new()
+                .item(keyframe_item(
+                    panel.clone(),
+                    t!("canvas.semantic.keyframe.first").into(),
+                    &[app::SeamEdge::First],
+                ))
+                .item(keyframe_item(
+                    panel.clone(),
+                    t!("canvas.semantic.keyframe.last").into(),
+                    &[app::SeamEdge::Last],
+                ))
+                .item(keyframe_item(
+                    panel.clone(),
+                    t!("canvas.semantic.keyframe.both").into(),
+                    &[app::SeamEdge::First, app::SeamEdge::Last],
+                )),
         );
         leading = true;
     }
@@ -11353,6 +11559,24 @@ mod tests {
         let moved = updated.node(&node).expect("moved node");
         assert_eq!(moved.position().x(), 80.0);
         assert_eq!(moved.position().y(), 90.0);
+    }
+
+    #[test]
+    fn keyframes_sit_left_of_the_video_and_skip_occupied_columns() {
+        let video = (800.0, 100.0, 320.0, 240.0);
+        assert_eq!(
+            super::keyframe_positions((800.0, 100.0), 1, &[video]),
+            [(320.0, 100.0)]
+        );
+        let below = (300.0, 400.0, 320.0, 240.0);
+        assert_eq!(
+            super::keyframe_positions((800.0, 100.0), 1, &[video, below]),
+            [(320.0, 100.0)]
+        );
+        assert_eq!(
+            super::keyframe_positions((800.0, 100.0), 2, &[video, below]),
+            [(-80.0, 100.0), (-80.0, 388.0)]
+        );
     }
 
     #[test]

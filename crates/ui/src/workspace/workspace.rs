@@ -2568,6 +2568,9 @@ impl WorkspaceShell {
                             inspector.open_prompt_help(address, window, cx);
                         });
                     }
+                    SeamReviewEvent::RunVlmCheck { prompt } => {
+                        workspace.send_prompt_to_assistant(prompt.clone(), cx);
+                    }
                 }
             },
         )
@@ -4599,23 +4602,82 @@ impl WorkspaceShell {
                 self.assemble_film
                     .update(cx, |panel, cx| panel.cancel_render(cx));
             }
+            AssembleFilmEvent::ExportSubtitles => self.export_film_subtitles(window, cx),
         }
+    }
+
+    fn export_film_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(timeline) = self.assemble_film.read(cx).state().selected_timeline() else {
+            return;
+        };
+        if timeline.clips.is_empty() {
+            return;
+        }
+        let expected_project = self.active_project_key.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.export_assembled_film_srt(&timeline).await;
+            if let Err(error) = this.update_in(cx, |workspace, window, cx| {
+                if workspace.active_project_key != expected_project {
+                    return;
+                }
+                match result {
+                    Ok(Some(path)) => {
+                        let saved = t!("assemble_film.subtitles_saved", path = path.as_str());
+                        Toast::success(saved.into_owned())
+                            .action(assemble_film_reveal_label(), move |_, cx| {
+                                let handle = handle.clone();
+                                let path = path.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = handle.reveal_project_entry(&path).await {
+                                        cx.update(|cx| {
+                                            ErrorCenter::report(
+                                                "workspace.assemble_film.reveal",
+                                                error,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                            })
+                            .push(window, cx);
+                    }
+                    Ok(None) => {
+                        Toast::info(t!("assemble_film.subtitles_empty").into_owned())
+                            .push(window, cx);
+                    }
+                    Err(error) => {
+                        ErrorCenter::report("workspace.assemble_film.subtitles", error, cx);
+                    }
+                }
+            }) {
+                logging::warn!(
+                    reason = ?error,
+                    "workspace released before subtitle export finished"
+                );
+            }
+        })
+        .detach();
+    }
+
+    fn send_prompt_to_assistant(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.agent
+            .update(cx, |agent, cx| agent.submit_external_prompt(prompt, cx));
+        self.right_tab = WorkspaceRightTab::Assistant;
+        self.layout.right_collapsed = false;
+        if self.is_compact() {
+            self.compact_right_open = true;
+        }
+        self.reset_columns(cx);
+        cx.notify();
     }
 
     fn handle_inline_prompt_event(&mut self, event: &InlinePromptEvent, cx: &mut Context<Self>) {
         match event {
             InlinePromptEvent::Closed => cx.notify(),
             InlinePromptEvent::Submit { compiled_prompt } => {
-                let prompt = compiled_prompt.clone();
-                self.agent
-                    .update(cx, |agent, cx| agent.submit_external_prompt(prompt, cx));
-                self.right_tab = WorkspaceRightTab::Assistant;
-                self.layout.right_collapsed = false;
-                if self.is_compact() {
-                    self.compact_right_open = true;
-                }
-                self.reset_columns(cx);
-                cx.notify();
+                self.send_prompt_to_assistant(compiled_prompt.clone(), cx);
             }
         }
     }

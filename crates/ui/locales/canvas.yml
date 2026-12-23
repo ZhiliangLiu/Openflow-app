@@ -203,6 +203,42 @@ canvas.semantic.node_menu.arrange_vertical:
 canvas.semantic.node_menu.arrange_grid:
   en: 'Arrange in grid'
   zh-CN: '网格排列'
+canvas.semantic.keyframe.action:
+  en: 'Lock Keyframe First'
+  zh-CN: '先定帧'
+canvas.semantic.keyframe.toolbar:
+  en: 'Lock Keyframe First: create an opening frame card'
+  zh-CN: '先定帧：创建首帧卡片'
+canvas.semantic.keyframe.first:
+  en: 'Opening frame'
+  zh-CN: '首帧'
+canvas.semantic.keyframe.last:
+  en: 'Ending frame'
+  zh-CN: '尾帧'
+canvas.semantic.keyframe.both:
+  en: 'Opening and ending frames'
+  zh-CN: '首帧和尾帧'
+canvas.semantic.keyframe.first_name:
+  en: '%{name} opening frame'
+  zh-CN: '%{name} 首帧'
+canvas.semantic.keyframe.last_name:
+  en: '%{name} ending frame'
+  zh-CN: '%{name} 尾帧'
+canvas.semantic.keyframe.first_prompt:
+  en: "One still image: the opening frame of a video shot, before any movement starts. Take appearance, set and props from the references below. If a previous shot's frame is among them, take only positions, set layout and light from it. No text, borders or collage."
+  zh-CN: '单张静帧：视频镜头的首帧，动作尚未开始。人物外观、场景和道具取自下方引用；引用中如有上一镜的画面，只取站位、场景布局和光线。不要文字、边框或拼图。'
+canvas.semantic.keyframe.last_prompt:
+  en: "One still image: the ending frame of a video shot, holding the final pose. Take appearance, set and props from the references below. If a previous shot's frame is among them, take only set layout and light from it. No text, borders or collage."
+  zh-CN: '单张静帧：视频镜头的尾帧，定格在结束姿势。人物外观、场景和道具取自下方引用；引用中如有上一镜的画面，只取场景布局和光线。不要文字、边框或拼图。'
+canvas.semantic.keyframe.wired_frame:
+  en: 'Keyframe card created and connected. Describe the pose, then click Generate.'
+  zh-CN: '定帧卡片已创建并接入视频。写明姿势后再点击生成。'
+canvas.semantic.keyframe.wired_reference:
+  en: "The video cannot take this keyframe as a frame input, because it already uses reference images or its model has no such input, so the keyframe is connected as a reference image. In the video prompt, say which frame it stands for, for example: the shot begins from @{keyframe}."
+  zh-CN: '该视频已使用参考图，或其模型没有对应的首尾帧输入，因此定帧已作为参考图接入。请在视频提示词中写明它对应哪一帧，例如：the shot begins from @{定帧卡片}。'
+canvas.semantic.keyframe.unwired:
+  en: 'A keyframe card was created but not connected, because the video model has no free input for it. Free an input on the video, then connect the card.'
+  zh-CN: '定帧卡片已创建但未接入，因为视频模型没有可用的输入位。请先腾出视频的输入，再连接卡片。'
 canvas.semantic.seams:
   en: 'Inspect seams'
   zh-CN: '接缝检查'

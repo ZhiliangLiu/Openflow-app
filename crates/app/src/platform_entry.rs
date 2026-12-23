@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::Cursor;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,6 +9,8 @@ use std::time::Instant;
 
 use connectors::{FetchOptions, SearchOptions, WebClient};
 use futures::StreamExt;
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use media::contracts::{
     ClipMaterializationRequest, ClipMaterializer, FactRequirements, FrameExtractionRequest,
     FrameLocation, FrameSelector, MAX_FRAME_EDGE, MediaFactRequest as MediaProbeRequest,
@@ -49,8 +52,10 @@ use crate::*;
 const MAX_FACT_CONCURRENCY: usize = 4;
 const MAX_FACT_ROUNDS: usize = 6;
 const MAX_FACT_PATHS: usize = 512;
-const LANGUAGE_MODEL_FRAME_EDGE: u32 = 1024;
+pub(crate) const LANGUAGE_MODEL_FRAME_EDGE: u32 = 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CROP_DECODED_BYTES: u64 = 512 * 1024 * 1024;
+const REFERENCE_CROP_TOLERANCE: f64 = 1e-6;
 
 static SLOW_LIST_WARN: AtomicU64 = AtomicU64::new(crate::perf::WARN_NEVER);
 
@@ -4091,6 +4096,27 @@ pub(crate) async fn extract_reference_video_frame(
     location: FrameLocation,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, AppError> {
+    extract_reference_video_frame_within(
+        handle,
+        root,
+        path,
+        digest,
+        location,
+        LANGUAGE_MODEL_FRAME_EDGE,
+        cancel,
+    )
+    .await
+}
+
+pub(crate) async fn extract_reference_video_frame_within(
+    handle: &AppHandle,
+    root: &WorkspaceRoot,
+    path: &WorkspacePath,
+    digest: &str,
+    location: FrameLocation,
+    max_edge: u32,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
     if cancel.is_cancelled() {
         return Err(app_error("app.cancelled"));
     }
@@ -4103,7 +4129,7 @@ pub(crate) async fn extract_reference_video_frame(
         absolute,
         digest,
         location,
-        LANGUAGE_MODEL_FRAME_EDGE,
+        max_edge,
         cancel,
     )
     .await?;
@@ -4111,6 +4137,91 @@ pub(crate) async fn extract_reference_video_frame(
         return Err(app_error("app.cancelled"));
     }
     Ok(bytes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ReferenceCrop {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl ReferenceCrop {
+    pub(crate) fn new(x: f64, y: f64, w: f64, h: f64) -> Option<Self> {
+        let inside = |start: f64, size: f64| {
+            (0.0..=1.0).contains(&start)
+                && size > 0.0
+                && start + size <= 1.0 + REFERENCE_CROP_TOLERANCE
+        };
+        (inside(x, w) && inside(y, h)).then_some(Self { x, y, w, h })
+    }
+
+    pub(crate) fn rectangle(&self) -> [f64; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
+
+    fn pixels(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
+        let axis = |start: f64, size: f64, length: u32| {
+            let last = length.saturating_sub(1);
+            let first_pixel = ((start * f64::from(length)).round() as u32).min(last);
+            let end_pixel = (((start + size) * f64::from(length)).round() as u32)
+                .clamp(first_pixel.saturating_add(1), length.max(1));
+            (first_pixel, end_pixel - first_pixel)
+        };
+        let (left, crop_width) = axis(self.x, self.w, width);
+        let (top, crop_height) = axis(self.y, self.h, height);
+        (left, top, crop_width, crop_height)
+    }
+}
+
+pub(crate) struct CroppedReferenceImage {
+    pub(crate) png: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+pub(crate) async fn crop_reference_image(
+    bytes: Vec<u8>,
+    crop: ReferenceCrop,
+) -> Result<CroppedReferenceImage, AppError> {
+    tokio::task::spawn_blocking(move || crop_image_bytes(&bytes, crop))
+        .await
+        .map_err(join_error)?
+        .map_err(|_| app_error("media.decode_failed"))
+}
+
+fn crop_image_bytes(
+    bytes: &[u8],
+    crop: ReferenceCrop,
+) -> Result<CroppedReferenceImage, image::ImageError> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    if decoder.total_bytes() > MAX_CROP_DECODED_BYTES {
+        return Err(image::ImageError::Limits(
+            image::error::LimitError::from_kind(image::error::LimitErrorKind::InsufficientMemory),
+        ));
+    }
+    let orientation = decoder.orientation()?;
+    let mut decoded = DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    let (left, top, width, height) = crop.pixels(decoded.width(), decoded.height());
+    let mut cropped = decoded.crop_imm(left, top, width, height);
+    if width > LANGUAGE_MODEL_FRAME_EDGE || height > LANGUAGE_MODEL_FRAME_EDGE {
+        cropped = cropped.resize(
+            LANGUAGE_MODEL_FRAME_EDGE,
+            LANGUAGE_MODEL_FRAME_EDGE,
+            FilterType::Lanczos3,
+        );
+    }
+    let mut png = Cursor::new(Vec::new());
+    cropped.write_to(&mut png, ImageFormat::Png)?;
+    Ok(CroppedReferenceImage {
+        width: cropped.width(),
+        height: cropped.height(),
+        png: png.into_inner(),
+    })
 }
 
 async fn extract_probed_frame_png(
@@ -4204,13 +4315,16 @@ fn frame_selector(
 #[cfg(test)]
 mod tests {
     use super::{
-        clean_omitted_markers, explicit_creative_override, omits_visual_markers,
+        LANGUAGE_MODEL_FRAME_EDGE, ReferenceCrop, clean_omitted_markers, crop_image_bytes,
+        explicit_creative_override, omits_visual_markers,
         provider_schema_digest, select_reference_video_frame, translate_model_schema,
     };
 
     use std::collections::{BTreeMap, BTreeSet};
+    use std::io::Cursor;
     use std::time::Duration;
 
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
     use media::contracts::{
         FrameSchedule, MediaFacts as ContractMediaFacts, MediaType as ContractMediaType,
     };
@@ -4237,6 +4351,38 @@ mod tests {
         };
         ModelParameterSchema::new(provider, "model", "family", MediaType::Video)
             .with_parameter(parameter)
+    }
+
+    #[test]
+    fn reference_crops_keep_source_pixels_and_shrink_only_oversized_regions() {
+        let source = RgbImage::from_fn(4096, 200, |x, _| {
+            if x < 1024 {
+                Rgb([255, 0, 0])
+            } else {
+                Rgb([0, 0, 255])
+            }
+        });
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(source)
+            .write_to(&mut encoded, ImageFormat::Png)
+            .expect("source PNG");
+        let encoded = encoded.into_inner();
+
+        let small = ReferenceCrop::new(0.25, 0.5, 0.25, 0.5).expect("small crop");
+        let small = crop_image_bytes(&encoded, small).expect("small crop image");
+        assert_eq!((small.width, small.height), (1024, 100));
+        let pixels = image::load_from_memory(&small.png)
+            .expect("cropped PNG")
+            .into_rgb8();
+        assert!(pixels.pixels().all(|pixel| *pixel == Rgb([0, 0, 255])));
+
+        let wide = ReferenceCrop::new(0.0, 0.0, 1.0, 1.0).expect("full crop");
+        let wide = crop_image_bytes(&encoded, wide).expect("full crop image");
+        assert_eq!((wide.width, wide.height), (LANGUAGE_MODEL_FRAME_EDGE, 50));
+
+        let sliver = ReferenceCrop::new(1.0 - 1e-7, 1.0 - 1e-7, 1e-7, 1e-7).expect("sliver");
+        assert_eq!(sliver.pixels(4096, 200), (4095, 199, 1, 1));
+        assert!(crop_image_bytes(b"not an image", sliver).is_err());
     }
 
     #[test]
