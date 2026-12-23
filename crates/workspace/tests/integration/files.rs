@@ -7,6 +7,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use types::CancellationToken;
+use workspace::FileRevision;
 use workspace::PrivateTemporaryRoot;
 use workspace::Workspace;
 use workspace::WorkspaceError;
@@ -504,6 +505,52 @@ async fn checked_write_rejects_same_bytes_in_replaced_parent() {
         b"old"
     );
     assert_eq!(std::fs::read(moved.join("canvas")).expect("read"), b"old");
+}
+
+#[tokio::test]
+async fn entry_key_lookup_matches_reads_and_guards_checked_writes() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::write(directory.path().join("canvas"), b"old").expect("file");
+    std::fs::write(directory.path().join("other"), b"old").expect("other file");
+    let path = WorkspacePath::parse("canvas").expect("path");
+    let other = WorkspacePath::parse("other").expect("other path");
+    let key = workspace.entry_key(&path).await.expect("entry key");
+    let snapshot = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read");
+    assert_eq!(snapshot.entry_key(), &key);
+
+    let mode = WriteMode::Overwrite {
+        expected: Some(FileRevision::from_bytes(b"old")),
+    };
+    let result = workspace
+        .write_checked(&other, b"new", mode.clone(), &key)
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::Conflict)));
+    assert_eq!(
+        std::fs::read(directory.path().join("other")).expect("read"),
+        b"old"
+    );
+    workspace
+        .write_checked(&path, b"new", mode, &key)
+        .await
+        .expect("write");
+
+    std::fs::remove_file(directory.path().join("canvas")).expect("remove");
+    assert!(matches!(
+        workspace.entry_key(&path).await,
+        Err(WorkspaceError::NotFound)
+    ));
+    std::os::unix::fs::symlink(
+        directory.path().join("other"),
+        directory.path().join("canvas"),
+    )
+    .expect("symlink");
+    assert!(matches!(
+        workspace.entry_key(&path).await,
+        Err(WorkspaceError::Symlink)
+    ));
 }
 
 #[tokio::test]
