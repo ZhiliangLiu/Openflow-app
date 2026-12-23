@@ -83,6 +83,9 @@ opt-level = 3
 [profile.dev.package.flate2]
 opt-level = 3
 
+[profile.dev.package.zlib-rs]
+opt-level = 3
+
 [profile.dev.package.zune-jpeg]
 opt-level = 3
 
