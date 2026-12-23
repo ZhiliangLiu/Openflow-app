@@ -62,7 +62,7 @@ impl FileRevision {
         Self(text)
     }
 
-    pub(crate) fn from_text(text: String) -> Result<Self, WorkspaceError> {
+    pub fn from_text(text: String) -> Result<Self, WorkspaceError> {
         if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(WorkspaceError::Conflict);
         }
@@ -809,6 +809,21 @@ impl Workspace {
                 return Ok(None);
             };
             Ok(Some(file_info(requested, info)))
+        })
+        .await
+    }
+
+    pub async fn entry_key(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<WorkspaceEntryKey, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        blocking("resolve entry key", move || {
+            Ok(workspace.prepare_read(&requested)?.key)
         })
         .await
     }

@@ -180,7 +180,10 @@ async fn session_store_lists_loads_and_rejects_stale_revisions() {
     assert_eq!(listings.len(), 1);
     assert_eq!(listings[0].file, file);
     assert_eq!(listings[0].bytes, 5);
-    assert_eq!(listings[0].revision.as_str(), first.as_str());
+    assert_eq!(
+        listings[0].revision.as_str(),
+        format!("meta:{}:5", listings[0].modified_ms)
+    );
 
     let loaded = store
         .load(workspace.clone(), file.clone())

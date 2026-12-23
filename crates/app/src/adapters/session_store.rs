@@ -8,7 +8,8 @@ use agent::{
 };
 use types::CancellationToken;
 use workspace::{
-    EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
+    EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode,
+    WriteOptions,
 };
 
 use crate::PortFuture;
@@ -80,18 +81,8 @@ impl SessionStore for WorkspaceSessionStore {
                     continue;
                 }
                 let modified_ms = system_time_ms(info.modified());
-                let revision = match self
-                    .workspace
-                    .read(entry.path(), &CancellationToken::new())
-                    .await
-                {
-                    Ok(content) => SessionRevision::from_host(content.into_parts().1.as_str()),
-                    Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
-                    Err(_) => SessionRevision::from_host(format!(
-                        "unreadable:{modified_ms}:{}",
-                        info.size()
-                    )),
-                };
+                let revision =
+                    SessionRevision::from_host(format!("meta:{modified_ms}:{}", info.size()));
                 listings.push(SessionListing::new(
                     file,
                     revision,
@@ -181,19 +172,17 @@ impl SessionStore for WorkspaceSessionStore {
             let path = self.session_path(&file)?;
             let mut attempts = 0;
             loop {
-                let outcome = match self.workspace.read(&path, &CancellationToken::new()).await {
-                    Ok(content) => {
-                        let entry_key = content.entry_key().clone();
-                        let (_, current) = content.into_parts();
-                        if current.as_str() != expected.as_str() {
-                            return Err(AgentError::SessionWriteConflict);
-                        }
+                let outcome = match self.workspace.entry_key(&path).await {
+                    Ok(entry_key) => {
+                        let expected_revision =
+                            FileRevision::from_text(expected.as_str().to_owned())
+                                .map_err(session_error)?;
                         self.workspace
                             .write_with_options(
                                 &path,
                                 &bytes,
                                 WriteMode::Overwrite {
-                                    expected: Some(current),
+                                    expected: Some(expected_revision),
                                 },
                                 WriteOptions::default()
                                     .owner_only()
@@ -299,6 +288,101 @@ impl AgentCoordinator {
             .map(|entry| entry.lifecycle);
         if let Some(lifecycle) = lifecycle {
             lifecycle.on_shutdown().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::time::Duration;
+
+    use super::*;
+
+    async fn temporary_store() -> (tempfile::TempDir, WorkspaceSessionStore, WorkspaceId) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+        let workspace = WorkspaceId::new();
+        let store = WorkspaceSessionStore::new(root, workspace.clone());
+        (directory, store, workspace)
+    }
+
+    #[tokio::test]
+    async fn replace_checks_the_expected_revision_and_missing_files() {
+        let (directory, store, workspace) = temporary_store().await;
+        let file = SessionFile::new();
+        let first = store
+            .create(workspace.clone(), file.clone(), b"first".to_vec())
+            .await
+            .expect("create");
+        let second = store
+            .replace(
+                workspace.clone(),
+                file.clone(),
+                first.clone(),
+                b"second".to_vec(),
+            )
+            .await
+            .expect("replace");
+        let loaded = store
+            .load(workspace.clone(), file.clone())
+            .await
+            .expect("load");
+        assert_eq!(loaded.bytes, b"second");
+        assert_eq!(loaded.revision.as_str(), second.as_str());
+
+        for expected in [first, SessionRevision::from_host("meta:1:6")] {
+            let error = store
+                .replace(
+                    workspace.clone(),
+                    file.clone(),
+                    expected,
+                    b"third".to_vec(),
+                )
+                .await
+                .map(|_| ())
+                .expect_err("mismatched revision");
+            assert_eq!(error.code(), "agent.session_write_conflict");
+        }
+        let disk_path = directory.path().join(SESSION_ROOT).join(file.as_str());
+        assert_eq!(std::fs::read(&disk_path).expect("read"), b"second");
+
+        std::fs::remove_file(&disk_path).expect("remove");
+        let error = store
+            .replace(workspace, file, second, b"third".to_vec())
+            .await
+            .map(|_| ())
+            .expect_err("missing file");
+        assert_eq!(error.code(), "agent.session_not_found");
+        assert!(!disk_path.exists());
+    }
+
+    #[tokio::test]
+    async fn listing_revision_depends_only_on_size_and_modified_time() {
+        let (directory, store, workspace) = temporary_store().await;
+        let file = SessionFile::new();
+        store
+            .create(workspace.clone(), file.clone(), b"first".to_vec())
+            .await
+            .expect("create");
+        let disk_path = directory.path().join(SESSION_ROOT).join(file.as_str());
+        for (content, seconds, expected) in [
+            ("first", 1, "meta:1000:5"),
+            ("first", 1, "meta:1000:5"),
+            ("other", 1, "meta:1000:5"),
+            ("other", 2, "meta:2000:5"),
+            ("longer", 2, "meta:2000:6"),
+        ] {
+            std::fs::write(&disk_path, content).expect("write");
+            File::options()
+                .write(true)
+                .open(&disk_path)
+                .expect("open")
+                .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .expect("set modified");
+            let listings = store.list(workspace.clone()).await.expect("list");
+            assert_eq!(listings.len(), 1);
+            assert_eq!(listings[0].revision.as_str(), expected);
         }
     }
 }
