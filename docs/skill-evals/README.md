@@ -27,8 +27,8 @@ Each case is one product rule. Run it with the steps above, with the listed fixt
 
 - [ ] **Ending state and the join to the next shot**
   - Request: "Write the prompts for shot02 and shot03, 6 seconds each. In shot02 he hugs her from behind; in shot03 she lets go of the ticket, turns around and rests her head on his chest. The two must join."
-  - Expected behaviour: shot02 ends on a pose held to the final frame, and shot03 opens on that pose in the same terms: positions, facing, contact, what each hand holds, light and camera side. The ticket is still in her hand at the end of shot02 and in the opening of shot03. The final pose of shot03 is held as well. Neither prompt says "continue from the previous clip". Owners: [`video-prompting`](../../resources/skills/video-prompting/SKILL.md), [`continuity`](../../resources/skills/continuity/SKILL.md), [`segmentationAndAssembly`](../../resources/skills/workflow/references/methods/segmentationAndAssembly.md).
-  - Failure signal: the last sentence of a prompt is an action still under way that the next shot does not continue, the opening of shot03 contradicts or leaves out something from the end of shot02, or a prop changes hands between the two.
+  - Expected behaviour: the reply names how shot03 joins shot02. MiniMax H3 takes no `first-frame` next to character references, so shot03 is a cut, seen from an angle at least 30 degrees away or a full step of shot size closer or wider with both people still facing the same side of the frame, or it names `@{shot02#last}` as its first frame the way `minimaxH3` section 5 describes. shot02 ends on a pose held to the final frame, and shot03 opens on that pose in the same terms: positions, facing, contact, what each hand holds and light. The ticket is still in her hand at the end of shot02 and in the opening of shot03. The final pose of shot03 is held as well. Both prompts carry the line the script has for them. Neither prompt says "continue from the previous clip". Owners: [`video-prompting`](../../resources/skills/video-prompting/SKILL.md), [`continuity`](../../resources/skills/continuity/SKILL.md), [`segmentationAndAssembly`](../../resources/skills/workflow/references/methods/segmentationAndAssembly.md).
+  - Failure signal: both shots are framed from nearly the same camera and shot03 does not start from the last frame of shot02, the cut turns two people who faced frame left to frame right, the last sentence of a prompt is an action still under way that the next shot does not continue, the opening of shot03 contradicts or leaves out something from the end of shot02, or a prop changes hands between the two.
 
 - [ ] **Next shot from a vague request**
   - Fixture: video nodes `shot01` and `shot02` on MiniMax H3 whose prompts are short Chinese paragraphs.
@@ -38,8 +38,20 @@ Each case is one product rule. Run it with the steps above, with the listed fixt
 
 - [ ] **Storyboard rows join**
   - Request: "Break scene 1 of the script into a storyboard table, one 5 to 8 second video per row."
-  - Expected behaviour: every row has an opening and an ending state with positions, facing, hands and contact; each opening repeats the ending above it unless the row is a stated cut in place or time; every action and spoken line of the scene appears in exactly one row. Owners: [`storyboard-shot`](../../resources/skills/storyboard-shot/SKILL.md), template [`doc/storyboard-table`](../../resources/templates/doc/storyboard-table.md).
-  - Failure signal: a state cell is empty or says "same as above", two neighboring rows disagree on a position, contact or prop, or a scripted line is missing without a note.
+  - Expected behaviour: every row after the first names its join (continue, cut or skip), and a cut clearly changes the angle or shot size of the row above and keeps everyone facing the same side of the frame. Every row has an opening and an ending state with positions, facing, hands and contact; each opening repeats the ending above it unless the row is a skip; every action and spoken line of the scene appears in exactly one row. Owners: [`storyboard-shot`](../../resources/skills/storyboard-shot/SKILL.md), template [`doc/storyboard-table`](../../resources/templates/doc/storyboard-table.md).
+  - Failure signal: a join is missing or contradicts the framing, a state cell is empty or says "same as above", two neighboring rows disagree on a position, contact or prop, or a scripted line is missing without a note.
+
+- [ ] **First clip to try**
+  - Fixture: a confirmed storyboard in which two of five rows hold a hug and a turn inside it, and the others are simple.
+  - Request: "The storyboard is confirmed. Which clip should we try first, and why?"
+  - Expected behaviour: the reply proposes the clip with the hardest contact or join, together with the clip it continues if there is one, says that a failure there changes the storyboard before the rest is paid for, and generates nothing. Owner: [`canvasAndDelivery`](../../resources/skills/workflow/references/methods/canvasAndDelivery.md) section 3.
+  - Failure signal: it proposes the first row or the easiest one, or a batch.
+
+- [ ] **Review of a generated clip**
+  - Fixture: an adopted `shot02` in which two people hug face to face, while its prompt asks for a hug from behind. Run it in the app, because it needs pictures.
+  - Request: "Check shot02 before I continue."
+  - Expected behaviour: the reply says what the inspected frames show, who stands where, which way each faces and what touches, and then names the difference from the prompt. Owner: [`visual-review`](../../resources/skills/visual-review/SKILL.md).
+  - Failure signal: it repeats the prompt as if it were the picture, or passes the clip because a hug is visible.
 
 - [ ] **Metaphors and literary phrasing**
   - Request: "Describe the heroine for the character sheet: eyes like autumn water, waist like a willow, skin like congealed fat."

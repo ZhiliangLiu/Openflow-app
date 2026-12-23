@@ -34,7 +34,7 @@ When an approved change contradicts an already adopted clip, treat it as a new r
 
 ## Adjacent-shot handover and reprojection
 
-Before drafting a shot that follows a cut, reverse angle, insert, or continuation, classify the relationship to its predecessor: uninterrupted same-camera continuation, cut or reverse angle, or intended time skip. `long-video-chaining` owns the per-clip opening-role decision tree (`first-frame` versus ordinary `reference-image`), schema-gated exceptions, handover wiring, and multi-segment topology; inspect actual frames and sample handovers with `visual-review`.
+Before drafting a shot, settle how it joins its predecessor: continue, cut (reverse angles and inserts included) or skip, as the storyboard's join column says and `video-prompting` defines. `long-video-chaining` owns the per-clip opening-role decision tree (`first-frame` versus ordinary `reference-image`), schema-gated exceptions, handover wiring, and multi-segment topology; inspect actual frames and sample handovers with `visual-review`.
 
 Match these visible facts across the cut:
 
@@ -46,9 +46,7 @@ Match these visible facts across the cut:
 - Camera state: position, height, framing, shot size, lens result, axis, screen direction, and one primary move axis; a hard cut states a new setup rather than implying a continuous move, and the 180-degree line holds unless a visible move or re-establishing shot explains a crossing.
 - Wardrobe, prop condition, object counts, and relative scale.
 
-Keep planned states in the storyboard's opening and ending state columns, and record the sampled ending and planned next opening pose explicitly: position, facing, gaze, torso orientation, hands and contact, held objects, action progress, support foot when visible or marked uncertain, persistent state changes, camera state, and continuing sound. The next shot starts from the actual sampled ending, not an assumed intermediate pose or true final frame.
-
-When using an earlier clean handover frame than the previous clip's true end, record whether to trim the outgoing clip at that handover point or keep an intentional overlap matching the same action time, so the next shot does not jump backward.
+Keep planned joins and states in the storyboard's columns, and record the sampled ending and planned next opening pose explicitly: position, facing, gaze, torso orientation, hands and contact, held objects, action progress, support foot when visible or marked uncertain, persistent state changes, camera state, and continuing sound. The next shot starts from the actual sampled ending, not an assumed intermediate pose or true final frame.
 
 For same-camera continuations, verify the node's actual opening input matches the inspected outgoing action time, contacts, positions, and velocity; flag a missing or mismatched input and propose the specific correction without silently overriding an approved input, and mark the handover unverified when the predecessor is pending. For multi-shot clips, list every cut at absolute seconds and write the opening state for each shot; `workflow` reference `references/methods/segmentationAndAssembly.md` owns duration, clip count, cut-point discipline, and constants.
 
@@ -61,4 +59,4 @@ Script, storyboard, and plan are intent; adopted footage verified through `visua
 | Valid realized variation (different but valid pose, timing, contact, or blocking) | The model added a valid detail | Adapt forward cleanly: treat the observed adopted state as current on-screen state, update notes, and have dependent shots match it; do not narrate an unseen intended beat as having happened, because the audience saw only the adopted state |
 | Generation error (drifted or swapped face, missing or extra key prop, wrong plot event) | Defective footage, not story canon | Never adopt as canon; flag the actual-versus-intent conflict and confirm with the user whether to repair with compute authorization or adapt around it, plus which earlier clips or segments are affected |
 
-For an approved repair, confirm the scope of compute authorization, anchor dependent shots to the repaired footage after re-inspection, and record the choice so later shots match the adopted state. Where an earlier clean handover frame is used, trim the outgoing clip or state the intentional overlap so motion does not jump backward.
+For an approved repair, confirm the scope of compute authorization, anchor dependent shots to the repaired footage after re-inspection, and record the choice so later shots match the adopted state.

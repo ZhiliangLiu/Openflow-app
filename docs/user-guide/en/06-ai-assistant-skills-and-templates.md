@@ -215,7 +215,15 @@ These consolidated standalone craft skills cover visual review, shot craft, and 
 
 Plugins can add skills to this tab. Plugin skills appear like other skills and are read-only; the assistant reads them with `Read skill`, whose source line shows the skill's `plugin://<plugin-id>/skills/<skill>/SKILL.md` location and resolves references inside the same skill. Project, user, and built-in skills take precedence over plugin skills with the same name; among plugins, assistant extension order decides and the first match wins. Disabling the plugin or turning off its Skills switch removes its skills from the tab and from the assistant's skill list.
 
-When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only. A video prompt states where each person stands, which way they face and what touches what in the first second, and the pose held in the last second, so the next shot can open from it. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
+When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only. A video prompt states where each person stands, which way they face and what touches what in the first second, and the pose held in the last second, so the next shot can open from it.
+
+The join column of a storyboard table (`接上一镜` in the built-in template) states how each shot follows the one before, in one of three ways:
+
+- **Continue** (`接着演`): the same camera with no cut, opening on the last frame of the previous shot.
+- **Cut** (`切镜头`): everyone stays in place and faces the same side of the frame, while the angle or shot size clearly changes. Each clip is generated on its own, so from nearly the same camera small differences look like a jump in the picture.
+- **Skip** (`跳时间`): time or place changes, and the shot opens on a new picture.
+
+Before a batch of videos, the Assistant suggests trying the hardest body contact or join first, because the storyboard has to change if that one cannot be filmed. Before you assemble the film, ask the Assistant to check the joins: it compares the last frame of each clip with the first frame of the next. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
 
 The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml`.
 
@@ -269,7 +277,7 @@ The preview body is selectable and scrolls inside the panel with a scrollbar; wi
 | `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s appearance and personality for an entity description |
 | `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
-| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured shot breakdown table for `docs/*.md`, with the opening and ending state of each shot |
+| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured shot breakdown table for `docs/*.md`, with each shot's join to the one before and its opening and ending state |
 | `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and lighting skeleton for location entities |
 | `Prop design` | `Drafting` | `prop/design.md` | Shape, scale, material, and marking skeleton for story-critical prop entities |
 | `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton, one axis per line, for style entities |

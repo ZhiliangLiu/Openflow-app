@@ -41,7 +41,7 @@ Supported document kinds:
 | Kind | Typical Content |
 | :--- | :--- |
 | `script` | Screenplay scenes, action lines, and character dialogue |
-| `storyboard` | Shot breakdown tables with framing, camera motion, each shot's opening and ending state, audio, and `@{...}` asset references |
+| `storyboard` | Shot breakdown tables with framing, camera motion, how each shot joins the one before, its opening and ending state, audio, and `@{...}` asset references |
 | `lore` | World-building, timelines, factions, and continuity bibles |
 | `notes` | Production checklists, meeting notes, and scratchpads |
 

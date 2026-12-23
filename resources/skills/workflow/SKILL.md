@@ -29,7 +29,7 @@ Read [SOP routing](references/sopRouting.md) first to distinguish production fro
 | Writing a script | [Script format](references/methods/formatRules/script.md), even if the SOP does not list it |
 | Writing any generation prompt | [Prompt writing](references/methods/promptWriting.md), then the matching format rules for [asset images](references/methods/formatRules/assets.md), [Seedance](references/methods/formatRules/seedance.md), [MiniMax H3](references/methods/formatRules/minimaxH3.md), or [Gemini Omni](references/methods/formatRules/geminiOmni.md). Preserve required model syntax. |
 | Finalizing a script, asset table, storyboard, or prompt | [Saving finalized work](references/methods/canvasAndDelivery.md) section 6 |
-| Preparing to generate, checking status, or accepting output | [Canvas and delivery](references/methods/canvasAndDelivery.md) for authorization, status checks, and delivery evidence. Start generation only after explicit authorization because it consumes compute. |
+| Preparing to generate, choosing what to try first, checking status, or accepting output | [Canvas and delivery](references/methods/canvasAndDelivery.md) for authorization, the first test, status checks, and delivery evidence. Start generation only after explicit authorization because it consumes compute. |
 
 When the user says "what's next" or "continue", write the next document directly, without asking them to reorder stages or choose how to batch drafting. A full-episode storyboard goes in its own round before the first video prompt, even when the user asks to see clip 1 first.
 

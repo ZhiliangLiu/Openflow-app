@@ -35,7 +35,7 @@ The dialogue block states four facts: **who speaks, in what time window, who sta
 - Speaker and time window: "A (0.5–2.0 s, left half of frame)".
 - **Say only the line in quotation marks**: verbatim from the script; outside the dialogue there is only breathing and room sound. Do not write "hey" or "wait" that would add words the script does not have.
 - **People who are not speaking keep their lips still**, with only breathing and blinking, closed between lines.
-- If a shot starts speaking immediately, the first syllable comes within 0.3 seconds after the action begins (the 0.5-second editing margin at each end does not count, so the first line falls at 0.5–0.8 seconds at the earliest); when resonance is needed, leave more than 1 second before and after the line. If the first two seconds are all action, the line gets squeezed into the later part and truncated.
+- If a shot starts speaking immediately, the first syllable comes within 0.3 seconds after the action begins (at 0.5–0.8 seconds in a clip with the head margin of `references/methods/segmentationAndAssembly.md` section 7); when resonance is needed, leave more than 1 second before and after the line. If the first two seconds are all action, the line gets squeezed into the later part and truncated.
 - **One line per shot**, one split point per speaker, with the answer in the next shot. Overlapping speech is allowed; keep keywords clean.
 - Write one actionable mixing sentence ("ambience makes way under the dialogue; the voice is close and clean"), then choose one of three acoustic spaces: coming through a door / close to the mic with almost no room / a short reverb with a large space.
 - Dialogue keeps its original language and text: no translation, no on-screen subtitles, lip-synced.

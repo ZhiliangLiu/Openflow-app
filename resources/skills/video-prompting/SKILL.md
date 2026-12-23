@@ -13,14 +13,18 @@ metadata:
 
 The video model sees only this prompt and the bound media, and fills whatever is left open with the most common reading. Settle each item, then write it into the format's own blocks or keys:
 
-1. **Opening, second 0**: where each person is in the frame, which way torso and face point, what each hand holds or touches. Copy it from the bound first frame or the previous shot's actual last frame when there is one, because that is what the viewer sees.
-2. **Contact**: for a hug, hold, lean, carry or handover, who is in front and who is behind, which way both keep facing, which surfaces touch and where the arms go. One or two sentences for the touches that make the pose; leave out hands that change nothing.
-3. **Action**: one main change that fits the duration, as visible steps in order.
-4. **Ending, last second**: the pose held to the final frame, or the exact phase of a movement the next shot continues, in the same terms as the opening. The next shot opens from it.
-5. **Who is who**: the same visual role every time (`the woman in the grey coat`, `红衣女子`), repeated wherever a pronoun could mean two people in the shot.
-6. **Camera**: where it stands relative to the people, what it sees of each (profile, back, face), fixed or one move.
-7. **Count and place**: number of people and key props, the landmark each person stands by, light direction.
-8. **Sound**: the line this shot has in the script, who says it while other lips stay closed, and the ambient sound.
+1. **Join to the shot before**, from the storyboard row, or chosen here and named in the reply:
+   - *Continue*: the same camera with no cut. The previous clip's last frame is bound as `first-frame`, and the opening repeats it.
+   - *Cut*: everyone stays where they were, and the camera turns at least 30 degrees around them or the shot size changes by a full step (whole body, waist up, face). The camera stays on the same side of them, so whoever faced frame left still does. A clip without that first frame is always a cut: it is generated anew, and from nearly the same camera each small difference shows as a jump.
+   - *Skip* in time or place: the shot sets its own opening.
+2. **Opening, second 0**: where each person is in the frame, which way torso and face point, what each hand holds or touches. Copy it from the bound first frame or the previous shot's actual last frame when there is one, because that is what the viewer sees.
+3. **Contact**: for a hug, hold, lean, carry or handover, who is in front and who is behind, which way both keep facing, which surfaces touch and where the arms go. One or two sentences for the touches that make the pose; leave out hands that change nothing.
+4. **Action**: one main change that fits the duration, as visible steps in order.
+5. **Ending, last second**: the pose held to the final frame, or the exact phase of a movement the next shot continues, in the same terms as the opening. The next shot opens from it.
+6. **Who is who**: the same visual role every time (`the woman in the grey coat`, `红衣女子`), repeated wherever a pronoun could mean two people in the shot.
+7. **Camera**: where it stands relative to the people, what it sees of each (profile, back, face), fixed or one move.
+8. **Count and place**: number of people and key props, the landmark each person stands by, light direction.
+9. **Sound**: the line this shot has in the script, even when the request names only the action, because a shot filmed with closed lips has to be generated again to get it; who says it while other lips stay closed; and the ambient sound.
 
 Contact written out, because a bare `hugs` tends to be filmed face to face:
 
@@ -49,7 +53,7 @@ Camera, lighting, blocking, performance and motion belong to `shot-craft`; promp
 3. **Reconcile intent with footage.** Write from what was actually filmed when it is valid. When it differs from the storyboard, let the user choose between matching it and an approved repair; an identity drift, extra prop or plot mistake never becomes canon by itself (`continuity`).
 4. **Write a sealed prompt.** Restate state, action, contacts, camera, light and sound in full; "continue from the previous clip" and "same as above" mean nothing to a model that sees one prompt.
 
-Decide first how the shot follows the one before it: an uninterrupted same-camera continuation opens on its exact ending, a cut or reverse angle shows the same positions from the new side, and an intended time skip states its own opening. `continuity` covers adjacent-state matching; `long-video-chaining` covers the opening role per clip (`first-frame` or `reference-image`) and same-camera handover. If the node's opening input is missing or mismatched, flag it without overriding an approved input.
+`continuity` covers adjacent-state matching; `long-video-chaining` covers the opening role per clip (`first-frame` or `reference-image`) and same-camera handover. If the node's opening input is missing or mismatched, flag it without overriding an approved input.
 
 Mechanical edits (a typo, spacing, a label, block order) skip these reads; any change to state, action, contact, camera or shot meaning does them.
 
@@ -61,7 +65,7 @@ In a node XML file write semantic `@{...}` references in `<prompt>` and plain **
 
 The compiler renders each reference as the model's own marker (Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Kling `<<<image_N>>>`, nothing for Gemini Omni and Veo); Preview compile in the Inspector shows the result. Never hand-write markers or copy compiled prose into XML, except a literal tag the format file tells you to type, such as MiniMax H3's frame line.
 
-Give each character one fixed visual anchor phrase (hair, outfit, build), repeat it verbatim across shots, then use the visual role from item 5. Names appear only inside quoted dialogue, because media models draw bare names and literal-meaning nicknames (`小X`) as text or objects; `#name` warns outside quotes. Sentence wording belongs to `workflow` reference `references/methods/promptWriting.md`.
+Give each character one fixed visual anchor phrase (hair, outfit, build), repeat it verbatim across shots, then use the visual role from item 6. Names appear only inside quoted dialogue, because media models draw bare names and literal-meaning nicknames (`小X`) as text or objects; `#name` warns outside quotes. Sentence wording belongs to `workflow` reference `references/methods/promptWriting.md`.
 
 Image, video and audio prompts never reference documents or sections; write the needed script and storyboard content into the prompt.
 
@@ -78,5 +82,5 @@ The free local `openflow-local` / `title-card` model renders a still or solid co
 1. Reread the prompt as the video model does, without knowing the story. If a person, a facing, a contact or the ending can be pictured two ways, fix that sentence. Then go through the request and the shot's script or storyboard row: every action, line, prop and state is in the prompt or is left out on purpose.
 2. Save the complete prompt in its semantic file: `canvases/<canvas>/nodes/<id>.xml`, which creates the card, or `docs/<id>.md` for a standalone prompt. Add a canvas `note` with `addCanvasNode` only when a readable copy is needed.
 3. Run the format file's "Pre-handoff self-check" and report it line by line with a basis. Write "unchecked" for anything not verified, never a vague "all passed", and keep analysis, revision notes and self-check lines out of the prompt body.
-4. Reply in this order: the opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; the self-check; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
+4. Reply in this order: the join, opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; the self-check; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
 5. This is not a visual review: after an authorized generation run, inspect actual frames with `visual-review`, the last second included, and never claim visual inspection from the prompt or metadata.

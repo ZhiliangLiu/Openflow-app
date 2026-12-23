@@ -23,6 +23,7 @@ Before changing anything, pin the symptom to one layer and check its usual cause
 | Image flat, face brightened, no true black | Light | Exposure priority, allowed highlights, contrast ratio, light direction written? |
 | Action floats, props have no weight, looks like a game engine | Motion and physics | Contact points, weight transfer, in-transit states written? Total action beyond duration? |
 | Two people touch the wrong way, turn round, or let go at the end | Contact and ending | Front and behind, facing, arm path, and held last second written? If they were, fix the pose with a still first (skill `video-prompting`) |
+| The picture jumps between two clips although the poses match | Join | Nearly the same camera on both sides? Change the angle or shot size, or continue from the previous clip's last frame (skill `video-prompting`) |
 | Space falls apart when camera moves, axis crossed, teleporting, prop duplicated | Space and scale | One unchanging spatial map per scene? Axis, landmark distances, object counts written? |
 | Face acts while body rests, dead eyes, extras synchronized | Performance | Goals and tactics? Reaction before line ends? Visible micro-event in each still stretch? |
 | Dialogue, lip sync, timbre drift across shots | Dialogue and sound | Timbre block identical word for word? Non-speaking characters have still lips? |
