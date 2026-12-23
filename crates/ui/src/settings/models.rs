@@ -5797,6 +5797,24 @@ mod tests {
         window.run_until_parked();
     }
 
+    fn wait_until(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        condition: impl Fn(&mut VisualTestContext) -> bool,
+    ) {
+        for _ in 0..600 {
+            pump(runtime, window, 1);
+            if condition(window) {
+                return;
+            }
+        }
+        panic!("condition not reached");
+    }
+
+    fn page_loaded(window: &mut VisualTestContext, page: &gpui_kit::Entity<MediaModelsPage>) -> bool {
+        window.update(|_, cx| page.read(cx).settings.is_some())
+    }
+
     fn test_provider(id: &str) -> ProviderConfig {
         ProviderConfig::new(
             id,
@@ -6045,7 +6063,7 @@ mod tests {
             Root::new(page, window, cx)
         });
         let page = page_slot.expect("media models page");
-        pump(&runtime, window, 10);
+        wait_until(&runtime, window, |window| page_loaded(window, &page));
         window.update(|window, cx| {
             window.render_frame(cx);
             window.click("media-model-row-example-media-example-image", cx);
@@ -6085,7 +6103,16 @@ mod tests {
             assert!(window.has_active_dialog(cx), "delete confirmation is open");
             window.click("media-provider-delete-primary", cx);
         });
-        pump(&runtime, window, 40);
+        wait_until(&runtime, window, |window| {
+            window.update(|_, cx| {
+                page.read(cx).settings.as_ref().is_some_and(|settings| {
+                    settings
+                        .providers()
+                        .iter()
+                        .all(|entry| entry.descriptor().id != "example-media")
+                })
+            })
+        });
         let stored = runtime
             .block_on(handle.media_provider_settings())
             .expect("media providers");
@@ -6099,15 +6126,6 @@ mod tests {
             harness.credentials().value("media-provider:example-media"),
             None
         );
-        window.update(|_, cx| {
-            let settings = page.read(cx).settings.as_ref().expect("page settings");
-            assert!(
-                settings
-                    .providers()
-                    .iter()
-                    .all(|entry| entry.descriptor().id != "example-media")
-            );
-        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
@@ -6163,8 +6181,8 @@ mod tests {
             page_slot = Some(page.clone());
             Root::new(page, window, cx)
         });
-        let _page = page_slot.expect("media models page");
-        pump(&runtime, window, 20);
+        let page = page_slot.expect("media models page");
+        wait_until(&runtime, window, |window| page_loaded(window, &page));
         window.update(|window, cx| {
             window.render_frame(cx);
             window.click("media-provider-row-example-media", cx);
@@ -6203,7 +6221,16 @@ mod tests {
             assert!(window.has_active_dialog(cx), "rebind confirmation is open");
             window.click("media-provider-rebind-primary", cx);
         });
-        pump(&runtime, window, 40);
+        wait_until(&runtime, window, |window| {
+            window.update(|_, cx| {
+                page.read(cx).settings.as_ref().is_some_and(|settings| {
+                    settings.providers().iter().any(|entry| {
+                        entry.descriptor().id == "example-media"
+                            && matches!(entry.source(), app::MediaProviderSource::Plugin { .. })
+                    })
+                })
+            })
+        });
         let stored = stored_settings();
         let config = &stored["settings"]["mediaProviderConfigs"]["example-media"];
         assert_eq!(config["source"]["plugin"], json!("example.media"));
