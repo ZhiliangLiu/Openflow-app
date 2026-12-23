@@ -7189,7 +7189,7 @@ fn bound_video_clip(
         .then(|| input_primary_image_path(snapshot, scope, target))
         .flatten()
         .filter(|path| media_asset_type(path) == app::AssetType::Video)
-        .and_then(|path| app::WorkspacePath::parse(path).ok())
+        .and_then(|path| app::WorkspacePath::parse(&path).ok())
 }
 
 fn stale_reason_key(reason: app::StaleReason) -> &'static str {
