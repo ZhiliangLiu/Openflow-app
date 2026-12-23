@@ -455,14 +455,10 @@ pub(crate) const PROMPT_HELP_FORMAT_CUTOFF: &str = "<!-- openflow:prompt-help-cu
 /// A format file up to this many bytes is injected whole and needs no cutoff marker.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "prompt help does not inject format rules yet")
+    expect(dead_code, reason = "only tests compare format file sizes with it")
 )]
 pub(crate) const PROMPT_HELP_FORMAT_SPLIT_THRESHOLD: usize = 8_192;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "prompt help does not inject format rules yet")
-)]
 pub(crate) fn format_rule_for_prompt_help(reference_path: &str) -> Option<&'static str> {
     let content = find_builtin_skill_reference("workflow", reference_path)?.content;
     Some(
@@ -472,10 +468,6 @@ pub(crate) fn format_rule_for_prompt_help(reference_path: &str) -> Option<&'stat
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "prompt help does not inject format rules yet")
-)]
 pub(crate) fn video_format_reference_for_model(
     family: &str,
     model: &str,
