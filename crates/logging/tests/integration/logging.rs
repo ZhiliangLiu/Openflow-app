@@ -451,7 +451,7 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             log::debug!(target: "wgpu_hal::metal", "wgpu hal debug noise");
             log::warn!(target: "wgpu_hal::metal", "wgpu hal warning kept");
             if cfg!(debug_assertions) {
-                logging::debug!(target: "app", state = "kept");
+                logging::debug!(target: "app", state = "running");
             }
             assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
             let page = logging.query(LogQuery::new().with_min_level(Level::TRACE))?;
@@ -473,7 +473,7 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
                         && record
                             .fields()
                             .iter()
-                            .any(|(key, value)| key == "state" && value == "kept")
+                            .any(|(key, value)| key == "state" && value == "running")
                 }));
             } else {
                 assert_eq!(page.records().len(), 1);
