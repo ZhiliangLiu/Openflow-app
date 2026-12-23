@@ -11,10 +11,10 @@ A horizontal-screen series with 5–20 minutes per episode and a complete setup�
 
 1. How long is an episode: 5–10 minutes or 10–20 minutes? — decides structure and cost.
 2. What genre: mystery, period, costume or contemporary? — decides narrative pacing and the asset route.
-3. How many episodes for the season, and do you make the first three as a sample or the whole season? — decides scale and schedule.
+3. How many episodes for the season, and do you make one pilot episode first or the whole season? — decides scale and schedule.
 4. How is the voice produced: native model audio or external dubbing? — decides dialogue and mixing.
 
-Conservative defaults if unanswered: 10 minutes per episode, 12 episodes, the first three episodes first, and native audio. State they can be overridden. If the genre cannot be drawn out, give two concrete subjects to choose from.
+Conservative defaults if unanswered: 10 minutes per episode, 12 episodes planned with a 1-episode pilot first, and native audio. One episode of this length already shows a full arc; expand after it passes. State they can be overridden. If the genre cannot be drawn out, give two concrete subjects to choose from.
 
 ## What makes it work
 
@@ -22,7 +22,7 @@ Conservative defaults if unanswered: 10 minutes per episode, 12 episodes, the fi
 - Whole season: episodes 1–3 establish the world and main question with a self-contained small case each; middle episodes confront and turn, changing a relationship or leverage every few episodes; final episodes close the main question and leave a renewal hook without opening a crowd of new factions.
 - Hard constraints: keep scenes and speaking cast tight—few scenes per episode and few speakers per scene—because each added location or speaker multiplies assets; every scene has a goal and no pure transitions, so no scene wastes time; the cold open starts with a person and a consequence, not exposition, because consequence hooks before backstory; the episode's end question comes from this episode's choice, not a "next episode" preview, and the next episode's opening answers the previous question, so each episode pays off its own setup.
 - Leave a beat of reaction or aftermath in every scene and let characters pause, or scenes feel like a synopsis; add a real turn at the midpoint of long episodes instead of filling time with inserts and walking. In each scene give the conflict an object or a position to fight over (a bait parcel, a key, a seat) because dialogue alone has no visual conflict. Deliver versions with and without dialogue.
-- Methods: [story and screenwriting](references/methods/storyDevelopment.md), [asset design](references/methods/assetDesign.md), [segmentation and assembly](references/methods/segmentationAndAssembly.md), [shot design](references/methods/shotDesign.md), [performance and action](references/methods/actingAndMovement.md), [sound](references/methods/sound.md).
+- Methods: [story and screenwriting](references/methods/storyDevelopment.md), [novel adaptation](references/methods/novelAdaptation.md) when the source is a novel, [asset design](references/methods/assetDesign.md), [segmentation and assembly](references/methods/segmentationAndAssembly.md), [shot design](references/methods/shotDesign.md), [performance and action](references/methods/actingAndMovement.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

@@ -222,6 +222,13 @@ const BUILTIN_TEMPLATES: &[BuiltinTemplate] = &[
         content: include_str!("../../../resources/templates/doc/storyboard-table.md"),
     },
     BuiltinTemplate {
+        id: "doc/idea-bank",
+        display_name: "Idea bank",
+        kind: TemplateKind::Drafting,
+        description: "Parking list for sharp or risky ideas cut in review, revisited once before locking.",
+        content: include_str!("../../../resources/templates/doc/idea-bank.md"),
+    },
+    BuiltinTemplate {
         id: "portrait/front-closeup",
         display_name: "Front portrait close-up",
         kind: TemplateKind::Fragment,
@@ -296,6 +303,7 @@ const BUILTIN_SKILL_REFERENCES: &[BuiltinReference] = &[
     builtin_reference!("workflow", "references/methods/formatRules/seedance.md"),
     builtin_reference!("workflow", "references/methods/generationAndRevision.md"),
     builtin_reference!("workflow", "references/methods/lightingAndColor.md"),
+    builtin_reference!("workflow", "references/methods/novelAdaptation.md"),
     builtin_reference!("workflow", "references/methods/promptWriting.md"),
     builtin_reference!("workflow", "references/methods/scriptsAndNarration.md"),
     builtin_reference!("workflow", "references/methods/segmentationAndAssembly.md"),
@@ -676,5 +684,19 @@ mod tests {
         }
         assert!(find_builtin_skill_reference("video-prompting", "references/title-card.md").is_some());
         assert!(find_builtin_skill_reference("workflow", "references/sop/sopTemplate.md").is_none());
+    }
+
+    #[test]
+    fn novel_adaptation_reference_and_idea_bank_template_are_registered() {
+        let workflow = find_builtin_skill("workflow").expect("workflow skill");
+        let path = "references/methods/novelAdaptation.md";
+        assert!(workflow.content.contains(path));
+        assert!(find_builtin_skill_reference("workflow", path).is_some());
+
+        assert_eq!(super::builtin_templates().len(), 15);
+        assert!(workflow.content.contains("`doc/idea-bank`"));
+        let template = super::find_builtin_template("doc/idea-bank").expect("idea bank template");
+        assert_eq!(template.kind, crate::template_catalog::TemplateKind::Drafting);
+        assert!(template.content.contains("复看结论"));
     }
 }

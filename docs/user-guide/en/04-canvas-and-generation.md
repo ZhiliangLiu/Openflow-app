@@ -136,7 +136,7 @@ When you wire an upstream video card into a downstream `<video-gen>` node's inpu
 
 A new `First frame` binding to a video uses the video's last frame (`#last`) unless you choose another frame. An entity or variant whose cover is a video still uses its first frame. An existing binding without a frame selector keeps using the first frame.
 
-Video frame wires show clear edge labels such as `First · Last`, `First · 2.5s`, or `Sequence` so the relationship is readable without opening XML. For plans longer than 15 seconds, multiple segments, clean handover frames and anti-drift re-anchoring, use the built-in `long-video-chaining` skill (see [Chapter 6](06-ai-assistant-skills-and-templates.md)).
+Video frame wires show clear edge labels such as `First · Last`, `First · 2.5s`, or `Sequence` so the relationship is readable without opening XML. For takes longer than the model's single-generation cap, multiple segments, clean handover frames and anti-drift re-anchoring, use the built-in `long-video-chaining` skill (see [Chapter 6](06-ai-assistant-skills-and-templates.md)).
 
 ### Seam Inspection
 

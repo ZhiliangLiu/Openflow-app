@@ -277,9 +277,35 @@ The join column of a storyboard table (`接上一镜` in the built-in template) 
 - **Cut** (`切镜头`): everyone stays in place and faces the same side of the frame, while the angle or shot size clearly changes. Each clip is generated on its own, so from nearly the same camera small differences look like a jump in the picture.
 - **Skip** (`跳时间`): time or place changes, and the shot opens on a new picture.
 
-Before a batch of videos, the Assistant suggests trying the hardest body contact or join first, because the storyboard has to change if that one cannot be filmed. Before you assemble the film, ask the Assistant to check the joins: it compares the last frame of each clip with the first frame of the next. When it reviews a clip, it answers 5 to 8 questions taken from the storyboard with Pass, Fail, or Uncertain and names the frame it looked at. Camera movement, lip sync, and acting stay Uncertain until you play the clip. After 4 repair rounds on one shot it stops and leaves the decision to you. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
+Before a batch of videos, the Assistant suggests trying the hardest body contact or join first, because the storyboard has to change if that one cannot be filmed. Clips of 15 to 30 seconds are not the default: the scene decides the length, and the Assistant merges shots into a longer clip only when the action is simple and similar shots have not kept failing.
+
+Review runs in three tiers:
+
+1. **Single shot**: ask the Assistant to check each clip against the storyboard.
+2. **Seam**: ask it to check the joins, where it compares the last frame of each clip with the first frame of the next, or open [Seam Inspection](04-canvas-and-generation.md#seam-inspection) and play the join yourself.
+3. **Full episode**: play the [preview in Assemble film](07-creative-studio-workflows.md#previewing-selected-clips) once from start to end and judge hook, rhythm, voice, and length. The Assistant cannot watch the film, so it needs your answer here.
+
+The Assistant gives each rejected item one reason, so repeated failures are easy to spot: `identity` (person or outfit), `location` (space, scale, or light), `contact-action` (touch, grip, or movement), `audio-lipsync` (line, voice, or lips), or `pacing` (rhythm or cut point).
+
+When the Assistant reviews a clip, it answers 5 to 8 questions taken from the storyboard with Pass, Fail, or Uncertain and names the frame it looked at. Camera movement, lip sync, and acting stay Uncertain until you play the clip. After 4 repair rounds on one shot it stops and leaves the decision to you. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
 
 The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml`.
+
+### Novel Adaptation
+
+Give the Assistant a novel and ask, for example, `Turn this novel into a comic drama`. The `workflow` skill then works in this order:
+
+1. **Initial reading**: the Assistant reads the opening, the main turns, and the ending or latest chapter.
+2. **One question card**: it asks for format and look, episode length and count, how freely to adapt (follow, strengthen, or rebuild the source), and voice, with a cautious default first.
+3. **Art style**: a style entity the project already has is reused without a new confirmation image.
+4. **Full reading and outline**: every chapter is read before the outline of several episodes is locked. Episodes are cut where a character's situation changes, not by chapter or word count. Each source event is kept, merged, moved forward, rewritten, or cut with a reason and a chapter citation, and added beats are tagged as new.
+5. **Pilot**: 3 episodes when an episode runs 5 minutes or less, 1 episode when it runs longer. Only the characters, locations, and props that appear in the pilot are made first.
+
+Save a long novel as several `lore` documents split by chapter, each under 256 KiB, because the Assistant's text search skips larger files. The Assistant keeps the alias table, the list of planted hooks and their payoff episodes, and the continuity notes in `docs/` and checks them by reading; Openflow has no automatic check for an adaptation, so review these lists yourself before you approve the outline.
+
+A script gets at most two rounds of structural review and one round of wording review before the Assistant asks for your approval. Sharp or risky ideas cut along the way go into an Idea Bank document (template `doc/idea-bank`), which is reread once before the script is locked.
+
+The Assistant prepares the generation nodes. When it has no tool to generate media, it asks you to select the nodes, click `Run selected`, and confirm the plan in the [Run Bar](04-canvas-and-generation.md#run-bar-and-candidate-takes); nothing is generated until you click `Run`.
 
 ### V3 Project Protocol Reference Skills
 
@@ -303,7 +329,7 @@ Open the `Templates` tab in the Workspace left panel to browse reusable writing 
 ### Template Kinds and Scopes
 
 - **Kinds**:
-  - `Drafting` (`Drafting templates`): Full structural skeletons for entity descriptions, scripts, and storyboard tables.
+  - `Drafting` (`Drafting templates`): Full structural skeletons for entity descriptions, scripts, storyboard tables, and the Idea Bank.
   - `Fragment` (`Fragment templates`): Reusable prompt blocks (framing, lighting, portrait, turnaround sheets) composed into generation prompts.
 - **Scopes**: `Built-in` (shipped with Openflow), `Global` (shared across all your projects), and `Project` (customized inside the current project).
 
@@ -324,14 +350,15 @@ The preview body is selectable and scrolls inside the panel with a scrollbar; wi
 - `Open in workspace` (`Project` only): Opens the template directly in the Openflow Document Editor.
 - `Attach to chat`: Adds the template to the Assistant composer as a context reference chip without sending a message.
 
-### All 14 Built-In Templates
+### All 15 Built-In Templates
 
 | Template Name | Kind | Path | Purpose |
 | :--- | :--- | :--- | :--- |
 | `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s appearance and personality for an entity description |
 | `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
-| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured 11-column shot breakdown table for `docs/*.md`, with each shot's clip and input mode, join, viewing task, camera, and opening and ending state |
+| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured 11-column shot breakdown table for `docs/*.md`, with a scene header and each shot's clip and input mode, join, viewing task, camera, and opening and ending state |
+| `Idea bank` | `Drafting` | `doc/idea-bank.md` | List of sharp or risky ideas cut in review, with the reason and a final verdict for each |
 | `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and lighting skeleton for location entities |
 | `Prop design` | `Drafting` | `prop/design.md` | Shape, scale, material, and marking skeleton for story-critical prop entities |
 | `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton, one axis per line, for style entities |
