@@ -6,8 +6,9 @@ use agent::contracts::{
     ToolDefinition, ToolError, ToolInvocation, ToolOutput, ToolScope, WorkspaceId,
 };
 use agent::extensions::{
-    AgentExtensions, PluginPrompt, PluginRef, PromptDrop, PromptDropReason, PromptPart,
-    PromptSectionRequest,
+    AgentExtensions, ContextBlockV15, ContextPositionV15, FailurePolicyV15, ModelRequestV15,
+    PluginPrompt, PluginRef, PluginRequestHookMeta, PromptDrop, PromptDropReason, PromptPart,
+    PromptSectionRequest, RequestExtensionV15,
 };
 use agent::test_support::{
     build_prompt_request_with_extensions, build_prompt_request_with_teams, build_system_prompt,
@@ -970,4 +971,72 @@ async fn failing_team_list_does_not_fail_the_request_but_cancellation_propagates
     .await
     .expect_err("cancellation propagates");
     assert_eq!(cancelled.code(), "agent.cancelled");
+}
+
+struct ContextExtensions;
+
+impl AgentExtensions for ContextExtensions {
+    fn has_v1_5_assistant_contributions(&self, _scope: ToolScope) -> bool {
+        true
+    }
+
+    fn v1_5_request_plugins(&self, _scope: ToolScope) -> Vec<PluginRequestHookMeta> {
+        vec![PluginRequestHookMeta {
+            plugin: test_plugin(),
+            overlay_enabled: false,
+            overlay_authorized: false,
+            params_authorized: false,
+            on_failure: FailurePolicyV15::Block,
+            max_context_chars: 1_000,
+            timeout_ms: 1_000,
+        }]
+    }
+
+    fn invoke_before_model_request<'a>(
+        &'a self,
+        _plugin_id: &'a str,
+        request: ModelRequestV15,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<RequestExtensionV15, AgentError>> {
+        Box::pin(async move {
+            Ok(RequestExtensionV15 {
+                contexts: vec![ContextBlockV15 {
+                    id: "note".to_owned(),
+                    position: ContextPositionV15::SystemSuffix,
+                    label: "Note".to_owned(),
+                    text: format!("PLUGIN-CONTEXT for {} tools", request.tools.len()),
+                }],
+                parameters: Vec::new(),
+                overlay: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn request_plugin_context_reaches_a_chat_with_many_tools() {
+    let tools = (0..40)
+        .map(|index| stub_tool(&format!("tool_{index}"), "Do something", &[]))
+        .collect::<Vec<_>>();
+    let (request, _) = build_prompt_request_with_extensions(
+        &PromptResources::default(),
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &tools,
+        false,
+        false,
+        None,
+        1,
+        Arc::new(ContextExtensions),
+    )
+    .await
+    .expect("request");
+    assert_eq!(request.tools.len(), 40);
+    assert!(
+        request
+            .system
+            .unwrap_or_default()
+            .contains("PLUGIN-CONTEXT for 40 tools")
+    );
 }

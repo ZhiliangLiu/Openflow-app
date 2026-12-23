@@ -31,6 +31,7 @@ use crate::contracts::{
     ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope,
     ToolStatus, ToolTiming, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
 };
+use crate::context::BuiltRequest;
 use crate::extensions::{
     AssistantReply, DeliveryKind, PluginRef, PluginRewrite, RebuildReasonV15, ReplyOutcome,
     RequestTriggerV15, RetryDirectiveV15, RetryErrorFallbackV15, TurnInput, TurnOutcome,
@@ -407,7 +408,6 @@ impl SessionState {
         if self.context_window.load(Ordering::SeqCst) != selection.context_window
             || self.max_output_tokens.load(Ordering::SeqCst) != selection.max_output_tokens
         {
-            // The cached request size belongs to the previous selection.
             self.context_tokens.store(0, Ordering::SeqCst);
         }
         self.context_window
@@ -782,11 +782,9 @@ pub(crate) struct LogicalRequestContext {
     pub build: u32,
     pub attempt: u32,
     pub provider_attempt: u32,
-    pub prune_done: bool,
-    pub compact_done: bool,
     pub context_compacted: bool,
     pub offload_rebuilds: usize,
-    pub pre_turn_disabled: bool,
+    pub v1_5_active: bool,
     pub retry_message: Option<String>,
     pub provider_retry_attempts: usize,
     pub last_base_estimated: u64,
@@ -802,18 +800,16 @@ pub(crate) struct LogicalRequestContext {
 }
 
 impl LogicalRequestContext {
-    pub(crate) fn new(turn_index: u32) -> Self {
+    pub(crate) fn new(turn_index: u32, v1_5_active: bool) -> Self {
         Self {
             request_id: uuid::Uuid::new_v4().to_string(),
             turn_index,
             build: 0,
             attempt: 0,
             provider_attempt: 0,
-            prune_done: false,
-            compact_done: false,
             context_compacted: false,
             offload_rebuilds: 0,
-            pre_turn_disabled: false,
+            v1_5_active,
             retry_message: None,
             provider_retry_attempts: 0,
             last_base_estimated: 0,
@@ -830,19 +826,26 @@ impl LogicalRequestContext {
     }
 }
 
-pub(crate) struct RunV15State {
+pub(crate) struct RunState {
     pub compaction_cooldown: Option<(u64, usize)>,
     pub tool_result_cache: ToolResultRewriteCache,
     pub retry_budget: RetryBudgetTracker,
 }
 
-impl RunV15State {
+impl RunState {
     pub(crate) fn new() -> Self {
         Self {
             compaction_cooldown: None,
             tool_result_cache: ToolResultRewriteCache::new(),
             retry_budget: RetryBudgetTracker::new(),
         }
+    }
+
+    fn compaction_cooling(&self, turn_index: usize, estimated: u64) -> bool {
+        self.compaction_cooldown.is_some_and(|(tokens, index)| {
+            turn_index < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
+                && estimated < tokens.saturating_mul(110) / 100
+        })
     }
 
     pub(crate) fn begin_request(&mut self) {
@@ -854,7 +857,7 @@ impl RunV15State {
     }
 }
 
-pub(crate) struct AssistantPersistV15 {
+pub(crate) struct AssistantPersist {
     pub request_id: String,
     pub build: u32,
     pub sent_view_estimate: Option<PluginViewEstimateRecord>,
@@ -862,10 +865,20 @@ pub(crate) struct AssistantPersistV15 {
     pub audit_id: Option<String>,
 }
 
-pub(crate) struct V15UsageSnapshot {
-    pub threshold_estimate: u64,
-    pub base_estimated: u64,
-    pub effective_estimated: u64,
+struct RequestUsage {
+    threshold_estimate: u64,
+    base_estimated: u64,
+    effective_estimated: u64,
+}
+
+impl RequestUsage {
+    fn new(built: &BuiltRequest, measured: u64) -> Self {
+        Self {
+            threshold_estimate: built.base_estimated.max(measured),
+            base_estimated: built.base_estimated,
+            effective_estimated: built.effective_estimated,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1988,7 +2001,6 @@ impl AgentRuntime {
                         document.apply_delete(&entry_ids, reply_to.as_deref(), &timestamp)
                     })
                     .await?;
-                // The cached request size belongs to the deleted messages.
                 state.store_context_tokens(0);
                 Ok(CommandOutcome::SessionChanged(build_snapshot(&state)))
             }
@@ -3551,7 +3563,7 @@ impl RuntimeInner {
         clippy::too_many_arguments,
         reason = "run coordination needs the explicit run state"
     )]
-    async fn run_v15_turn(
+    async fn run_model_turn(
         &self,
         state: &Arc<SessionState>,
         selection: &ModelSelection,
@@ -3560,17 +3572,26 @@ impl RuntimeInner {
         tools: &[Arc<dyn crate::contracts::Tool>],
         task_state: &mut TurnState,
         turn_index: usize,
-        run_v15: &mut RunV15State,
-    ) -> Result<(Turn, AssistantPersistV15, V15UsageSnapshot), AgentError> {
-        run_v15.begin_request();
-        let mut logical = LogicalRequestContext::new(turn_index.min(u32::MAX as usize) as u32);
+        run: &mut RunState,
+    ) -> Result<(Turn, Option<(AssistantPersist, RequestUsage)>), AgentError> {
+        run.begin_request();
+        let scope = crate::context::request_scope_for_state(state).0;
+        let v1_5_active = scope != ToolScope::PromptHelp
+            && self
+                .dependencies
+                .extensions()
+                .has_v1_5_assistant_contributions(scope);
+        let mut logical = LogicalRequestContext::new(
+            turn_index.min(u32::MAX as usize) as u32,
+            v1_5_active,
+        );
         let trigger = if turn_index == 0 {
             RequestTriggerV15::Initial
         } else {
             RequestTriggerV15::AfterTool
         };
         let mut built = self
-            .build_request_v1_5(
+            .build_request(
                 state,
                 selection,
                 tools,
@@ -3578,7 +3599,7 @@ impl RuntimeInner {
                 run_id,
                 cancel,
                 &mut logical,
-                run_v15,
+                run,
                 trigger,
                 None,
             )
@@ -3588,81 +3609,46 @@ impl RuntimeInner {
             selection.max_output_tokens,
             session_context_limit(state),
         );
-        let mut measured_base = v15_measured_base_tokens(state, selection);
-        let mut base_estimated = built.base_estimated;
-        let mut effective_estimated = built.effective_estimated;
-        let mut threshold_estimate = base_estimated.max(measured_base);
-        if !logical.pre_turn_disabled && budget.is_enabled() {
-            if threshold_estimate >= budget.prune_at && !logical.prune_done {
-                let base_before = base_estimated;
-                match self
-                    .prune_tool_results(state, &budget, threshold_estimate)
-                    .await
-                {
-                    Ok(true) => {
-                        logical.prune_done = true;
-                        logical.build = logical.build.saturating_add(1);
-                        built = self
-                            .build_request_v1_5(
-                                state,
-                                selection,
-                                tools,
-                                task_state.current(),
-                                run_id,
-                                cancel,
-                                &mut logical,
-                                run_v15,
-                                RequestTriggerV15::Rebuilt,
-                                Some(RebuildReasonV15::Prune),
-                            )
-                            .await?;
-                        let reclaimed = base_before.saturating_sub(built.base_estimated);
-                        measured_base = measured_base.saturating_sub(reclaimed);
-                        base_estimated = built.base_estimated;
-                        effective_estimated = built.effective_estimated;
-                        threshold_estimate = base_estimated.max(measured_base);
-                        self.publish_stats_v15(
-                            state,
-                            selection,
-                            &V15UsageSnapshot {
-                                threshold_estimate,
-                                base_estimated,
-                                effective_estimated,
-                            },
-                        );
-                    }
-                    Ok(false) => {}
-                    Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-                    Err(error) => return Err(error),
-                }
-            }
-            let compaction_paused = threshold_estimate >= budget.compact_at
-                && v15_compaction_paused(state, selection);
-            let cooling = v15_compaction_cooling_usize(run_v15, turn_index, threshold_estimate);
-            if threshold_estimate >= budget.compact_at
-                && !logical.compact_done
-                && !logical.pre_turn_disabled
-                && !cooling
-                && !compaction_paused
+        let mut measured = measured_base_tokens(state, selection);
+        if budget.is_enabled() {
+            let estimated = built.base_estimated.max(measured);
+            if estimated >= budget.prune_at
+                && self.prune_tool_results(state, &budget, estimated).await?
             {
-                match self
-                    .compact_run(
+                let before = built.base_estimated;
+                logical.build = logical.build.saturating_add(1);
+                built = self
+                    .build_request(
                         state,
                         selection,
-                        None,
-                        logical.retry_message.as_deref(),
+                        tools,
+                        task_state.current(),
+                        run_id,
                         cancel,
+                        &mut logical,
+                        run,
+                        RequestTriggerV15::Rebuilt,
+                        Some(RebuildReasonV15::Prune),
                     )
-                    .await
-                {
-                    Ok(Compaction::Compacted) => {
+                    .await?;
+                measured = measured.saturating_sub(before.saturating_sub(built.base_estimated));
+                self.publish_request_stats(
+                    state,
+                    selection,
+                    v1_5_active.then(|| RequestUsage::new(&built, measured)).as_ref(),
+                );
+            }
+            let estimated = built.base_estimated.max(measured);
+            if estimated >= budget.compact_at
+                && !compaction_paused(state, selection)
+                && !run.compaction_cooling(turn_index, estimated)
+            {
+                match self.compact_run(state, selection, None, None, cancel).await? {
+                    Compaction::Compacted => {
                         record_compaction_result(state, selection, true);
-                        logical.compact_done = true;
-                        logical.context_compacted = true;
                         logical.build = logical.build.saturating_add(1);
-                        measured_base = v15_measured_base_tokens(state, selection);
                         built = self
-                            .build_request_v1_5(
+                            .build_request(
                                 state,
                                 selection,
                                 tools,
@@ -3670,62 +3656,63 @@ impl RuntimeInner {
                                 run_id,
                                 cancel,
                                 &mut logical,
-                                run_v15,
+                                run,
                                 RequestTriggerV15::Rebuilt,
                                 Some(RebuildReasonV15::Compaction),
                             )
                             .await?;
-                        base_estimated = built.base_estimated;
-                        effective_estimated = built.effective_estimated;
-                        threshold_estimate = base_estimated.max(measured_base);
-                        run_v15.compaction_cooldown = Some((threshold_estimate, turn_index));
-                        self.publish_stats_v15(
+                        measured = measured_base_tokens(state, selection);
+                        run.compaction_cooldown =
+                            Some((built.base_estimated.max(measured), turn_index));
+                        self.publish_request_stats(
                             state,
                             selection,
-                            &V15UsageSnapshot {
-                                threshold_estimate,
-                                base_estimated,
-                                effective_estimated,
-                            },
+                            v1_5_active.then(|| RequestUsage::new(&built, measured)).as_ref(),
                         );
                     }
-                    Ok(Compaction::NothingToCompact | Compaction::Failed) => {
+                    Compaction::NothingToCompact | Compaction::Failed => {
                         record_compaction_result(state, selection, false);
-                        run_v15.compaction_cooldown = Some((threshold_estimate, turn_index));
+                        run.compaction_cooldown = Some((estimated, turn_index));
                     }
-                    Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-                    Err(error) => return Err(error),
                 }
             }
         }
+        let output_cap = budget.request_output_tokens(
+            built.effective_estimated.max(measured),
+            selection.context_window,
+        );
+        let max_output = built
+            .request
+            .max_output_tokens
+            .map_or(output_cap, |tokens| tokens.min(output_cap));
         let turn = self
             .model_turn(
                 state,
                 run_id,
                 selection,
                 tools,
-                built.request,
+                built.request.with_max_output_tokens(max_output),
                 cancel,
                 turn_index,
                 task_state,
-                Some(&mut logical),
-                Some(run_v15),
+                &mut logical,
+                run,
             )
             .await?;
-        base_estimated = logical.last_base_estimated;
-        effective_estimated = logical.last_effective_estimated;
-        threshold_estimate = base_estimated.max(measured_base);
-        let usage = V15UsageSnapshot {
-            threshold_estimate,
-            base_estimated,
-            effective_estimated,
+        if !v1_5_active {
+            return Ok((turn, None));
+        }
+        let usage = RequestUsage {
+            threshold_estimate: logical.last_base_estimated.max(measured),
+            base_estimated: logical.last_base_estimated,
+            effective_estimated: logical.last_effective_estimated,
         };
-        let persist = AssistantPersistV15 {
+        let persist = AssistantPersist {
             request_id: logical.request_id.clone(),
             build: logical.build,
             sent_view_estimate: logical.sent.then_some(PluginViewEstimateRecord {
-                base_estimated,
-                effective_estimated,
+                base_estimated: usage.base_estimated,
+                effective_estimated: usage.effective_estimated,
                 provider_prompt_tokens: 0,
                 provider_delta_tokens: 0,
                 sent: true,
@@ -3733,7 +3720,7 @@ impl RuntimeInner {
             plugin_replayed: turn.plugin_replayed.clone(),
             audit_id: logical.last_audit_id.clone(),
         };
-        Ok((turn, persist, usage))
+        Ok((turn, Some((persist, usage))))
     }
 
     #[expect(
@@ -3752,8 +3739,7 @@ impl RuntimeInner {
     ) -> RunOutcome {
         let mut turn_index = 0usize;
         let mut truncated_outputs: u8 = 0;
-        let mut compaction_cooldown: Option<(u64, usize)> = None;
-        let mut run_v15 = RunV15State::new();
+        let mut run = RunState::new();
         loop {
             if cancel.is_cancelled() {
                 state
@@ -3772,165 +3758,13 @@ impl RuntimeInner {
                     Err(error) => return error_outcome(error),
                 }
             }
-            let mut v15_persist: Option<AssistantPersistV15> = None;
-            let mut v15_usage: Option<V15UsageSnapshot> = None;
-            let request_scope = crate::context::request_scope_for_state(state);
-            let use_v15 = request_scope.0 != ToolScope::PromptHelp
-                && self
-                    .dependencies
-                    .extensions()
-                    .has_v1_5_assistant_contributions(request_scope.0);
-            let turn = if use_v15 {
-                match self
-                    .run_v15_turn(
-                        state,
-                        selection,
-                        run_id,
-                        cancel,
-                        tools,
-                        logical,
-                        turn_index,
-                        &mut run_v15,
-                    )
-                    .await
-                {
-                    Ok((turn, persist, usage)) => {
-                        v15_persist = Some(persist);
-                        v15_usage = Some(usage);
-                        turn
-                    }
-                    Err(error) => {
-                        state
-                            .streaming
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .take();
-                        return error_outcome(error);
-                    }
-                }
-            } else {
-            let mut request = match self
-                .build_request(state, selection, tools, logical.current(), cancel)
-                .await
-            {
-                Ok(request) => request,
-                Err(error) => return error_outcome(error),
-            };
-            let budget = ContextBudget::for_session(
-                selection.context_window,
-                selection.max_output_tokens,
-                session_context_limit(state),
-            );
-            if budget.is_enabled() {
-                let measured_tokens = || {
-                    let loaded = state
-                        .document
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    measured_active_tokens(
-                        &loaded.document,
-                        Some(selection.protocol),
-                        &selection.provider_id,
-                        &selection.model_id,
-                    )
-                    .total
-                };
-                let measured = measured_tokens();
-                let mut estimated = crate::context::estimate_request_tokens(&request).max(measured);
-                if estimated >= budget.prune_at {
-                    let estimate_before_prune = crate::context::estimate_request_tokens(&request);
-                    match self.prune_tool_results(state, &budget, estimated).await {
-                        Ok(true) => {
-                            request = match self
-                                .build_request(state, selection, tools, logical.current(), cancel)
-                                .await
-                            {
-                                Ok(request) => request,
-                                Err(error) => return error_outcome(error),
-                            };
-                            let rebuilt = crate::context::estimate_request_tokens(&request);
-                            let reclaimed = estimate_before_prune.saturating_sub(rebuilt);
-                            estimated = rebuilt.max(measured.saturating_sub(reclaimed));
-                            self.publish_stats(state, selection);
-                        }
-                        Ok(false) => {}
-                        Err(AgentError::Cancelled) => return RunOutcome::Cancelled,
-                        Err(error) => return error_outcome(error),
-                    }
-                }
-                let compaction_paused = {
-                    let mut failures = state
-                        .compaction_failures
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let paused = estimated >= budget.compact_at
-                        && failures.paused(
-                            &selection.provider_id,
-                            &selection.model_id,
-                            budget.context_window,
-                        );
-                    if paused && !failures.pause_logged {
-                        failures.pause_logged = true;
-                        logging::warn!(
-                            provider_id = %selection.provider_id,
-                            model_id = %selection.model_id,
-                            context_window = budget.context_window,
-                            "agent.compaction_paused"
-                        );
-                    }
-                    paused
-                };
-                let cooling = compaction_cooldown.is_some_and(|(tokens, index)| {
-                    turn_index < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
-                        && estimated < tokens.saturating_mul(110) / 100
-                });
-                if estimated >= budget.compact_at && !cooling && !compaction_paused {
-                    match self.compact_run(state, selection, None, None, cancel).await {
-                        Ok(Compaction::Compacted) => {
-                            record_compaction_result(state, selection, true);
-                            request = match self
-                                .build_request(state, selection, tools, logical.current(), cancel)
-                                .await
-                            {
-                                Ok(request) => request,
-                                Err(error) => return error_outcome(error),
-                            };
-                            // Do not compact again next turn unless the request
-                            // grew; a tail or tool schema that still exceeds the
-                            // threshold must not trigger a request every turn.
-                            let rebuilt = crate::context::estimate_request_tokens(&request);
-                            estimated = rebuilt.max(measured_tokens());
-                            compaction_cooldown = Some((rebuilt, turn_index));
-                            self.publish_stats(state, selection);
-                        }
-                        Ok(Compaction::NothingToCompact | Compaction::Failed) => {
-                            record_compaction_result(state, selection, false);
-                            compaction_cooldown = Some((estimated, turn_index));
-                        }
-                        Err(AgentError::Cancelled) => return RunOutcome::Cancelled,
-                        Err(error) => return error_outcome(error),
-                    }
-                }
-                request = request.with_max_output_tokens(
-                    budget.request_output_tokens(estimated, selection.context_window),
-                );
-            }
-            match self
-                .model_turn(
-                    state,
-                    run_id,
-                    selection,
-                    tools,
-                    request,
-                    cancel,
-                    turn_index,
-                    logical,
-                    None,
-                    None,
+            let (turn, plugin_records) = match self
+                .run_model_turn(
+                    state, selection, run_id, cancel, tools, logical, turn_index, &mut run,
                 )
                 .await
             {
-                Ok(turn) => turn,
+                Ok(result) => result,
                 Err(error) => {
                     state
                         .streaming
@@ -3939,13 +3773,13 @@ impl RuntimeInner {
                         .take();
                     return error_outcome(error);
                 }
-            }
             };
+            let (persist, usage) = plugin_records.unzip();
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
             let persist_result = self
                 .persist_assistant(
-                    state, selection, &turn, &timestamp, false, cancel, v15_persist,
+                    state, selection, &turn, &timestamp, false, cancel, persist,
                 )
                 .await;
             state
@@ -3956,11 +3790,7 @@ impl RuntimeInner {
             if let Err(error) = persist_result {
                 return error_outcome(error);
             }
-            if let Some(usage) = &v15_usage {
-                self.publish_stats_v15(state, selection, usage);
-            } else {
-                self.publish_stats(state, selection);
-            }
+            self.publish_request_stats(state, selection, usage.as_ref());
             if !matches!(turn.reason, Some(providers::FinishReason::Length)) {
                 truncated_outputs = 0;
             }
@@ -5891,12 +5721,16 @@ impl RuntimeInner {
         Ok(Compaction::Compacted)
     }
 
-    pub(crate) fn publish_stats_v15(
+    fn publish_request_stats(
         &self,
         state: &SessionState,
         selection: &ModelSelection,
-        usage: &V15UsageSnapshot,
+        usage: Option<&RequestUsage>,
     ) {
+        let Some(usage) = usage else {
+            self.publish_stats(state, selection);
+            return;
+        };
         let loaded = state
             .document
             .lock()
@@ -6113,11 +5947,6 @@ fn protected_tail_start(
             .sum()
     };
     if let Some(&last) = users.last() {
-        // Keep the last two user turns when they fit in half of the transcript;
-        // otherwise fall back to one turn and finally to the token tail so a
-        // single long turn can still reclaim space. The user boundary wins over
-        // the token tail: counting one huge entry as tail would protect an old
-        // tool output that is no longer part of the recent conversation.
         let candidate = users
             .get(users.len().saturating_sub(2))
             .copied()
@@ -6277,7 +6106,7 @@ fn measured_active_tokens(
     }
 }
 
-pub(crate) fn v15_measured_base_tokens(
+pub(crate) fn measured_base_tokens(
     state: &SessionState,
     selection: &ModelSelection,
 ) -> u64 {
@@ -6294,7 +6123,7 @@ pub(crate) fn v15_measured_base_tokens(
     .base
 }
 
-pub(crate) fn v15_compaction_paused(state: &SessionState, selection: &ModelSelection) -> bool {
+fn compaction_paused(state: &SessionState, selection: &ModelSelection) -> bool {
     let budget = ContextBudget::for_session(
         selection.context_window,
         selection.max_output_tokens,
@@ -6319,28 +6148,6 @@ pub(crate) fn v15_compaction_paused(state: &SessionState, selection: &ModelSelec
         );
     }
     paused
-}
-
-pub(crate) fn v15_compaction_cooling(
-    run: &RunV15State,
-    turn_index: u32,
-    estimated: u64,
-) -> bool {
-    run.compaction_cooldown.is_some_and(|(tokens, index)| {
-        (turn_index as usize) < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
-            && estimated < tokens.saturating_mul(110) / 100
-    })
-}
-
-fn v15_compaction_cooling_usize(
-    run: &RunV15State,
-    turn_index: usize,
-    estimated: u64,
-) -> bool {
-    run.compaction_cooldown.is_some_and(|(tokens, index)| {
-        turn_index < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
-            && estimated < tokens.saturating_mul(110) / 100
-    })
 }
 
 fn compute_context(
@@ -8986,9 +8793,21 @@ mod session_lifecycle_tests {
         let cancel = types::CancellationToken::new();
         let request = runtime
             .inner
-            .build_request_excluding(&state, &test_selection(), &[], "", None, &cancel)
+            .build_request(
+                &state,
+                &test_selection(),
+                &[],
+                "",
+                &types::RunId::new(),
+                &cancel,
+                &mut LogicalRequestContext::new(0, false),
+                &mut RunState::new(),
+                RequestTriggerV15::Initial,
+                None,
+            )
             .await
-            .unwrap();
+            .unwrap()
+            .request;
         let text = request
             .messages
             .iter()

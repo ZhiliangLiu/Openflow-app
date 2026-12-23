@@ -592,6 +592,11 @@ pub async fn build_prompt_request_with_teams(
     } else {
         None
     };
+    let (scope, _, run_id) = crate::context::request_scope_for_state(&state);
+    let v1_5_active = inner
+        .dependencies
+        .extensions()
+        .has_v1_5_assistant_contributions(scope);
     let mut request: Option<providers::TextRequest> = None;
     for _ in 0..repetitions.max(1) {
         request = Some(
@@ -601,9 +606,15 @@ pub async fn build_prompt_request_with_teams(
                     &selection,
                     tools,
                     "prompt-task",
+                    &run_id,
                     &types::CancellationToken::new(),
+                    &mut crate::runtime::LogicalRequestContext::new(0, v1_5_active),
+                    &mut crate::runtime::RunState::new(),
+                    crate::extensions::RequestTriggerV15::Initial,
+                    None,
                 )
-                .await?,
+                .await?
+                .request,
         );
     }
     drop(prepared);

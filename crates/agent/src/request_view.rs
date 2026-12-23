@@ -1428,34 +1428,14 @@ pub(crate) fn validate_request_view(
     Ok(())
 }
 
-fn validate_provider_request(
-    view: &RequestView,
-    model: &str,
-    system: Option<&str>,
-) -> Result<(), OverlayError> {
-    let request = view.project_to_text_request(
-        model,
-        system.map(ToOwned::to_owned),
-        None,
-        None,
-        None,
-    );
-    request
-        .validate_limits(&providers::TextRequestLimits::node_generation())
-        .map_err(|error| OverlayError::invalid(format!("provider_validation_failed:{error}")))
-}
-
 pub(crate) fn repair_and_validate_request_view(
     base: &RequestView,
     view: &mut RequestView,
-    model: &str,
-    system: Option<&str>,
     compat: &providers::ModelCompat,
 ) -> Result<Vec<String>, OverlayError> {
     let mut repairs = Vec::new();
     repair_tool_pairing(&mut view.messages, &mut repairs);
     validate_request_view(base, view, compat)?;
-    validate_provider_request(view, model, system)?;
     Ok(repairs)
 }
 
@@ -1590,7 +1570,6 @@ pub(crate) fn apply_plugin_extension(
     meta: &PluginRequestHookMeta,
     extension: &RequestExtensionV15,
     build: u32,
-    model: &str,
     system: Option<&str>,
     compat: &providers::ModelCompat,
 ) -> Result<PluginExtensionOutcome, OverlayError> {
@@ -1644,13 +1623,12 @@ pub(crate) fn apply_plugin_extension(
                 }
                 .to_owned(),
             );
-            validate_provider_request(&working, model, system)?;
         } else {
             let mut repairs = Vec::new();
             let (edits, inserted_ids) =
                 execute_overlay(&mut working, meta, overlay, build, &mut repairs)?;
             let structural_repairs =
-                repair_and_validate_request_view(view, &mut working, model, system, compat)?;
+                repair_and_validate_request_view(view, &mut working, compat)?;
             repairs.extend(structural_repairs);
             overlay_audit.applied = true;
             overlay_audit.edits = edits;
@@ -1665,8 +1643,6 @@ pub(crate) fn apply_plugin_extension(
             overlay_audit.effective_sha256 =
                 Some(serialize_request_snapshot(&working, system, &Value::Null).sha256);
         }
-    } else {
-        validate_provider_request(&working, model, system)?;
     }
 
     *view = working;
@@ -2459,7 +2435,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -2601,7 +2576,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -2649,7 +2623,6 @@ mod tests {
                 "!!".to_owned(),
             )]))),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -2699,7 +2672,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -2729,7 +2701,6 @@ mod tests {
                 "u-legacy".to_owned(),
             )]))),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -2761,7 +2732,6 @@ mod tests {
                 "own-message".to_owned(),
             )]))),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -2807,7 +2777,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             3,
-            "model",
             None,
             &compat(false),
         )
@@ -2846,7 +2815,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             4,
-            "model",
             None,
             &compat(false),
         )
@@ -2905,7 +2873,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             2,
-            "model",
             None,
             &compat(false),
         )
@@ -2972,7 +2939,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3070,7 +3036,6 @@ mod tests {
                 "t1".to_owned(),
             )]))),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3120,7 +3085,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3146,7 +3110,6 @@ mod tests {
             &plugin_meta("q"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3169,7 +3132,6 @@ mod tests {
                 &plugin_meta("p"),
                 &ext,
                 1,
-                "model",
                 None,
                 &compat(false),
             )
@@ -3188,7 +3150,6 @@ mod tests {
             &plugin_meta("p"),
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3226,7 +3187,6 @@ mod tests {
             &meta,
             &make_extension(),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3255,7 +3215,6 @@ mod tests {
             &meta,
             &make_extension(),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3277,7 +3236,6 @@ mod tests {
             &meta,
             &make_extension(),
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3333,7 +3291,6 @@ mod tests {
             &meta,
             &ext,
             7,
-            "model",
             Some("base"),
             &compat(false),
         )
@@ -3403,7 +3360,6 @@ mod tests {
             &plugin_meta("p"),
             &duplicate,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3428,7 +3384,6 @@ mod tests {
             &invalid_meta,
             &too_large,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3460,7 +3415,6 @@ mod tests {
             &per_plugin_meta,
             &per_plugin_limit,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3487,7 +3441,6 @@ mod tests {
                 &meta,
                 &ext,
                 1,
-                "model",
                 None,
                 &compat(false),
             )
@@ -3511,7 +3464,6 @@ mod tests {
             &meta,
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3550,7 +3502,6 @@ mod tests {
             &meta,
             &ext,
             1,
-            "model",
             None,
             &compat(false),
         )
@@ -3582,7 +3533,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(too_many_edits)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),
@@ -3604,7 +3554,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(large_replace)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),
@@ -3624,7 +3573,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(large_append)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),
@@ -3649,7 +3597,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(total_added)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),
@@ -3686,7 +3633,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(too_many_inserts)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),
@@ -3712,7 +3658,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(too_many_inserts_in_one_edit)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),
@@ -3734,7 +3679,6 @@ mod tests {
                 &plugin_meta("p"),
                 &extension(Some(too_many_tools)),
                 1,
-                "model",
                 None,
                 &compat(false),
             ),

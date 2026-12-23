@@ -2094,9 +2094,7 @@ fn request_size_bytes(request: &TextRequest) -> Result<u64, ProviderError> {
     Ok(request_size_bytes_without_system(request)?.saturating_add(system))
 }
 
-pub(crate) fn request_size_bytes_without_system(
-    request: &TextRequest,
-) -> Result<u64, ProviderError> {
+fn request_size_bytes_without_system(request: &TextRequest) -> Result<u64, ProviderError> {
     let mut size = 0u64;
     for message in &request.messages {
         for block in &message.blocks {
@@ -4353,15 +4351,11 @@ mod tests {
             json!({ "type": "object" }),
         )]);
 
-        let without_system = request.size_bytes_without_system().expect("size");
+        let without_system = request_size_bytes_without_system(&request).expect("size");
         assert_eq!(without_system, 99);
         assert_eq!(
             request_size_bytes(&request).expect("size"),
             without_system + system.len() as u64
-        );
-        assert_eq!(
-            request_size_bytes_without_system(&request).expect("size"),
-            without_system
         );
     }
 }

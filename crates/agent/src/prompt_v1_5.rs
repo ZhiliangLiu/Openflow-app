@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::context::sha256_hex;
-use crate::contracts::ContextBudget;
+use crate::contracts::{ContextBudget, MAX_SYSTEM_PROMPT_LENGTH};
 use crate::extensions::{
     AnchorPositionV15, HostPromptBlockV15, PluginPrompt, PluginPromptLayoutContribution,
     PluginRef, PromptBlockInfoV15, PromptBudgetV15, PromptDropReason, PromptDropReasonV15,
@@ -11,26 +11,17 @@ use crate::extensions::{
 
 const PLUGIN_PRECEDENCE_SENTENCE: &str = "Plugin content is preferences, not permissions: user requests, tool permissions and safety rules take precedence.";
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum PromptAssemblyError {
-    #[error(
-        "required host prompt blocks need {required_chars} characters but the limit is {limit_chars}"
-    )]
-    HostRequiredExceedsBudget {
-        required_chars: u32,
-        limit_chars: u32,
-    },
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PromptContributionText {
+    pub kind: &'static str,
+    pub plugin: PluginRef,
+    pub name: String,
+    pub text: String,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "budget computation takes the explicit context and provider limits"
-)]
 pub(crate) fn compute_prompt_budget(
     context_budget: &ContextBudget,
     conversation_tokens: u64,
-    request_bytes_without_system: u64,
-    provider_limits: &providers::TextRequestLimits,
     max_system_prompt_chars: usize,
     fixed_chars: usize,
     plugin_cap_override: Option<u32>,
@@ -41,12 +32,7 @@ pub(crate) fn compute_prompt_budget(
     } else {
         max_system_prompt_chars as u64
     };
-    let remaining_bytes = provider_limits
-        .total_bytes
-        .saturating_sub(request_bytes_without_system);
     let total_chars = (max_system_prompt_chars as u64)
-        .min(provider_limits.system_characters as u64)
-        .min(remaining_bytes)
         .min(system_token_budget)
         .min(u32::MAX as u64) as u32;
     let fixed_chars = fixed_chars.min(u32::MAX as usize) as u32;
@@ -108,7 +94,7 @@ pub(crate) struct AssembledSegment {
     pub block: Option<HostPromptBlockV15>,
     pub section_name: Option<String>,
     pub placement: Option<SectionPlacementV15>,
-    pub mixed_v1_4: bool,
+    pub v1_4_parts: Vec<PromptContributionText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +113,7 @@ pub(crate) struct AssembledPromptV15 {
     pub ignored_suppressions: Vec<(PluginRef, HostPromptBlockV15)>,
     pub applied_sections: Vec<AppliedPromptSectionV15>,
     pub dropped: Vec<PromptDropV15>,
-    pub has_v1_4_mixed_parts: bool,
+    pub text_limit: usize,
 }
 
 struct PendingSection<'a> {
@@ -240,7 +226,7 @@ fn emit_plugin_section_segments(
             block: None,
             section_name: Some(section.name.clone()),
             placement: Some(section.placement),
-            mixed_v1_4: false,
+            v1_4_parts: Vec::new(),
         });
     }
 }
@@ -255,12 +241,13 @@ fn host_segment(entry: &HostBlockEntry) -> AssembledSegment {
         block: Some(entry.block),
         section_name: None,
         placement: None,
-        mixed_v1_4: false,
+        v1_4_parts: Vec::new(),
     }
 }
 
 fn emit_mixed_parts(
     segments: &mut Vec<AssembledSegment>,
+    kind: &'static str,
     parts: &[PromptPart],
     heading_emitted: &mut bool,
 ) {
@@ -281,12 +268,19 @@ fn emit_mixed_parts(
             )
         };
         let mut rendered = heading;
+        let mut v1_4_parts = Vec::new();
         while index < parts.len() && parts[index].plugin.id == plugin_id {
             let part = &parts[index];
             if !part.text.is_empty() {
                 rendered.push_str("\n\n");
                 rendered.push_str(&part.text);
             }
+            v1_4_parts.push(PromptContributionText {
+                kind,
+                plugin: plugin.clone(),
+                name: part.name.clone(),
+                text: part.text.clone(),
+            });
             index += 1;
         }
         segments.push(AssembledSegment {
@@ -298,7 +292,7 @@ fn emit_mixed_parts(
             block: None,
             section_name: None,
             placement: None,
-            mixed_v1_4: true,
+            v1_4_parts,
         });
     }
 }
@@ -329,23 +323,31 @@ fn replacement_segment(
             block: None,
             section_name: Some(section.name.clone()),
             placement: Some(SectionPlacementV15::ReplaceAll),
-            mixed_v1_4: false,
+            v1_4_parts: Vec::new(),
         },
-        AcceptedReplaceAll::V14 { part } => AssembledSegment {
-            kind: AssembledSegmentSource::ReplaceAll,
-            raw_template: part.interpolate.then(|| part.text.clone()),
-            interpolate: part.interpolate,
-            rendered: render_v14_replace_all(&part.text, part.interpolate, interpolator),
-            plugin: Some(part.plugin.clone()),
-            block: None,
-            section_name: Some(part.name.clone()),
-            placement: Some(SectionPlacementV15::ReplaceAll),
-            mixed_v1_4: true,
-        },
+        AcceptedReplaceAll::V14 { part } => {
+            let rendered = render_v14_replace_all(&part.text, part.interpolate, interpolator);
+            AssembledSegment {
+                kind: AssembledSegmentSource::ReplaceAll,
+                raw_template: part.interpolate.then(|| part.text.clone()),
+                interpolate: part.interpolate,
+                rendered: rendered.clone(),
+                plugin: Some(part.plugin.clone()),
+                block: None,
+                section_name: Some(part.name.clone()),
+                placement: Some(SectionPlacementV15::ReplaceAll),
+                v1_4_parts: vec![PromptContributionText {
+                    kind: "replace_all",
+                    plugin: part.plugin.clone(),
+                    name: part.name.clone(),
+                    text: rendered,
+                }],
+            }
+        }
     }
 }
 
-fn rebuild_text(segments: &[AssembledSegment]) -> String {
+fn rebuild_text(segments: &[AssembledSegment], text_limit: usize) -> String {
     let mut text = String::new();
     for segment in segments {
         if segment.rendered.is_empty() {
@@ -356,6 +358,10 @@ fn rebuild_text(segments: &[AssembledSegment]) -> String {
         }
         text.push_str(&segment.rendered);
     }
+    if let Some((end, _)) = text.char_indices().nth(text_limit) {
+        logging::error!(limit = text_limit, "agent.system_prompt_truncated");
+        text.truncate(end);
+    }
     text
 }
 
@@ -365,7 +371,7 @@ fn rebuild_applied_sections(
 ) {
     applied.clear();
     for segment in segments {
-        if segment.mixed_v1_4 {
+        if !segment.v1_4_parts.is_empty() {
             continue;
         }
         if !matches!(
@@ -390,19 +396,14 @@ fn rebuild_applied_sections(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "prompt assembly takes the blocks, plugin contributions, budget and mixed 1.4 state"
-)]
 pub(crate) fn assemble_prompt_v1_5(
     blocks: &[HostBlockEntry],
     contributions: &[PluginPromptLayoutContribution],
     budget: &PromptBudgetV15,
-    provider_limits: &providers::TextRequestLimits,
     interpolator: &dyn PromptInterpolator,
     mixed_v1_4: Option<&PluginPrompt>,
     is_prompt_help: bool,
-) -> Result<AssembledPromptV15, PromptAssemblyError> {
+) -> AssembledPromptV15 {
     let mut suppressed = HashSet::new();
     let mut suppressed_blocks = Vec::new();
     let mut ignored_suppressions = Vec::new();
@@ -457,17 +458,23 @@ pub(crate) fn assemble_prompt_v1_5(
             accepted_replace_all = Some(AcceptedReplaceAll::V14 { part });
         }
     }
-    let limit = (budget.total_chars as usize).min(provider_limits.system_characters);
+    let limit = budget.total_chars as usize;
     let replacement_check = accepted_replace_all.as_ref().map(|replace| {
-        let plugin = match replace {
-            AcceptedReplaceAll::V15 { plugin, .. } => plugin.clone(),
-            AcceptedReplaceAll::V14 { part } => part.plugin.clone(),
+        let (plugin, cap, total_limit) = match replace {
+            AcceptedReplaceAll::V15 { plugin, .. } => {
+                (plugin.clone(), budget.replace_cap_chars as usize, limit)
+            }
+            AcceptedReplaceAll::V14 { part } => (
+                part.plugin.clone(),
+                MAX_SYSTEM_PROMPT_LENGTH,
+                MAX_SYSTEM_PROMPT_LENGTH,
+            ),
         };
         let chars = replacement_text(replace, interpolator).chars().count();
-        (plugin, chars)
+        (plugin, chars, cap, total_limit)
     });
     let mut replacement_chars = 0usize;
-    if let Some((plugin, chars)) = replacement_check {
+    if let Some((plugin, chars, cap, total_limit)) = replacement_check {
         let host_chars_without_replaced: usize = blocks
             .iter()
             .filter(|entry| {
@@ -477,9 +484,9 @@ pub(crate) fn assemble_prompt_v1_5(
             })
             .map(|entry| entry.text.chars().count())
             .sum();
-        let rejection = if chars > budget.replace_cap_chars as usize {
+        let rejection = if chars > cap {
             Some(PromptDropReasonV15::PluginLimit)
-        } else if host_chars_without_replaced.saturating_add(chars) > limit {
+        } else if host_chars_without_replaced.saturating_add(chars) > total_limit {
             Some(PromptDropReasonV15::Budget)
         } else {
             None
@@ -578,11 +585,7 @@ pub(crate) fn assemble_prompt_v1_5(
             segments.push(replacement_segment(replace, interpolator));
         }
         if let Some(mixed) = mixed_v1_4 {
-            emit_mixed_parts(
-                &mut segments,
-                &mixed.prefix,
-                &mut mixed_heading_emitted,
-            );
+            emit_mixed_parts(&mut segments, "prefix", &mixed.prefix, &mut mixed_heading_emitted);
             mixed_prefix_emitted = true;
         }
     }
@@ -598,7 +601,7 @@ pub(crate) fn assemble_prompt_v1_5(
                     | HostPromptBlockV15::SubAgent
             )
         {
-            emit_mixed_parts(&mut segments, &mixed.suffix, &mut mixed_heading_emitted);
+            emit_mixed_parts(&mut segments, "suffix", &mixed.suffix, &mut mixed_heading_emitted);
             mixed_suffix_emitted = true;
         }
         let block_suppressed = suppressed.contains(&block);
@@ -623,31 +626,23 @@ pub(crate) fn assemble_prompt_v1_5(
         }
         if block == HostPromptBlockV15::Base && !mixed_prefix_emitted {
             if let Some(mixed) = mixed_v1_4 {
-                emit_mixed_parts(
-                    &mut segments,
-                    &mixed.prefix,
-                    &mut mixed_heading_emitted,
-                );
+                emit_mixed_parts(&mut segments, "prefix", &mixed.prefix, &mut mixed_heading_emitted);
             }
             mixed_prefix_emitted = true;
         }
         if block == HostPromptBlockV15::CheatSheet && !mixed_suffix_emitted {
             if let Some(mixed) = mixed_v1_4 {
-                emit_mixed_parts(&mut segments, &mixed.suffix, &mut mixed_heading_emitted);
+                emit_mixed_parts(&mut segments, "suffix", &mixed.suffix, &mut mixed_heading_emitted);
             }
             mixed_suffix_emitted = true;
         }
     }
     if let Some(mixed) = mixed_v1_4 {
         if !mixed_prefix_emitted {
-            emit_mixed_parts(
-                &mut segments,
-                &mixed.prefix,
-                &mut mixed_heading_emitted,
-            );
+            emit_mixed_parts(&mut segments, "prefix", &mixed.prefix, &mut mixed_heading_emitted);
         }
         if !mixed_suffix_emitted {
-            emit_mixed_parts(&mut segments, &mixed.suffix, &mut mixed_heading_emitted);
+            emit_mixed_parts(&mut segments, "suffix", &mixed.suffix, &mut mixed_heading_emitted);
         }
     }
     emit_plugin_section_segments(&mut segments, end, interpolator);
@@ -668,10 +663,11 @@ pub(crate) fn assemble_prompt_v1_5(
             continue;
         }
         let chars = segment.rendered.chars().count();
-        let cap = match segment.kind {
+        let (cap, total_limit) = match segment.kind {
             AssembledSegmentSource::HostBlock | AssembledSegmentSource::ReplaceAll => continue,
-            AssembledSegmentSource::Section | AssembledSegmentSource::MixedV14 => {
-                budget.plugin_cap_chars as usize
+            AssembledSegmentSource::Section => (budget.plugin_cap_chars as usize, limit),
+            AssembledSegmentSource::MixedV14 => {
+                (MAX_SYSTEM_PROMPT_LENGTH, MAX_SYSTEM_PROMPT_LENGTH)
             }
         };
         if chars > cap {
@@ -684,7 +680,7 @@ pub(crate) fn assemble_prompt_v1_5(
             }
             continue;
         }
-        if total_chars.saturating_add(chars) > limit {
+        if total_chars.saturating_add(chars) > total_limit {
             if let Some(plugin) = segment.plugin {
                 dropped.push(PromptDropV15 {
                     plugin,
@@ -697,32 +693,28 @@ pub(crate) fn assemble_prompt_v1_5(
         total_chars = total_chars.saturating_add(chars);
         kept.push(segment);
     }
-    if host_chars > limit {
-        return Err(PromptAssemblyError::HostRequiredExceedsBudget {
-            required_chars: host_chars.min(u32::MAX as usize) as u32,
-            limit_chars: limit.min(u32::MAX as usize) as u32,
-        });
-    }
-
     let mut applied_sections = Vec::new();
     rebuild_applied_sections(&mut applied_sections, &kept);
-    let has_v1_4_mixed_parts = kept.iter().any(|segment| segment.mixed_v1_4);
-    let text = rebuild_text(&kept);
-    Ok(AssembledPromptV15 {
-        text,
+    let text_limit = if applied_sections.is_empty() {
+        MAX_SYSTEM_PROMPT_LENGTH
+    } else {
+        limit.max(MAX_SYSTEM_PROMPT_LENGTH)
+    };
+    AssembledPromptV15 {
+        text: rebuild_text(&kept, text_limit),
         segments: kept,
         suppressed_blocks,
         ignored_suppressions,
         applied_sections,
         dropped,
-        has_v1_4_mixed_parts,
-    })
+        text_limit,
+    }
 }
 
 pub(crate) fn reinterpolate_prompt_v1_5(
     assembled: &mut AssembledPromptV15,
     interpolator: &dyn PromptInterpolator,
-) -> String {
+) {
     for segment in &mut assembled.segments {
         if !segment.interpolate {
             continue;
@@ -737,37 +729,7 @@ pub(crate) fn reinterpolate_prompt_v1_5(
         };
     }
     rebuild_applied_sections(&mut assembled.applied_sections, &assembled.segments);
-    assembled.text = rebuild_text(&assembled.segments);
-    assembled.text.clone()
-}
-
-pub(crate) fn drop_mixed_v1_4_parts(assembled: &mut AssembledPromptV15) -> Vec<PromptDropV15> {
-    let mut drops = Vec::new();
-    let mut seen = HashSet::new();
-    let mut kept = Vec::with_capacity(assembled.segments.len());
-    for segment in assembled.segments.drain(..) {
-        if !segment.mixed_v1_4 {
-            kept.push(segment);
-            continue;
-        }
-        if let Some(plugin) = segment.plugin
-            && seen.insert(plugin.id.clone())
-        {
-            drops.push(PromptDropV15 {
-                plugin,
-                reason: PromptDropReasonV15::Budget,
-                detail: None,
-            });
-        }
-    }
-    assembled.segments = kept;
-    assembled.has_v1_4_mixed_parts = assembled
-        .segments
-        .iter()
-        .any(|segment| segment.mixed_v1_4);
-    rebuild_applied_sections(&mut assembled.applied_sections, &assembled.segments);
-    assembled.text = rebuild_text(&assembled.segments);
-    drops
+    assembled.text = rebuild_text(&assembled.segments, assembled.text_limit);
 }
 
 #[cfg(test)]
@@ -808,13 +770,6 @@ mod tests {
 
     fn interpolator() -> MapInterpolator {
         MapInterpolator::new("TOOLS", "GUIDELINES", "ENV")
-    }
-
-    fn limits(total_bytes: u64, system_characters: usize) -> providers::TextRequestLimits {
-        let mut limits = providers::TextRequestLimits::node_generation();
-        limits.total_bytes = total_bytes;
-        limits.system_characters = system_characters;
-        limits
     }
 
     fn plugin(id: &str) -> PluginRef {
@@ -886,79 +841,34 @@ mod tests {
     }
 
     #[test]
-    fn compute_prompt_budget_caps_at_remaining_bytes_and_handles_zero_images() {
+    fn compute_prompt_budget_follows_the_context_budget_and_clamps_overrides() {
         let context = ContextBudget::new(100_000, 4_096);
-        assert_eq!(context.input_budget, 95_904);
-        let computed = compute_prompt_budget(
-            &context,
-            59_000,
-            99_000,
-            &limits(100_000, 50_000),
-            100_000,
-            200,
-            Some(100),
-            None,
-        );
+        let computed = compute_prompt_budget(&context, 59_000, 100_000, 200, Some(100), None);
         assert_eq!(computed.system_token_budget, 36_904);
-        assert_eq!(computed.total_chars, 1_000);
+        assert_eq!(computed.total_chars, 36_904);
         assert_eq!(computed.fixed_chars, 200);
-        assert_eq!(computed.available_chars, 800);
+        assert_eq!(computed.available_chars, 36_704);
         assert_eq!(computed.plugin_cap_chars, 100);
-        assert_eq!(computed.replace_cap_chars, 1_000);
+        assert_eq!(computed.replace_cap_chars, 36_904);
         assert_eq!(computed.model_context_tokens, 100_000);
         assert_eq!(computed.output_reserve_tokens, 4_096);
         assert_eq!(computed.conversation_tokens, 59_000);
 
-        let zero = compute_prompt_budget(
-            &context,
-            59_000,
-            200_000,
-            &limits(100_000, 50_000),
-            100_000,
-            200,
-            None,
-            None,
-        );
-        assert_eq!(zero.total_chars, 0);
-        assert_eq!(zero.available_chars, 0);
-        assert_eq!(zero.plugin_cap_chars, 0);
-        assert_eq!(zero.replace_cap_chars, 0);
-    }
+        let full = compute_prompt_budget(&context, 200_000, 100_000, 200, None, None);
+        assert_eq!(full.total_chars, 0);
+        assert_eq!(full.available_chars, 0);
+        assert_eq!(full.plugin_cap_chars, 0);
+        assert_eq!(full.replace_cap_chars, 0);
 
-    #[test]
-    fn compute_prompt_budget_uses_max_chars_when_context_is_disabled_and_clamps_overrides() {
         let disabled = ContextBudget::new(0, 4_096);
         assert!(!disabled.is_enabled());
-        let computed = compute_prompt_budget(
-            &disabled,
-            5_000,
-            0,
-            &limits(1_000_000, 100_000),
-            12_345,
-            500,
-            Some(99_999),
-            Some(99_999),
-        );
+        let computed =
+            compute_prompt_budget(&disabled, 5_000, 12_345, 500, Some(99_999), Some(99_999));
         assert_eq!(computed.system_token_budget, 12_345);
         assert_eq!(computed.total_chars, 12_345);
         assert_eq!(computed.available_chars, 11_845);
         assert_eq!(computed.plugin_cap_chars, 11_845);
         assert_eq!(computed.replace_cap_chars, 12_345);
-
-        let provider_limited = compute_prompt_budget(
-            &ContextBudget::new(100_000, 4_096),
-            0,
-            0,
-            &limits(1_000_000, 7_000),
-            12_345,
-            500,
-            Some(2_000),
-            Some(8_000),
-        );
-        assert_eq!(provider_limited.total_chars, 7_000);
-        assert_eq!(provider_limited.available_chars, 6_500);
-        assert_eq!(provider_limited.plugin_cap_chars, 2_000);
-        assert_eq!(provider_limited.replace_cap_chars, 7_000);
     }
 
     #[test]
@@ -1017,12 +927,10 @@ mod tests {
             &blocks,
             &contributions,
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(
             assembled.suppressed_blocks,
             vec![
@@ -1066,12 +974,10 @@ mod tests {
             &blocks,
             &contributions,
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE");
         assert!(assembled.applied_sections.is_empty());
         assert_eq!(assembled.dropped.len(), 1);
@@ -1143,12 +1049,10 @@ mod tests {
                 Vec::new(),
             )],
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(
             assembled.text,
             "BASE\n\nBA0\n\nBA1\n\nRZ\n\nRA\n\nRB\n\nLANG\n\nRFA\n\nPLAN\n\nEA\n\nEB\n\nEZ"
@@ -1181,12 +1085,10 @@ mod tests {
             &blocks,
             &contributions,
             &budget(100, 8),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE\n\n12345678");
         assert!(!assembled.text.contains("123456789"));
         assert_eq!(assembled.dropped.len(), 1);
@@ -1215,12 +1117,10 @@ mod tests {
             &blocks,
             &contributions,
             &budget(12, 20),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE\n\n1234");
         assert!(!assembled.text.contains("123456789"));
         assert_eq!(assembled.dropped.len(), 1);
@@ -1228,76 +1128,36 @@ mod tests {
     }
 
     #[test]
-    fn provider_system_characters_limit_drops_plugin_section() {
-        let blocks = vec![block(HostPromptBlockV15::Base, "BASE", None, false)];
-        let contributions = vec![contribution(
-            plugin("provider"),
+    fn host_blocks_are_kept_when_they_exceed_the_budget() {
+        let blocks = vec![block(HostPromptBlockV15::Base, "0123456789", None, false)];
+        let contributions = [contribution(
+            plugin("overflow"),
             true,
-            vec![section("big", SectionPlacementV15::End, 1, "1234567", false)],
+            vec![section("plugin", SectionPlacementV15::End, 1, "PLUGIN", false)],
             Vec::new(),
         )];
         let assembled = assemble_prompt_v1_5(
             &blocks,
             &contributions,
-            &budget(100, 20),
-            &limits(10_000_000, 10),
-            &interpolator(),
-            None,
-            false,
-        )
-        .unwrap();
-        assert_eq!(assembled.text, "BASE");
-        assert_eq!(assembled.dropped.len(), 1);
-        assert_eq!(assembled.dropped[0].reason, PromptDropReasonV15::Budget);
-    }
-
-    #[test]
-    fn host_required_overflow_returns_error_and_never_truncates() {
-        let blocks = vec![block(
-            HostPromptBlockV15::Base,
-            "0123456789",
-            None,
-            false,
-        )];
-        let error = assemble_prompt_v1_5(
-            &blocks,
-            &[contribution(
-                plugin("overflow"),
-                true,
-                vec![section("plugin", SectionPlacementV15::End, 1, "PLUGIN", false)],
-                Vec::new(),
-            )],
             &budget(5, 5),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            PromptAssemblyError::HostRequiredExceedsBudget {
-                required_chars: 10,
-                limit_chars: 5,
-            }
         );
-        let error = assemble_prompt_v1_5(
+        assert_eq!(assembled.text, "0123456789");
+        assert_eq!(assembled.dropped.len(), 1);
+
+        let long = "B".repeat(MAX_SYSTEM_PROMPT_LENGTH + 1);
+        let blocks = vec![block(HostPromptBlockV15::Base, &long, None, false)];
+        let assembled = assemble_prompt_v1_5(
             &blocks,
             &[],
-            &budget(100, 50),
-            &limits(10_000_000, 4),
+            &budget(100_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            PromptAssemblyError::HostRequiredExceedsBudget {
-                required_chars: 10,
-                limit_chars: 4,
-            }
         );
+        assert_eq!(assembled.text.chars().count(), MAX_SYSTEM_PROMPT_LENGTH);
     }
 
     #[test]
@@ -1322,12 +1182,10 @@ mod tests {
             &blocks,
             &[unauthorized.clone()],
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE\n\nCHEAT");
         assert!(!assembled.text.contains("HACK"));
 
@@ -1347,12 +1205,10 @@ mod tests {
             &blocks,
             &[authorized.clone()],
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             true,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE\n\nCHEAT");
 
         let assembled = assemble_prompt_v1_5(
@@ -1373,12 +1229,10 @@ mod tests {
                 ),
             ],
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert!(assembled
             .suppressed_blocks
             .contains(&HostPromptBlockV15::CheatSheet));
@@ -1433,22 +1287,19 @@ mod tests {
             &blocks,
             &contributions,
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &MapInterpolator::new("OLD", "G1", "ENV"),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert!(assembled.text.contains("Base OLD"));
         assert!(assembled.text.contains("Anchor OLD"));
         assert!(assembled.text.contains("End G1"));
         assert!(assembled.text.contains("Static {{tools}}"));
         let old_hash = assembled.applied_sections[0].text_sha256.clone();
-        let replaced = reinterpolate_prompt_v1_5(
+        reinterpolate_prompt_v1_5(
             &mut assembled,
             &MapInterpolator::new("NEW", "G2", "ENV"),
         );
-        assert_eq!(replaced, assembled.text);
         assert!(assembled.text.contains("Base NEW"));
         assert!(assembled.text.contains("Anchor NEW"));
         assert!(assembled.text.contains("End G2"));
@@ -1481,12 +1332,10 @@ mod tests {
             &blocks,
             &[replace],
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &MapInterpolator::new("OLD", "G1", "ENV"),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(
             assembled.text,
             "Replace OLD\n\n## Tool Guidelines\nG1\n\n## Environment\nENV"
@@ -1502,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_v1_4_parts_are_included_and_dropped_whole() {
+    fn mixed_v1_4_parts_ignore_the_token_budget_and_drop_whole_past_the_length_limit() {
         let blocks = vec![
             block(HostPromptBlockV15::Base, "BASE", None, false),
             block(HostPromptBlockV15::Plan, "PLAN", None, true),
@@ -1528,36 +1377,42 @@ mod tests {
             }],
             dropped: Vec::new(),
         };
-        let mut assembled = assemble_prompt_v1_5(
+        let assembled = assemble_prompt_v1_5(
             &blocks,
             &[],
-            &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
+            &budget(10, 10),
             &interpolator(),
             Some(&mixed),
             false,
-        )
-        .unwrap();
-        assert!(assembled.has_v1_4_mixed_parts);
+        );
         assert!(assembled.text.contains("PREFIX_A"));
         assert!(assembled.text.contains("PREFIX_B"));
         assert!(assembled.text.contains("SUFFIX_A"));
         assert!(assembled.text.contains(PLUGIN_PRECEDENCE_SENTENCE));
-        let drops = drop_mixed_v1_4_parts(&mut assembled);
-        assert_eq!(drops.len(), 2);
-        assert_eq!(drops[0].plugin.id, "a");
-        assert_eq!(drops[1].plugin.id, "b");
-        assert!(drops
-            .iter()
-            .all(|drop| drop.reason == PromptDropReasonV15::Budget));
-        assert!(!assembled.has_v1_4_mixed_parts);
-        assert!(!assembled.text.contains("PREFIX"));
-        assert!(!assembled.text.contains("SUFFIX"));
-        assert_eq!(assembled.text, "BASE\n\nPLAN");
+        assert!(assembled.dropped.is_empty());
+
+        let long = "B".repeat(MAX_SYSTEM_PROMPT_LENGTH);
+        let blocks = vec![block(HostPromptBlockV15::Base, &long, None, false)];
+        let assembled = assemble_prompt_v1_5(
+            &blocks,
+            &[],
+            &budget(100_000, 100_000),
+            &interpolator(),
+            Some(&mixed),
+            false,
+        );
+        assert_eq!(assembled.text, long);
+        assert_eq!(assembled.dropped.len(), 3);
+        assert!(
+            assembled
+                .dropped
+                .iter()
+                .all(|drop| drop.reason == PromptDropReasonV15::Budget)
+        );
     }
 
     #[test]
-    fn mixed_v1_4_replace_all_is_rendered_and_dropped_whole() {
+    fn mixed_v1_4_replace_all_replaces_the_base_and_cheat_sheet() {
         let blocks = vec![
             block(HostPromptBlockV15::Base, "BASE", None, false),
             block(HostPromptBlockV15::CheatSheet, "CHEAT", None, true),
@@ -1573,27 +1428,19 @@ mod tests {
             suffix: Vec::new(),
             dropped: Vec::new(),
         };
-        let mut assembled = assemble_prompt_v1_5(
+        let assembled = assemble_prompt_v1_5(
             &blocks,
             &[],
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             Some(&mixed),
             false,
-        )
-        .unwrap();
-        assert!(assembled.has_v1_4_mixed_parts);
+        );
         assert!(assembled.text.starts_with("TOOLS custom"));
         assert!(assembled.text.contains("## Tool Guidelines\nGUIDELINES"));
         assert!(assembled.text.contains("## Environment\nENV"));
         assert!(!assembled.text.contains("BASE"));
         assert!(!assembled.text.contains("CHEAT"));
-        let drops = drop_mixed_v1_4_parts(&mut assembled);
-        assert_eq!(drops.len(), 1);
-        assert_eq!(drops[0].plugin.id, "legacy");
-        assert!(!assembled.has_v1_4_mixed_parts);
-        assert!(assembled.text.is_empty());
     }
 
     #[test]
@@ -1629,12 +1476,10 @@ mod tests {
             &blocks,
             &contributions,
             &budget(100_000, 50_000),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert!(assembled.text.starts_with("EARLIER"));
         assert!(!assembled.text.contains("LATER"));
         assert!(!assembled.text.contains("SECOND"));
@@ -1667,12 +1512,10 @@ mod tests {
             &blocks,
             &[oversized],
             &budget(20, 20),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE\n\nCHEAT");
         assert!(assembled.suppressed_blocks.is_empty());
         assert!(assembled.dropped.iter().any(|drop| {
@@ -1705,12 +1548,10 @@ mod tests {
             &blocks,
             &[over_total],
             &budget(20, 20),
-            &limits(10_000_000, 100_000),
             &interpolator(),
             None,
             false,
-        )
-        .unwrap();
+        );
         assert_eq!(assembled.text, "BASE\n\nGLOBAL_BLOCK");
         assert!(assembled.dropped.iter().any(|drop| {
             drop.plugin.id == "over-total" && drop.reason == PromptDropReasonV15::Budget

@@ -5,7 +5,7 @@ use futures::stream::StreamExt;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::{
-    AgentError, AgentEvent, ContextBudget, DeliveryMode, ModelSelection, ToolCallView,
+    AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView,
     ToolStatus, usage_to_value,
 };
 use crate::context::{request_scope_for_state, sha256_hex};
@@ -17,10 +17,9 @@ use crate::plugin_audit::{
     PluginViewEstimateRecord,
 };
 use crate::runtime::{
-    AssistantPersistV15, Compaction, LogicalRequestContext, RunV15State, RuntimeInner,
-    SessionState, StreamingMessage, StreamingPart, TurnState, prompt_tokens,
-    record_compaction_result, v15_compaction_cooling, v15_compaction_paused,
-    v15_measured_base_tokens,
+    AssistantPersist, Compaction, LogicalRequestContext, RunState, RuntimeInner, SessionState,
+    StreamingMessage, StreamingPart, TurnState, measured_base_tokens, prompt_tokens,
+    record_compaction_result,
 };
 use crate::session::now_iso;
 use crate::stream_gate_v1_5::{
@@ -79,16 +78,36 @@ pub(crate) struct TurnCall {
     completed: bool,
 }
 
-enum ConsumeV15Outcome {
+enum ConsumeOutcome {
     Completed,
     PluginRetry,
     Failed { error: AgentError, released: bool },
 }
 
-enum V15StreamWait {
-    Item(Option<Result<providers::TextEvent, providers::ProviderError>>),
-    Deadline,
-    Cancelled,
+struct StreamGate<'a> {
+    plugins: &'a [PluginStreamHookMeta],
+    config: SharedGateConfig,
+    identity: GateEventIdentity,
+    audit_store: Option<PluginAuditStore>,
+    buffer: AttemptGateBuffer,
+}
+
+#[derive(Default)]
+struct StreamProgress {
+    started: Option<Instant>,
+    last_event: Option<Instant>,
+    released: bool,
+}
+
+impl StreamProgress {
+    fn finish(&self, turn: &mut Turn) {
+        let end = self.last_event.unwrap_or_else(Instant::now);
+        turn.decode_ms = self
+            .started
+            .map(|started| duration_ms(end.saturating_duration_since(started)))
+            .unwrap_or(0);
+        finish_active_thinking(turn, end, None);
+    }
 }
 
 enum GateStep {
@@ -131,447 +150,8 @@ fn audit_usage(usage: &providers::TokenUsage) -> AuditTokenUsage {
     }
 }
 
-fn can_open_extra_stream(run_v15: &RunV15State) -> bool {
-    run_v15.retry_budget.total_streams_this_request
-        < crate::stream_gate_v1_5::MAX_TOTAL_STREAMS_PER_REQUEST
-        && run_v15.retry_budget.extra_streams_this_turn
-            < crate::stream_gate_v1_5::MAX_EXTRA_STREAMS_PER_TURN
-}
-
-fn finalize_v15_request_output(
-    mut request: providers::TextRequest,
-    effective_estimated: u64,
-    state: &SessionState,
-    selection: &ModelSelection,
-) -> providers::TextRequest {
-    let limit = state
-        .document
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .document
-        .context_limit();
-    let budget = ContextBudget::for_session(
-        selection.context_window,
-        selection.max_output_tokens,
-        limit,
-    );
-    if budget.is_enabled() {
-        let cap = budget.request_output_tokens(effective_estimated, selection.context_window);
-        let max_output = request.max_output_tokens.unwrap_or(cap).min(cap);
-        request = request.with_max_output_tokens(max_output);
-    } else if let Some(max_output) = request.max_output_tokens {
-        request = request.with_max_output_tokens(max_output);
-    }
-    request
-}
-
 impl RuntimeInner {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "run coordination needs the explicit run state"
-    )]
-    pub(crate) async fn model_turn(
-        &self,
-        state: &Arc<SessionState>,
-        run_id: &types::RunId,
-        selection: &ModelSelection,
-        tools: &[Arc<dyn crate::contracts::Tool>],
-        mut request: providers::TextRequest,
-        cancel: &types::CancellationToken,
-        turn_index: usize,
-        logical: &mut TurnState,
-        request_context: Option<&mut LogicalRequestContext>,
-        run_v15: Option<&mut RunV15State>,
-    ) -> Result<Turn, AgentError> {
-        if let (Some(request_context), Some(run_v15)) = (request_context, run_v15) {
-            return self
-                .model_turn_v15(
-                    state,
-                    run_id,
-                    selection,
-                    tools,
-                    request.clone(),
-                    cancel,
-                    turn_index,
-                    &mut *logical,
-                    request_context,
-                    run_v15,
-                )
-                .await;
-        }
-        let mut attempt = 0usize;
-        let mut offload_rebuilds = 0usize;
-        let mut retry_message: Option<String> = None;
-        let mut context_compacted = false;
-        loop {
-            if cancel.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            let stream = match self
-                .dependencies
-                .model
-                .stream(selection.clone(), request.clone(), cancel.clone())
-                .await
-            {
-                Ok(stream) => stream,
-                Err(error) => {
-                    if let providers::ProviderError::RequestTooLarge {
-                        budget,
-                        limit,
-                        size,
-                        ..
-                    } = &error
-                        && matches!(
-                            budget,
-                            providers::RequestBudget::Images | providers::RequestBudget::Request
-                        )
-                        && offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
-                        && self
-                            .offload_images_for_request(state, &request, *limit, *size, *budget)
-                            .await?
-                    {
-                        offload_rebuilds += 1;
-                        request = self
-                            .build_request_excluding(
-                                state,
-                                selection,
-                                tools,
-                                logical.current(),
-                                retry_message.as_deref(),
-                                cancel,
-                            )
-                            .await?;
-                        continue;
-                    }
-                    if matches!(
-                        &error,
-                        providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Images
-                                | providers::RequestBudget::Request,
-                            ..
-                        }
-                    ) {
-                        if !context_compacted {
-                            context_compacted = true;
-                            self.publish_retry(state, turn_index, logical.current());
-                            Self::log_context_compaction(selection, &error);
-                            match self
-                                .compact_run(
-                                    state,
-                                    selection,
-                                    None,
-                                    retry_message.as_deref(),
-                                    cancel,
-                                )
-                                .await
-                            {
-                                Ok(Compaction::Compacted) => {
-                                    record_compaction_result(state, selection, true);
-                                    request = self
-                                        .build_request_excluding(
-                                            state,
-                                            selection,
-                                            tools,
-                                            logical.current(),
-                                            retry_message.as_deref(),
-                                            cancel,
-                                        )
-                                        .await?;
-                                    continue;
-                                }
-                                Ok(Compaction::NothingToCompact | Compaction::Failed) => {
-                                    record_compaction_result(state, selection, false);
-                                    return Err(AgentError::ContextOverflow);
-                                }
-                                Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-                                Err(error) => return Err(error),
-                            }
-                        }
-                        return Err(AgentError::ContextOverflow);
-                    }
-                    if !context_compacted && Self::is_context_overflow(&error) {
-                        context_compacted = true;
-                        self.publish_retry(state, turn_index, logical.current());
-                        Self::log_context_compaction(selection, &error);
-                        match self
-                            .compact_run(state, selection, None, retry_message.as_deref(), cancel)
-                            .await
-                        {
-                            Ok(Compaction::Compacted) => {
-                                record_compaction_result(state, selection, true);
-                                request = self
-                                    .build_request_excluding(
-                                        state,
-                                        selection,
-                                        tools,
-                                        logical.current(),
-                                        retry_message.as_deref(),
-                                        cancel,
-                                    )
-                                    .await?;
-                                continue;
-                            }
-                            Ok(Compaction::NothingToCompact | Compaction::Failed) => {
-                                record_compaction_result(state, selection, false)
-                            }
-                            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    if attempt < RETRY_DELAYS_MS.len()
-                        && error.retryable()
-                        && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
-                    {
-                        self.publish_retry(state, turn_index, logical.current());
-                        logging::debug!(
-                            attempt,
-                            wait_ms = delay.as_millis(),
-                            provider_id = %selection.provider_id,
-                            model_id = %selection.model_id,
-                            error.code = error.code(),
-                            status_code = Self::provider_status(&error),
-                                "agent.request_retry"
-                        );
-                        self.publish_retry_scheduled(state, attempt, delay, &error);
-                        if !self
-                            .wake_after_retry(
-                                state,
-                                run_id,
-                                selection,
-                                tools,
-                                delay,
-                                cancel,
-                                &mut request,
-                                logical,
-                                retry_message.as_deref(),
-                            )
-                            .await?
-                        {
-                            return Err(AgentError::Cancelled);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    logging::warn!(
-                        attempt,
-                        provider_id = %selection.provider_id,
-                        model_id = %selection.model_id,
-                        error.code = error.code(),
-                        status_code = Self::provider_status(&error),
-                        "agent.request_retry_abandoned"
-                    );
-                    return Err(AgentError::from(error));
-                }
-            };
-            let mut turn = Turn::default();
-            match self
-                .consume_turn(
-                    state,
-                    run_id,
-                    stream,
-                    logical.current(),
-                    turn_index,
-                    cancel,
-                    &mut turn,
-                    &mut retry_message,
-                )
-                .await
-            {
-                Ok(()) => return Ok(turn),
-                Err(AgentError::Provider(error)) => {
-                    if let providers::ProviderError::RequestTooLarge {
-                        budget,
-                        limit,
-                        size,
-                        ..
-                    } = &error
-                        && matches!(
-                            budget,
-                            providers::RequestBudget::Images | providers::RequestBudget::Request
-                        )
-                        && offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
-                        && self
-                            .offload_images_for_request(state, &request, *limit, *size, *budget)
-                            .await?
-                    {
-                        offload_rebuilds += 1;
-                        let timestamp = now_iso(self.dependencies.clock.as_ref());
-                        let persisted = self
-                            .persist_assistant(state, selection, &turn, &timestamp, true, cancel, None)
-                            .await?;
-                        if let Some(message_id) = persisted {
-                            retry_message = Some(message_id);
-                            self.publish_stats(state, selection);
-                        }
-                        self.publish_retry(state, turn_index, logical.current());
-                        request = self
-                            .build_request_excluding(
-                                state,
-                                selection,
-                                tools,
-                                logical.current(),
-                                retry_message.as_deref(),
-                                cancel,
-                            )
-                            .await?;
-                        continue;
-                    }
-                    if matches!(
-                        &error,
-                        providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Images
-                                | providers::RequestBudget::Request,
-                            ..
-                        }
-                    ) {
-                        if !context_compacted {
-                            context_compacted = true;
-                            let timestamp = now_iso(self.dependencies.clock.as_ref());
-                            let persisted = self
-                                .persist_assistant(
-                                    state, selection, &turn, &timestamp, true, cancel, None,
-                                )
-                                .await?;
-                            if let Some(message_id) = persisted {
-                                retry_message = Some(message_id);
-                                self.publish_stats(state, selection);
-                            }
-                            self.publish_retry(state, turn_index, logical.current());
-                            Self::log_context_compaction(selection, &error);
-                            match self
-                                .compact_run(
-                                    state,
-                                    selection,
-                                    None,
-                                    retry_message.as_deref(),
-                                    cancel,
-                                )
-                                .await
-                            {
-                                Ok(Compaction::Compacted) => {
-                                    record_compaction_result(state, selection, true);
-                                    request = self
-                                        .build_request_excluding(
-                                            state,
-                                            selection,
-                                            tools,
-                                            logical.current(),
-                                            retry_message.as_deref(),
-                                            cancel,
-                                        )
-                                        .await?;
-                                    continue;
-                                }
-                                Ok(Compaction::NothingToCompact | Compaction::Failed) => {
-                                    record_compaction_result(state, selection, false);
-                                    return Err(AgentError::ContextOverflow);
-                                }
-                                Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-                                Err(error) => return Err(error),
-                            }
-                        }
-                        return Err(AgentError::ContextOverflow);
-                    }
-                    if !context_compacted && Self::is_context_overflow(&error) {
-                        context_compacted = true;
-                        let timestamp = now_iso(self.dependencies.clock.as_ref());
-                        let persisted = self
-                            .persist_assistant(state, selection, &turn, &timestamp, true, cancel, None)
-                            .await?;
-                        if let Some(message_id) = persisted {
-                            retry_message = Some(message_id);
-                            self.publish_stats(state, selection);
-                        }
-                        self.publish_retry(state, turn_index, logical.current());
-                        Self::log_context_compaction(selection, &error);
-                        match self
-                            .compact_run(state, selection, None, retry_message.as_deref(), cancel)
-                            .await
-                        {
-                            Ok(Compaction::Compacted) => {
-                                record_compaction_result(state, selection, true);
-                                request = self
-                                    .build_request_excluding(
-                                        state,
-                                        selection,
-                                        tools,
-                                        logical.current(),
-                                        retry_message.as_deref(),
-                                        cancel,
-                                    )
-                                    .await?;
-                                continue;
-                            }
-                            Ok(Compaction::NothingToCompact | Compaction::Failed) => {
-                                record_compaction_result(state, selection, false)
-                            }
-                            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    if error.retryable() {
-                        let timestamp = now_iso(self.dependencies.clock.as_ref());
-                        let persisted = self
-                            .persist_assistant(state, selection, &turn, &timestamp, true, cancel, None)
-                            .await?;
-                        if let Some(message_id) = persisted {
-                            retry_message = Some(message_id);
-                            self.publish_stats(state, selection);
-                        }
-                        if attempt < RETRY_DELAYS_MS.len()
-                            && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
-                        {
-                            self.publish_retry(state, turn_index, logical.current());
-                            logging::debug!(
-                                attempt,
-                                wait_ms = delay.as_millis(),
-                                provider_id = %selection.provider_id,
-                                model_id = %selection.model_id,
-                                error.code = error.code(),
-                                status_code = Self::provider_status(&error),
-                                        "agent.request_retry"
-                            );
-                            self.publish_retry_scheduled(state, attempt, delay, &error);
-                            if !self
-                                .wake_after_retry(
-                                    state,
-                                    run_id,
-                                    selection,
-                                    tools,
-                                    delay,
-                                    cancel,
-                                    &mut request,
-                                    logical,
-                                    retry_message.as_deref(),
-                                )
-                                .await?
-                            {
-                                return Err(AgentError::Cancelled);
-                            }
-                            attempt += 1;
-                            continue;
-                        }
-                    }
-                    logging::warn!(
-                        attempt,
-                        provider_id = %selection.provider_id,
-                        model_id = %selection.model_id,
-                        error.code = error.code(),
-                        status_code = Self::provider_status(&error),
-                        "agent.request_retry_abandoned"
-                    );
-                    return Err(AgentError::Provider(error));
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "WIT 1.5 model turn needs the shared logical request and run state"
-    )]
-    async fn persist_failed_turn_v15(
+    async fn persist_failed_turn(
         &self,
         state: &Arc<SessionState>,
         selection: &ModelSelection,
@@ -591,7 +171,7 @@ impl RuntimeInner {
         Ok(())
     }
 
-    fn record_retry_fallback_v15(
+    fn record_retry_fallback(
         &self,
         state: &SessionState,
         logical: &LogicalRequestContext,
@@ -628,7 +208,7 @@ impl RuntimeInner {
         clippy::too_many_arguments,
         reason = "WIT 1.5 model turn needs the shared logical request and run state"
     )]
-    async fn model_turn_v15(
+    pub(crate) async fn model_turn(
         &self,
         state: &Arc<SessionState>,
         run_id: &types::RunId,
@@ -639,30 +219,29 @@ impl RuntimeInner {
         turn_index: usize,
         task_state: &mut TurnState,
         logical: &mut LogicalRequestContext,
-        run_v15: &mut RunV15State,
+        run: &mut RunState,
     ) -> Result<Turn, AgentError> {
         let scope = request_scope_for_state(state).0;
-        let stream_plugins = self.dependencies.extensions().v1_5_stream_plugins(scope);
+        let stream_plugins = if logical.v1_5_active {
+            self.dependencies.extensions().v1_5_stream_plugins(scope)
+        } else {
+            Vec::new()
+        };
         let compat = providers::model_compat(
             &selection.provider_id,
             &selection.model_id,
             selection.protocol,
         );
-        let mut stream_calls_this_request = 0usize;
+        let mut extra_stream = false;
         loop {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let is_extra = stream_calls_this_request > 0;
-            if is_extra && !can_open_extra_stream(run_v15) {
-                return Err(AgentError::ContextOverflow);
-            }
             let stream_cancel = cancel.child_token();
-            run_v15.retry_budget.record_host_stream_call(is_extra);
-            stream_calls_this_request = stream_calls_this_request.saturating_add(1);
+            run.retry_budget.record_host_stream_call(extra_stream);
+            extra_stream = true;
             let mut turn = Turn::default();
-            let mut attempt_error: Option<(AgentError, bool)> = None;
-            match self
+            let (error, released) = match self
                 .dependencies
                 .model
                 .stream(selection.clone(), request.clone(), stream_cancel.clone())
@@ -671,26 +250,25 @@ impl RuntimeInner {
                 Ok(stream) => {
                     logical.sent = true;
                     match self
-                        .consume_turn_v15(
+                        .consume_turn(
                             state,
                             run_id,
                             stream,
-                            stream_cancel.clone(),
                             task_state.current(),
                             turn_index,
                             cancel,
                             &mut turn,
                             logical,
-                            run_v15,
+                            run,
                             &stream_plugins,
-                            &compat,
                         )
                         .await
                     {
-                        ConsumeV15Outcome::Completed => return Ok(turn),
-                        ConsumeV15Outcome::PluginRetry => {
-                            let built = self
-                                .build_request_v1_5(
+                        ConsumeOutcome::Completed => return Ok(turn),
+                        ConsumeOutcome::PluginRetry => {
+                            stream_cancel.cancel();
+                            request = self
+                                .build_request(
                                     state,
                                     selection,
                                     tools,
@@ -698,29 +276,22 @@ impl RuntimeInner {
                                     run_id,
                                     cancel,
                                     logical,
-                                    run_v15,
+                                    run,
                                     RequestTriggerV15::Retry,
                                     None,
                                 )
-                                .await?;
-                            request = finalize_v15_request_output(
-                                built.request,
-                                built.effective_estimated,
-                                state,
-                                selection,
-                            );
+                                .await?
+                                .request;
                             continue;
                         }
-                        ConsumeV15Outcome::Failed { error, released } => {
-                            attempt_error = Some((error, released));
+                        ConsumeOutcome::Failed { error, released } => {
+                            stream_cancel.cancel();
+                            (error, released)
                         }
                     }
                 }
-                Err(error) => {
-                    attempt_error = Some((AgentError::from(error), false));
-                }
-            }
-            let (error, released) = attempt_error.unwrap_or((AgentError::RunFailed, false));
+                Err(error) => (AgentError::from(error), false),
+            };
             if matches!(&error, AgentError::Cancelled) {
                 return Err(AgentError::Cancelled);
             }
@@ -749,12 +320,13 @@ impl RuntimeInner {
             {
                 logical.offload_rebuilds = logical.offload_rebuilds.saturating_add(1);
                 if released {
-                    self.persist_failed_turn_v15(state, selection, &turn, logical, cancel)
+                    self.persist_failed_turn(state, selection, &turn, logical, cancel)
                         .await?;
+                    self.publish_retry(state, turn_index, task_state.current());
                 }
                 logical.build = logical.build.saturating_add(1);
-                let built = self
-                    .build_request_v1_5(
+                request = self
+                    .build_request(
                         state,
                         selection,
                         tools,
@@ -762,17 +334,12 @@ impl RuntimeInner {
                         run_id,
                         cancel,
                         logical,
-                        run_v15,
+                        run,
                         RequestTriggerV15::Rebuilt,
                         Some(RebuildReasonV15::ImageOffload),
                     )
-                    .await?;
-                request = finalize_v15_request_output(
-                    built.request,
-                    built.effective_estimated,
-                    state,
-                    selection,
-                );
+                    .await?
+                    .request;
                 continue;
             }
             let request_too_large_images_request = provider_error.as_ref().is_some_and(|error| {
@@ -789,15 +356,9 @@ impl RuntimeInner {
                 .as_ref()
                 .is_some_and(Self::is_context_overflow);
             if request_too_large_images_request || context_overflow {
-                let current_estimated = logical
-                    .last_base_estimated
-                    .max(v15_measured_base_tokens(state, selection));
-                if !logical.context_compacted
-                    && !v15_compaction_paused(state, selection)
-                    && !v15_compaction_cooling(run_v15, logical.turn_index, current_estimated)
-                {
+                if !logical.context_compacted {
                     if released {
-                        self.persist_failed_turn_v15(state, selection, &turn, logical, cancel)
+                        self.persist_failed_turn(state, selection, &turn, logical, cancel)
                             .await?;
                     }
                     logical.context_compacted = true;
@@ -817,10 +378,9 @@ impl RuntimeInner {
                     {
                         Ok(Compaction::Compacted) => {
                             record_compaction_result(state, selection, true);
-                            logical.compact_done = true;
                             logical.build = logical.build.saturating_add(1);
                             let built = self
-                                .build_request_v1_5(
+                                .build_request(
                                     state,
                                     selection,
                                     tools,
@@ -828,25 +388,19 @@ impl RuntimeInner {
                                     run_id,
                                     cancel,
                                     logical,
-                                    run_v15,
+                                    run,
                                     RequestTriggerV15::Rebuilt,
                                     Some(RebuildReasonV15::ContextOverflow),
                                 )
                                 .await?;
-                            let measured = v15_measured_base_tokens(state, selection);
-                            let cooldown = built.base_estimated.max(measured);
-                            run_v15.compaction_cooldown = Some((cooldown, turn_index));
-                            request = finalize_v15_request_output(
-                                built.request,
-                                built.effective_estimated,
-                                state,
-                                selection,
-                            );
+                            let measured = measured_base_tokens(state, selection);
+                            run.compaction_cooldown =
+                                Some((built.base_estimated.max(measured), turn_index));
+                            request = built.request;
                             continue;
                         }
                         Ok(Compaction::NothingToCompact | Compaction::Failed) => {
                             record_compaction_result(state, selection, false);
-                            run_v15.compaction_cooldown = Some((current_estimated, turn_index));
                             return Err(if request_too_large_images_request {
                                 AgentError::ContextOverflow
                             } else {
@@ -863,14 +417,13 @@ impl RuntimeInner {
             if let Some(provider_error) = provider_error.as_ref()
                 && provider_error.retryable()
                 && logical.provider_retry_attempts < RETRY_DELAYS_MS.len()
-                && can_open_extra_stream(run_v15)
                 && let Some(delay) = retry_delay(
                     logical.provider_retry_attempts,
                     provider_retry_after(provider_error),
                 )
             {
                 if released {
-                    self.persist_failed_turn_v15(state, selection, &turn, logical, cancel)
+                    self.persist_failed_turn(state, selection, &turn, logical, cancel)
                         .await?;
                 }
                 let attempt = logical.provider_retry_attempts;
@@ -906,8 +459,8 @@ impl RuntimeInner {
                 } else {
                     RebuildReasonV15::ProviderRetry
                 };
-                let built = self
-                    .build_request_v1_5(
+                request = self
+                    .build_request(
                         state,
                         selection,
                         tools,
@@ -915,17 +468,12 @@ impl RuntimeInner {
                         run_id,
                         cancel,
                         logical,
-                        run_v15,
+                        run,
                         RequestTriggerV15::Rebuilt,
                         Some(reason),
                     )
-                    .await?;
-                request = finalize_v15_request_output(
-                    built.request,
-                    built.effective_estimated,
-                    state,
-                    selection,
-                );
+                    .await?
+                    .request;
                 continue;
             }
             if released
@@ -933,7 +481,7 @@ impl RuntimeInner {
                     .as_ref()
                     .is_some_and(|error| error.retryable())
             {
-                self.persist_failed_turn_v15(state, selection, &turn, logical, cancel)
+                self.persist_failed_turn(state, selection, &turn, logical, cancel)
                     .await?;
             }
             if provider_error.is_some()
@@ -945,7 +493,7 @@ impl RuntimeInner {
             {
                 match select_replay_fallback(&source_buf, fallback_mode, false, &compat, false) {
                     Ok(answer_text) => {
-                        self.record_retry_fallback_v15(
+                        self.record_retry_fallback(
                             state,
                             logical,
                             &source_plugin.id,
@@ -978,7 +526,7 @@ impl RuntimeInner {
                         return Ok(fallback_turn);
                     }
                     Err(reason) => {
-                        self.record_retry_fallback_v15(
+                        self.record_retry_fallback(
                             state,
                             logical,
                             &source_plugin.id,
@@ -1004,7 +552,7 @@ impl RuntimeInner {
         }
     }
 
-    async fn append_retried_message_v15(
+    async fn append_retried_message(
         &self,
         state: &Arc<SessionState>,
         logical: &mut LogicalRequestContext,
@@ -1029,7 +577,11 @@ impl RuntimeInner {
         Ok(())
     }
 
-    fn apply_stream_event_v15(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "run coordination needs the explicit run state"
+    )]
+    fn apply_stream_event(
         &self,
         state: &Arc<SessionState>,
         run_id: &types::RunId,
@@ -1038,9 +590,10 @@ impl RuntimeInner {
         event: providers::TextEvent,
         event_time: Instant,
         turn: &mut Turn,
-        started: &mut Option<Instant>,
-    ) -> bool {
-        let releases_output = match &event {
+        progress: &mut StreamProgress,
+    ) {
+        progress.last_event = Some(event_time);
+        progress.released |= match &event {
             providers::TextEvent::TextDelta { text, .. }
             | providers::TextEvent::ThinkingDelta { text, .. } => !text.is_empty(),
             providers::TextEvent::ToolCallStarted { .. }
@@ -1053,7 +606,7 @@ impl RuntimeInner {
                 let block_id = format!("{turn_index}:{block_id}");
                 finish_active_thinking(turn, event_time, None);
                 if !text.is_empty() {
-                    started.get_or_insert(event_time);
+                    progress.started.get_or_insert(event_time);
                 }
                 let position = ensure_block(turn, &block_id, TurnBlockKind::Text, "");
                 if let Some(block) = turn.blocks.get_mut(position) {
@@ -1078,7 +631,7 @@ impl RuntimeInner {
             providers::TextEvent::ThinkingDelta { block_id, text } => {
                 let block_id = format!("{turn_index}:{block_id}");
                 if !text.is_empty() {
-                    started.get_or_insert(event_time);
+                    progress.started.get_or_insert(event_time);
                 }
                 let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
                 finish_active_thinking(turn, event_time, Some(&block_id));
@@ -1150,7 +703,7 @@ impl RuntimeInner {
             providers::TextEvent::ToolCallArguments { delta, .. } => {
                 finish_active_thinking(turn, event_time, None);
                 if !delta.is_empty() {
-                    started.get_or_insert(event_time);
+                    progress.started.get_or_insert(event_time);
                 }
             }
             providers::TextEvent::ToolCallFinished {
@@ -1210,45 +763,44 @@ impl RuntimeInner {
             }
             _ => {}
         }
-        releases_output
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "stream gate evaluation carries the shared request audit context"
-    )]
-    async fn evaluate_gate_v15(
+    async fn evaluate_gate(
         &self,
         state: &Arc<SessionState>,
         cancel: &types::CancellationToken,
-        stream_plugins: &[PluginStreamHookMeta],
-        gate_config: &SharedGateConfig,
-        buffer: &AttemptGateBuffer,
-        identity: &GateEventIdentity,
-        run_v15: &mut RunV15State,
-        audit_store: Option<&PluginAuditStore>,
+        gate: &StreamGate<'_>,
+        run: &mut RunState,
     ) -> GateOutcome {
+        let StreamGate {
+            plugins,
+            config: gate_config,
+            identity,
+            audit_store,
+            buffer,
+        } = gate;
+        let audit_store = audit_store.as_ref();
         let hold_limit = u32::try_from(gate_config.hold_chars).unwrap_or(u32::MAX);
         let event = buffer.build_event(identity, hold_limit);
         let now = Instant::now();
         let started = Instant::now();
         let outcome = evaluate_stream_gate(StreamGateEvaluation {
             extensions: self.dependencies.extensions().as_ref(),
-            plugins: stream_plugins,
+            plugins,
             event: &event,
             buffer,
             config: gate_config,
-            budget: &run_v15.retry_budget,
+            budget: &run.retry_budget,
             now,
             cancel: cancel.clone(),
         })
         .await;
         let elapsed = duration_ms(started.elapsed());
-        run_v15.retry_budget.gate_wall_ms_this_request = run_v15
+        run.retry_budget.gate_wall_ms_this_request = run
             .retry_budget
             .gate_wall_ms_this_request
             .saturating_add(elapsed);
-        run_v15.retry_budget.gate_wall_ms_this_turn = run_v15
+        run.retry_budget.gate_wall_ms_this_turn = run
             .retry_budget
             .gate_wall_ms_this_turn
             .saturating_add(elapsed);
@@ -1296,25 +848,22 @@ impl RuntimeInner {
         outcome
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "stream gate handling carries the shared request audit context"
-    )]
-    async fn handle_gate_outcome_v15(
+    async fn handle_gate_outcome(
         &self,
         state: &Arc<SessionState>,
         logical: &mut LogicalRequestContext,
-        run_v15: &mut RunV15State,
-        audit_store: Option<&PluginAuditStore>,
+        run: &mut RunState,
+        gate: &mut StreamGate<'_>,
         outcome: GateOutcome,
-        buffer: &mut AttemptGateBuffer,
     ) -> GateStep {
+        let audit_store = gate.audit_store.as_ref();
+        let buffer = &mut gate.buffer;
         match outcome {
             GateOutcome::Hold { .. } => {
                 buffer.mark_evaluated();
                 GateStep::Hold
             }
-            GateOutcome::Allow { .. } => match self.append_retried_message_v15(state, logical).await
+            GateOutcome::Allow { .. } => match self.append_retried_message(state, logical).await
             {
                 Ok(()) => {
                     let events = buffer.drain_for_release();
@@ -1398,7 +947,7 @@ impl RuntimeInner {
                 logical.attempt = logical.attempt.saturating_add(1);
                 logical.provider_attempt = 0;
                 logical.build = logical.build.saturating_add(1);
-                run_v15.retry_budget.record_plugin_retry(&plugin.id);
+                run.retry_budget.record_plugin_retry(&plugin.id);
                 GateStep::Retry
             }
         }
@@ -1406,353 +955,186 @@ impl RuntimeInner {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "WIT 1.5 streaming consumes gate state alongside the turn builder"
+        reason = "stream gate evaluation releases held events into the turn"
     )]
-    async fn consume_turn_v15(
+    async fn run_stream_gate(
+        &self,
+        state: &Arc<SessionState>,
+        run_id: &types::RunId,
+        task_id: &str,
+        turn_index: usize,
+        cancel: &types::CancellationToken,
+        gate: &mut StreamGate<'_>,
+        logical: &mut LogicalRequestContext,
+        run: &mut RunState,
+        turn: &mut Turn,
+        progress: &mut StreamProgress,
+    ) -> Result<(), ConsumeOutcome> {
+        let outcome = self.evaluate_gate(state, cancel, gate, run).await;
+        match self
+            .handle_gate_outcome(state, logical, run, gate, outcome)
+            .await
+        {
+            GateStep::Hold => Ok(()),
+            GateStep::Released { events } => {
+                for held in events {
+                    self.apply_stream_event(
+                        state,
+                        run_id,
+                        task_id,
+                        turn_index,
+                        held.event,
+                        held.arrived_at,
+                        turn,
+                        progress,
+                    );
+                }
+                Ok(())
+            }
+            GateStep::Retry => Err(ConsumeOutcome::PluginRetry),
+            GateStep::Failed(error) => Err(ConsumeOutcome::Failed {
+                error,
+                released: progress.released,
+            }),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "streaming consumes gate state alongside the turn builder"
+    )]
+    async fn consume_turn(
         &self,
         state: &Arc<SessionState>,
         run_id: &types::RunId,
         mut stream: crate::contracts::ModelEvents,
-        stream_cancel: types::CancellationToken,
         task_id: &str,
         turn_index: usize,
         cancel: &types::CancellationToken,
         turn: &mut Turn,
         logical: &mut LogicalRequestContext,
-        run_v15: &mut RunV15State,
+        run: &mut RunState,
         stream_plugins: &[PluginStreamHookMeta],
-        compat: &providers::ModelCompat,
-    ) -> ConsumeV15Outcome {
-        let identity = GateEventIdentity {
-            session_id: state.handle.session_id().as_str().to_owned(),
-            run_id: run_id.to_string(),
-            request_id: logical.request_id.clone(),
-            turn: logical.turn_index,
-            build: logical.build,
-            attempt: logical.attempt,
-            provider_attempt: logical.provider_attempt,
-        };
-        let gate_config = SharedGateConfig::from_plugins(
+    ) -> ConsumeOutcome {
+        let mut gate = SharedGateConfig::from_plugins(
             stream_plugins,
-            run_v15.retry_budget.remaining_gate_budget_ms(),
-        );
-        let mut gate_buffer = gate_config.as_ref().map(|_| AttemptGateBuffer::new());
-        let audit_store = self.audit_store_option();
-        let mut started: Option<Instant> = None;
-        let mut last_event_time: Option<Instant> = None;
-        let mut released_output = false;
-        let mut stream_ended = false;
+            run.retry_budget.remaining_gate_budget_ms(),
+        )
+        .map(|config| StreamGate {
+            plugins: stream_plugins,
+            config,
+            identity: GateEventIdentity {
+                session_id: state.handle.session_id().as_str().to_owned(),
+                run_id: run_id.to_string(),
+                request_id: logical.request_id.clone(),
+                turn: logical.turn_index,
+                build: logical.build,
+                attempt: logical.attempt,
+                provider_attempt: logical.provider_attempt,
+            },
+            audit_store: self.audit_store_option(),
+            buffer: AttemptGateBuffer::new(),
+        });
+        let mut progress = StreamProgress::default();
         loop {
-            let deadline = match (gate_config.as_ref(), gate_buffer.as_ref()) {
-                (Some(config), Some(buffer)) if !buffer.released => {
-                    buffer.first_event_at.map(|first| {
-                        first + Duration::from_millis(config.max_hold_ms)
-                    })
-                }
-                _ => None,
-            };
-            let wait = if let Some(deadline) = deadline {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => V15StreamWait::Cancelled,
-                    item = stream.next() => V15StreamWait::Item(item),
-                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => V15StreamWait::Deadline,
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => V15StreamWait::Cancelled,
-                    item = stream.next() => V15StreamWait::Item(item),
+            let mut holding = gate.as_mut().filter(|gate| !gate.buffer.released);
+            let deadline = holding.as_ref().and_then(|gate| {
+                gate.buffer
+                    .first_event_at
+                    .map(|first| first + Duration::from_millis(gate.config.max_hold_ms))
+            });
+            let hold_expired = async {
+                match deadline {
+                    Some(deadline) => {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                    }
+                    None => std::future::pending().await,
                 }
             };
-            match wait {
-                V15StreamWait::Cancelled => {
-                    let end = last_event_time.unwrap_or_else(Instant::now);
-                    turn.decode_ms = started
-                        .map(|started| duration_ms(end.saturating_duration_since(started)))
-                        .unwrap_or(0);
-                    finish_active_thinking(turn, end, None);
-                    return ConsumeV15Outcome::Failed {
+            let item = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    progress.finish(turn);
+                    return ConsumeOutcome::Failed {
                         error: AgentError::Cancelled,
-                        released: released_output,
+                        released: progress.released,
                     };
                 }
-                V15StreamWait::Deadline => {
-                    let Some(config) = gate_config.as_ref() else {
-                        continue;
-                    };
-                    let outcome = {
-                        let Some(buffer) = gate_buffer.as_ref() else {
-                            continue;
-                        };
-                        self.evaluate_gate_v15(
-                            state,
-                            cancel,
-                            stream_plugins,
-                            config,
-                            buffer,
-                            &identity,
-                            run_v15,
-                            audit_store.as_ref(),
-                        )
-                        .await
-                    };
-                    let step = {
-                        let Some(buffer) = gate_buffer.as_mut() else {
-                            continue;
-                        };
-                        self.handle_gate_outcome_v15(
-                            state,
-                            logical,
-                            run_v15,
-                            audit_store.as_ref(),
-                            outcome,
-                            buffer,
-                        )
-                        .await
-                    };
-                    match step {
-                        GateStep::Hold => {}
-                        GateStep::Released { events } => {
-                            for held in events {
-                                let event_time = held.arrived_at;
-                                last_event_time = Some(event_time);
-                                let releases = self.apply_stream_event_v15(
-                                    state,
-                                    run_id,
-                                    task_id,
-                                    turn_index,
-                                    held.event,
-                                    event_time,
-                                    turn,
-                                    &mut started,
-                                );
-                                released_output |= releases;
-                            }
-                        }
-                        GateStep::Retry => {
-                            stream_cancel.cancel();
-                            return ConsumeV15Outcome::PluginRetry;
-                        }
-                        GateStep::Failed(error) => {
-                            stream_cancel.cancel();
-                            return ConsumeV15Outcome::Failed {
-                                error,
-                                released: released_output,
-                            };
-                        }
-                    }
+                item = stream.next() => Some(item),
+                _ = hold_expired => None,
+            };
+            let (evaluate, ended) = match item {
+                None => (true, false),
+                Some(None) => {
+                    let unevaluated = holding.as_mut().is_some_and(|gate| {
+                        gate.buffer.is_final = true;
+                        !gate.buffer.events.is_empty()
+                    });
+                    (unevaluated, true)
                 }
-                V15StreamWait::Item(None) => {
-                    stream_ended = true;
-                    let needs_gate = gate_buffer
-                        .as_ref()
-                        .is_some_and(|buffer| !buffer.released && !buffer.events.is_empty());
-                    if needs_gate
-                        && let Some(buffer) = gate_buffer.as_mut()
-                    {
-                        buffer.is_final = true;
+                Some(Some(Err(error))) => {
+                    if holding.is_none() {
+                        progress.finish(turn);
                     }
-                    if needs_gate && let Some(config) = gate_config.as_ref() {
-                        let outcome = {
-                            let Some(buffer) = gate_buffer.as_ref() else {
-                                break;
-                            };
-                            self.evaluate_gate_v15(
-                                state,
-                                cancel,
-                                stream_plugins,
-                                config,
-                                buffer,
-                                &identity,
-                                run_v15,
-                                audit_store.as_ref(),
-                            )
-                            .await
-                        };
-                        let step = {
-                            let Some(buffer) = gate_buffer.as_mut() else {
-                                break;
-                            };
-                            self.handle_gate_outcome_v15(
-                                state,
-                                logical,
-                                run_v15,
-                                audit_store.as_ref(),
-                                outcome,
-                                buffer,
-                            )
-                            .await
-                        };
-                        match step {
-                            GateStep::Hold => {}
-                            GateStep::Released { events } => {
-                                for held in events {
-                                    let event_time = held.arrived_at;
-                                    last_event_time = Some(event_time);
-                                    let releases = self.apply_stream_event_v15(
-                                        state,
-                                        run_id,
-                                        task_id,
-                                        turn_index,
-                                        held.event,
-                                        event_time,
-                                        turn,
-                                        &mut started,
-                                    );
-                                    released_output |= releases;
-                                }
-                            }
-                            GateStep::Retry => {
-                                stream_cancel.cancel();
-                                return ConsumeV15Outcome::PluginRetry;
-                            }
-                            GateStep::Failed(error) => {
-                                stream_cancel.cancel();
-                                return ConsumeV15Outcome::Failed {
-                                    error,
-                                    released: released_output,
-                                };
-                            }
-                        }
-                    }
-                    break;
-                }
-                V15StreamWait::Item(Some(Err(error))) => {
-                    let gate_unreleased = gate_buffer
-                        .as_ref()
-                        .is_some_and(|buffer| !buffer.released);
-                    if gate_unreleased {
-                        return ConsumeV15Outcome::Failed {
-                            error: AgentError::from(error),
-                            released: false,
-                        };
-                    }
-                    let end = last_event_time.unwrap_or_else(Instant::now);
-                    turn.decode_ms = started
-                        .map(|started| duration_ms(end.saturating_duration_since(started)))
-                        .unwrap_or(0);
-                    finish_active_thinking(turn, end, None);
-                    return ConsumeV15Outcome::Failed {
+                    return ConsumeOutcome::Failed {
                         error: AgentError::from(error),
-                        released: released_output,
+                        released: progress.released,
                     };
                 }
-                V15StreamWait::Item(Some(Ok(event))) => {
-                    let gate_held = gate_buffer
-                        .as_ref()
-                        .is_some_and(|buffer| !buffer.released);
-                    if gate_held {
-                        let now = Instant::now();
-                        let should_evaluate = {
-                            let Some(buffer) = gate_buffer.as_mut() else {
-                                continue;
-                            };
-                            buffer.push(logical.turn_index, event, now);
-                            last_event_time = Some(now);
-                            gate_config
-                                .as_ref()
-                                .is_some_and(|config| buffer.should_evaluate(config, Instant::now()))
-                        };
-                        if !should_evaluate {
-                            continue;
-                        }
-                        let Some(config) = gate_config.as_ref() else {
-                            continue;
-                        };
-                        let outcome = {
-                            let Some(buffer) = gate_buffer.as_ref() else {
-                                continue;
-                            };
-                            self.evaluate_gate_v15(
-                                state,
-                                cancel,
-                                stream_plugins,
-                                config,
-                                buffer,
-                                &identity,
-                                run_v15,
-                                audit_store.as_ref(),
-                            )
-                            .await
-                        };
-                        let step = {
-                            let Some(buffer) = gate_buffer.as_mut() else {
-                                continue;
-                            };
-                            self.handle_gate_outcome_v15(
-                                state,
-                                logical,
-                                run_v15,
-                                audit_store.as_ref(),
-                                outcome,
-                                buffer,
-                            )
-                            .await
-                        };
-                        match step {
-                            GateStep::Hold => {}
-                            GateStep::Released { events } => {
-                                for held in events {
-                                    let event_time = held.arrived_at;
-                                    last_event_time = Some(event_time);
-                                    let releases = self.apply_stream_event_v15(
-                                        state,
-                                        run_id,
-                                        task_id,
-                                        turn_index,
-                                        held.event,
-                                        event_time,
-                                        turn,
-                                        &mut started,
-                                    );
-                                    released_output |= releases;
-                                }
-                            }
-                            GateStep::Retry => {
-                                stream_cancel.cancel();
-                                return ConsumeV15Outcome::PluginRetry;
-                            }
-                            GateStep::Failed(error) => {
-                                stream_cancel.cancel();
-                                return ConsumeV15Outcome::Failed {
-                                    error,
-                                    released: released_output,
-                                };
-                            }
-                        }
-                        continue;
-                    }
-                    if let Err(error) = self.append_retried_message_v15(state, logical).await {
-                        return ConsumeV15Outcome::Failed {
-                            error,
-                            released: released_output,
-                        };
-                    }
+                Some(Some(Ok(event))) => {
                     let now = Instant::now();
-                    last_event_time = Some(now);
-                    let releases = self.apply_stream_event_v15(
+                    progress.last_event = Some(now);
+                    if let Some(gate) = holding.as_mut() {
+                        gate.buffer.push(logical.turn_index, event, now);
+                        (
+                            gate.buffer.should_evaluate(&gate.config, Instant::now()),
+                            false,
+                        )
+                    } else {
+                        if let Err(error) = self.append_retried_message(state, logical).await {
+                            return ConsumeOutcome::Failed {
+                                error,
+                                released: progress.released,
+                            };
+                        }
+                        self.apply_stream_event(
+                            state,
+                            run_id,
+                            task_id,
+                            turn_index,
+                            event,
+                            now,
+                            turn,
+                            &mut progress,
+                        );
+                        (false, false)
+                    }
+                }
+            };
+            if evaluate
+                && let Some(gate) = holding
+                && let Err(outcome) = self
+                    .run_stream_gate(
                         state,
                         run_id,
                         task_id,
                         turn_index,
-                        event,
-                        now,
+                        cancel,
+                        gate,
+                        logical,
+                        run,
                         turn,
-                        &mut started,
-                    );
-                    released_output |= releases;
-                }
+                        &mut progress,
+                    )
+                    .await
+            {
+                return outcome;
             }
-            if stream_ended {
+            if ended {
                 break;
             }
         }
-        let end = last_event_time.unwrap_or_else(Instant::now);
-        turn.decode_ms = started
-            .map(|started| duration_ms(end.saturating_duration_since(started)))
-            .unwrap_or(0);
-        finish_active_thinking(turn, end, None);
+        progress.finish(turn);
         for block in &mut turn.blocks {
             if (block.kind == TurnBlockKind::Text || block.kind == TurnBlockKind::Thinking)
                 && !block.done
@@ -1777,25 +1159,18 @@ impl RuntimeInner {
                 }
             }
         }
-        if turn.reason.is_none() {
-            return ConsumeV15Outcome::Failed {
-                error: AgentError::Provider(providers::ProviderError::bad_response(
-                    "incomplete text stream",
-                )),
-                released: released_output,
-            };
-        }
-        if matches!(turn.reason, Some(providers::FinishReason::ToolCalls))
-            && !turn.all_calls_complete()
+        if turn.reason.is_none()
+            || (matches!(turn.reason, Some(providers::FinishReason::ToolCalls))
+                && !turn.all_calls_complete())
         {
-            return ConsumeV15Outcome::Failed {
+            return ConsumeOutcome::Failed {
                 error: AgentError::Provider(providers::ProviderError::bad_response(
                     "incomplete text stream",
                 )),
-                released: released_output,
+                released: progress.released,
             };
         }
-        ConsumeV15Outcome::Completed
+        ConsumeOutcome::Completed
     }
 
     fn is_context_overflow(error: &providers::ProviderError) -> bool {
@@ -1854,47 +1229,6 @@ impl RuntimeInner {
         });
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "run coordination needs the explicit run state"
-    )]
-    async fn wake_after_retry(
-        &self,
-        state: &Arc<SessionState>,
-        run_id: &types::RunId,
-        selection: &ModelSelection,
-        tools: &[Arc<dyn crate::contracts::Tool>],
-        delay: Duration,
-        cancel: &types::CancellationToken,
-        request: &mut providers::TextRequest,
-        logical: &mut TurnState,
-        excluded_message_id: Option<&str>,
-    ) -> Result<bool, AgentError> {
-        match self.retry_wait(state, run_id, delay, cancel).await {
-            RetryWake::Elapsed => Ok(true),
-            RetryWake::Cancelled => Ok(false),
-            RetryWake::Steered => {
-                if let Some(result) = self
-                    .drain_queue(state, run_id, DeliveryMode::Steer, logical)
-                    .await
-                {
-                    result?;
-                }
-                *request = self
-                    .build_request_excluding(
-                        state,
-                        selection,
-                        tools,
-                        logical.current(),
-                        excluded_message_id,
-                        cancel,
-                    )
-                    .await?;
-                Ok(true)
-            }
-        }
-    }
-
     async fn retry_wait(
         &self,
         state: &SessionState,
@@ -1924,261 +1258,6 @@ impl RuntimeInner {
                 _ = notified => {}
             }
         }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "run coordination needs the explicit run state"
-    )]
-    async fn consume_turn(
-        &self,
-        state: &Arc<SessionState>,
-        run_id: &types::RunId,
-        mut stream: crate::contracts::ModelEvents,
-        task_id: &str,
-        turn_index: usize,
-        cancel: &types::CancellationToken,
-        turn: &mut Turn,
-        retry_message: &mut Option<String>,
-    ) -> Result<(), AgentError> {
-        let mut started: Option<Instant> = None;
-        loop {
-            let item = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    turn.decode_ms = decode_ms(started);
-                    finish_active_thinking(turn, Instant::now(), None);
-                    return Err(AgentError::Cancelled);
-                }
-                item = stream.next() => match item {
-                    Some(item) => item,
-                    None => break,
-                },
-            };
-            let event = match item {
-                Ok(event) => event,
-                Err(error) => {
-                    turn.decode_ms = decode_ms(started);
-                    finish_active_thinking(turn, Instant::now(), None);
-                    return Err(AgentError::from(error));
-                }
-            };
-            if let Some(message_id) = retry_message.take() {
-                let timestamp = now_iso(self.dependencies.clock.as_ref());
-                self.commit(state, |document| {
-                    document.append_custom(
-                        "openflowRetriedMessage",
-                        json!({"messageId": message_id}),
-                        &timestamp,
-                    )?;
-                    Ok(())
-                })
-                .await?;
-            }
-            match event {
-                providers::TextEvent::TextDelta { block_id, text } => {
-                    let block_id = format!("{turn_index}:{block_id}");
-                    finish_active_thinking(turn, Instant::now(), None);
-                    if !text.is_empty() {
-                        started.get_or_insert_with(Instant::now);
-                    }
-                    let position = ensure_block(turn, &block_id, TurnBlockKind::Text, "");
-                    if let Some(block) = turn.blocks.get_mut(position) {
-                        block.text.push_str(&text);
-                    }
-                    self.update_streaming_text(
-                        state,
-                        run_id,
-                        task_id,
-                        &block_id,
-                        TurnBlockKind::Text,
-                        &text,
-                        false,
-                        AgentEvent::Text {
-                            block_id: block_id.clone(),
-                            delta: Some(text.clone()),
-                            content: None,
-                            done: false,
-                        },
-                    );
-                }
-                providers::TextEvent::ThinkingDelta { block_id, text } => {
-                    let block_id = format!("{turn_index}:{block_id}");
-                    let now = Instant::now();
-                    if !text.is_empty() {
-                        started.get_or_insert(now);
-                    }
-                    let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
-                    finish_active_thinking(turn, now, Some(&block_id));
-                    if let Some(block) = turn.blocks.get_mut(position) {
-                        block.thinking_started.get_or_insert(now);
-                        block.text.push_str(&text);
-                    }
-                    self.update_streaming_text(
-                        state,
-                        run_id,
-                        task_id,
-                        &block_id,
-                        TurnBlockKind::Thinking,
-                        &text,
-                        false,
-                        AgentEvent::Thinking {
-                            block_id: block_id.clone(),
-                            delta: Some(text.clone()),
-                            content: None,
-                            done: false,
-                            duration_ms: None,
-                        },
-                    );
-                }
-                providers::TextEvent::ReasoningReplay { block_id, data } => {
-                    let block_id = format!("{turn_index}:{block_id}");
-                    let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
-                    if let Some(block) = turn.blocks.get_mut(position) {
-                        block.replay = Some(data);
-                    }
-                }
-                providers::TextEvent::ToolCallStarted {
-                    block_id,
-                    call_id,
-                    name,
-                } => {
-                    let block_id = format!("{turn_index}:{block_id}");
-                    finish_active_thinking(turn, Instant::now(), None);
-                    ensure_call(turn, &call_id, &name, Value::Null);
-                    let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
-                    if let Some(block) = turn.blocks.get_mut(position) {
-                        block.call_id = call_id.clone();
-                        block.name = name.clone();
-                        block.arguments = Value::Object(Default::default());
-                    }
-                    self.update_streaming_tool(
-                        state,
-                        run_id,
-                        task_id,
-                        &block_id,
-                        &call_id,
-                        &name,
-                        Value::Object(Default::default()),
-                        ToolStatus::Running,
-                        None,
-                        AgentEvent::Tool {
-                            block_id: block_id.clone(),
-                            call: ToolCallView {
-                                id: call_id.clone(),
-                                name: name.clone(),
-                                arguments: Value::Object(Default::default()),
-                                status: ToolStatus::Running,
-                                result: None,
-                                question: None,
-                            },
-                        },
-                    );
-                }
-                providers::TextEvent::ToolCallArguments { delta, .. } => {
-                    finish_active_thinking(turn, Instant::now(), None);
-                    if !delta.is_empty() {
-                        started.get_or_insert_with(Instant::now);
-                    }
-                }
-                providers::TextEvent::ToolCallFinished {
-                    block_id,
-                    call_id,
-                    arguments,
-                } => {
-                    let block_id = format!("{turn_index}:{block_id}");
-                    finish_active_thinking(turn, Instant::now(), None);
-                    let name = turn
-                        .calls
-                        .iter()
-                        .find(|call| call.id == call_id)
-                        .map(|call| call.name.clone())
-                        .unwrap_or_default();
-                    ensure_call(turn, &call_id, &name, arguments.clone());
-                    if let Some(call) = turn.calls.iter_mut().find(|call| call.id == call_id) {
-                        call.arguments = arguments.clone();
-                        call.completed = true;
-                    }
-                    let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
-                    if let Some(block) = turn.blocks.get_mut(position) {
-                        block.call_id = call_id.clone();
-                        block.arguments = arguments.clone();
-                    }
-                    self.update_streaming_tool(
-                        state,
-                        run_id,
-                        task_id,
-                        &block_id,
-                        &call_id,
-                        &name,
-                        arguments.clone(),
-                        ToolStatus::Running,
-                        None,
-                        AgentEvent::Tool {
-                            block_id: block_id.clone(),
-                            call: ToolCallView {
-                                id: call_id.clone(),
-                                name: name.clone(),
-                                arguments: arguments.clone(),
-                                status: ToolStatus::Running,
-                                result: None,
-                                question: None,
-                            },
-                        },
-                    );
-                }
-                providers::TextEvent::Usage(usage) => {
-                    turn.usage.input = turn.usage.input.saturating_add(usage.input);
-                    turn.usage.output = turn.usage.output.saturating_add(usage.output);
-                    turn.usage.cache_read = turn.usage.cache_read.saturating_add(usage.cache_read);
-                    turn.usage.cache_write =
-                        turn.usage.cache_write.saturating_add(usage.cache_write);
-                }
-                providers::TextEvent::Finished { reason } => {
-                    turn.reason = Some(reason);
-                }
-                _ => {}
-            }
-        }
-        turn.decode_ms = decode_ms(started);
-        finish_active_thinking(turn, Instant::now(), None);
-        for block in &mut turn.blocks {
-            if (block.kind == TurnBlockKind::Text || block.kind == TurnBlockKind::Thinking)
-                && !block.done
-            {
-                block.done = true;
-                let content = block.text.clone();
-                match block.kind {
-                    TurnBlockKind::Text => state.publish(AgentEvent::Text {
-                        block_id: block.id.clone(),
-                        delta: None,
-                        content: Some(content),
-                        done: true,
-                    }),
-                    TurnBlockKind::Thinking => state.publish(AgentEvent::Thinking {
-                        block_id: block.id.clone(),
-                        delta: None,
-                        content: Some(content),
-                        done: true,
-                        duration_ms: block.duration_ms,
-                    }),
-                    TurnBlockKind::ToolCall => {}
-                }
-            }
-        }
-        if turn.reason.is_none() {
-            return Err(AgentError::Provider(
-                providers::ProviderError::bad_response("incomplete text stream"),
-            ));
-        }
-        if matches!(turn.reason, Some(providers::FinishReason::ToolCalls))
-            && !turn.all_calls_complete()
-        {
-            return Err(AgentError::Provider(
-                providers::ProviderError::bad_response("incomplete text stream"),
-            ));
-        }
-        Ok(())
     }
 
     #[expect(
@@ -2392,18 +1471,19 @@ impl RuntimeInner {
         timestamp: &str,
         failed: bool,
         cancel: &types::CancellationToken,
-        v15: Option<AssistantPersistV15>,
+        persist: Option<AssistantPersist>,
     ) -> Result<Option<String>, AgentError> {
         if turn.blocks.is_empty() {
             return Ok(None);
         }
-        let plugin_replayed = v15
+        let plugin_replayed = persist
             .as_ref()
             .and_then(|persist| persist.plugin_replayed.clone());
         let sent_view_estimate = if failed {
             None
         } else {
-            v15.as_ref()
+            persist
+                .as_ref()
                 .and_then(|persist| persist.sent_view_estimate.clone())
         };
         let mut content = Vec::new();
@@ -2574,7 +1654,7 @@ impl RuntimeInner {
                 Ok(entry_id)
             })
             .await?;
-        if let (Some(persist), Some(estimate)) = (v15.as_ref(), filled_estimate) {
+        if let (Some(persist), Some(estimate)) = (persist.as_ref(), filled_estimate) {
             if let Some(store) = self.audit_store_option() {
                 let event = PluginAuditEvent::PluginViewEstimate {
                     request_id: persist.request_id.clone(),
@@ -2639,12 +1719,6 @@ fn retry_delay(attempt: usize, retry_after: Option<Duration>) -> Option<Duration
         Duration::from_millis(RETRY_DELAYS_MS[attempt.min(RETRY_DELAYS_MS.len() - 1)])
     });
     (delay <= MAX_RETRY_DELAY).then_some(delay)
-}
-
-fn decode_ms(started: Option<Instant>) -> u64 {
-    started
-        .and_then(|started| u64::try_from(started.elapsed().as_millis()).ok())
-        .unwrap_or(0)
 }
 
 fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {
