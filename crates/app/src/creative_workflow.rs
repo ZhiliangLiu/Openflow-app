@@ -111,6 +111,7 @@ const STORYBOARD_COLUMN_COUNT: usize = 11;
 const SOUND_LABELS: [&str; 10] = [
     "音效", "声效", "音乐", "配乐", "环境", "bgm", "sfx", "sound", "music", "ambien",
 ];
+const NO_DIALOGUE: [&str; 4] = ["无", "无台词", "无对白", "none"];
 const SIGN_CUES: [&str; 5] = ["reading", "reads", "labeled", "写着", "印着"];
 const QUOTE_PAIRS: [(char, char); 4] = [('"', '"'), ('“', '”'), ('「', '」'), ('『', '』')];
 
@@ -308,7 +309,7 @@ fn storyboard_duration_ms(cell: &str) -> Option<u64> {
 }
 
 fn storyboard_dialogue(cell: &str) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines = Vec::<String>::new();
     for part in cell.split("<br").enumerate().map(|(index, part)| {
         if index == 0 {
             part
@@ -316,23 +317,73 @@ fn storyboard_dialogue(cell: &str) -> Vec<String> {
             part.trim_start_matches([' ', '/', '>'])
         }
     }) {
-        let labelled = part.split_once(['：', ':']).filter(|(label, _)| {
-            let label = label.trim();
-            !label.is_empty()
-                && label.chars().count() <= 24
-                && !label.chars().all(|character| character.is_ascii_digit())
-        });
-        if labelled.is_some_and(|(label, _)| is_sound_label(label)) {
-            continue;
-        }
-        let quoted = quoted_lines(part);
-        if !quoted.is_empty() {
-            lines.extend(quoted);
-        } else if let Some((_, spoken)) = labelled {
-            lines.extend(spoken_lines(spoken));
+        let mut speaking = false;
+        for segment in dialogue_segments(part) {
+            let labelled = segment.split_once(['：', ':']).filter(|(label, _)| {
+                let label = label.trim();
+                !label.is_empty()
+                    && label.chars().count() <= 24
+                    && !label.chars().all(|character| character.is_ascii_digit())
+            });
+            if labelled.is_some_and(|(label, _)| is_sound_label(label)) {
+                speaking = false;
+                continue;
+            }
+            let quoted = quoted_lines(segment);
+            if !quoted.is_empty() {
+                lines.extend(quoted);
+                speaking = false;
+            } else if let Some((_, spoken)) = labelled {
+                speaking = !is_no_dialogue(spoken);
+                if speaking {
+                    lines.push(spoken.to_owned());
+                }
+            } else if speaking
+                && !segment.contains('声')
+                && !is_sound_label(segment)
+                && let Some(line) = lines.last_mut()
+            {
+                line.push_str(segment);
+            } else {
+                speaking = false;
+            }
         }
     }
-    lines
+    lines.iter().filter_map(|line| spoken_line(line)).collect()
+}
+
+fn dialogue_segments(part: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut closing: Option<char> = None;
+    for (index, character) in part.char_indices() {
+        match closing {
+            Some(close) if character == close => closing = None,
+            Some(_) => {}
+            None if matches!(character, '；' | ';') => {
+                let end = index + character.len_utf8();
+                segments.push(&part[start..end]);
+                start = end;
+            }
+            None => {
+                closing = QUOTE_PAIRS
+                    .iter()
+                    .find(|(open, _)| *open == character)
+                    .map(|(_, close)| *close);
+            }
+        }
+    }
+    segments.push(&part[start..]);
+    segments
+}
+
+fn is_no_dialogue(spoken: &str) -> bool {
+    let spoken = spoken
+        .trim_matches(|character: char| {
+            matches!(character, '；' | ';' | '。' | '.') || character.is_whitespace()
+        })
+        .to_lowercase();
+    NO_DIALOGUE.contains(&spoken.as_str())
 }
 
 fn is_sound_label(label: &str) -> bool {
@@ -340,21 +391,13 @@ fn is_sound_label(label: &str) -> bool {
     SOUND_LABELS.iter().any(|sound| label.contains(sound))
 }
 
-fn spoken_lines(spoken: &str) -> Vec<String> {
-    let kept = spoken
-        .split_inclusive(['；', ';'])
-        .enumerate()
-        .take_while(|(index, part)| {
-            *index == 0 || !(part.contains('声') || is_sound_label(part))
-        })
-        .map(|(_, part)| part)
-        .collect::<String>();
-    let kept = kept.trim().trim_end_matches(['；', ';']);
+fn spoken_line(spoken: &str) -> Option<String> {
+    let kept = spoken.trim().trim_end_matches(['；', ';']);
     let line = match kept.strip_prefix(['（', '(']) {
         Some(rest) => rest.split_once(['）', ')']).map_or(kept, |(_, line)| line),
         None => kept,
     };
-    subtitle_line(line).into_iter().collect()
+    subtitle_line(line)
 }
 
 fn prompt_dialogue(prompt: &str) -> Vec<String> {
@@ -1302,6 +1345,21 @@ mod tests {
             build_srt_from_timeline_and_storyboard(&trimmed, &[STORYBOARD], |_| None),
             "1\n00:00:00,000 --> 00:00:04,000\n别走了；留下来。\n"
         );
+    }
+
+    #[test]
+    fn storyboard_cells_keep_every_spoken_line_and_drop_sound_notes() {
+        for (cell, expected) in [
+            ("音效：雨声；陈浩：别走了。", vec!["别走了。"]),
+            ("台词：无；环境音：雨声", vec![]),
+            ("Dialogue: none", vec![]),
+            ("陈浩：别走了；林月：好。", vec!["别走了", "好。"]),
+            ("陈浩：“别走了；留下来。”；音乐：渐弱", vec!["别走了；留下来。"]),
+            ("陈浩：（低声；犹豫）别走；远处钟声", vec!["别走"]),
+            ("列车远去声", vec![]),
+        ] {
+            assert_eq!(storyboard_dialogue(cell), expected, "{cell}");
+        }
     }
 
     #[test]

@@ -3416,23 +3416,24 @@ fn keyframe_references(
         let Ok(resolved) = resolve_in_scope(core, scope, &target) else {
             continue;
         };
-        let visual = resolved.media().is_some_and(|media| {
-            media.media_type().is_image() || media.media_type().is_video()
-        });
         match resolved.entity_kind() {
             Some(EntityKind::Voice) => {}
             Some(_) => {
-                let selector = if visual {
-                    SelectorValue::Image
+                let image = target.clone().with_selector(SelectorValue::Image);
+                let selected = if resolve_in_scope(core, scope, &image).is_ok() {
+                    image
                 } else {
-                    SelectorValue::Desc
+                    target.with_selector(SelectorValue::Desc)
                 };
-                let reference = target.with_selector(selector).as_braced();
+                let reference = selected.as_braced();
                 if !entities.contains(&reference) {
                     entities.push(reference);
                 }
             }
             None => {
+                let visual = resolved.media().is_some_and(|media| {
+                    media.media_type().is_image() || media.media_type().is_video()
+                });
                 let linked = matches!(role, Some(InputRole::Sequence | InputRole::FirstFrame));
                 if linked && visual && resolved.generation_kind() == Some(GenerationKind::Video) {
                     let selector = target.selector().unwrap_or(SelectorValue::Last);
@@ -4279,7 +4280,7 @@ mod tests {
         )
         .await;
         let plain = video_node("plain", "").replace("Rain.", "Rain on @{pier#desc}.");
-        let cast = video_node("cast", "").replace("Rain.", "@{walker#image} walks.");
+        let cast = video_node("cast", "").replace("Rain.", "@{walker#image} @{walker#desc} walks.");
         write_new(&handle, "canvases/main/nodes/plain.xml", &plain).await;
         write_new(&handle, "canvases/main/nodes/cast.xml", &cast).await;
         let follow = video_node(
@@ -4362,7 +4363,9 @@ mod tests {
         assert_eq!(unwired[0].1, None);
         assert_eq!(read_text(&handle, "canvases/main/nodes/cast.xml").await, cast);
         let path = format!("canvases/main/nodes/{}.xml", unwired[0].0.id());
-        assert!(read_text(&handle, &path).await.contains("@{walker#image}"));
+        let keyframe = read_text(&handle, &path).await;
+        assert!(keyframe.contains("@{walker#image}"));
+        assert!(!keyframe.contains("@{walker#desc}"));
 
         let followed = handle
             .create_video_keyframes(

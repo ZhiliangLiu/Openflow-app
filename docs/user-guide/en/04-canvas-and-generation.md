@@ -163,7 +163,7 @@ Reading frames requires FFmpeg. When a frame cannot be read, its side shows the 
 
 - The new image generation cards appear to the left of the video. Their prompts already reference the video's characters, locations, and props, plus the previous shot's last frame when the video is linked to one.
 - If the video already has a `First frame`, the new opening frame replaces it. When that was the previous shot's last frame, the video keeps its place in the shot order.
-- Openflow connects the card as `First frame` or `Last frame`. When the video already uses reference images that its model cannot mix with frame inputs, the card is connected as `Reference image` instead, and a notice asks you to name the frame in the video prompt. If no input is free, the card stays unconnected and a notice says so.
+- Openflow connects the card as `First frame` or `Last frame`. When the video already uses reference images that its model cannot mix with frame inputs, or the model has no such frame input, the card is connected as `Reference image` instead, and a notice asks you to name the frame in the video prompt. If no input is free, the card stays unconnected and a notice says so.
 - Nothing is generated until you click `Generate`. One Undo removes the cards and their connections.
 
 ### The 15 Typed `InputRole` Slots

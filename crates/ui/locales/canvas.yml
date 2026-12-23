@@ -234,8 +234,8 @@ canvas.semantic.keyframe.wired_frame:
   en: 'Keyframe card created and connected. Describe the pose, then click Generate.'
   zh-CN: '定帧卡片已创建并接入视频。写明姿势后再点击生成。'
 canvas.semantic.keyframe.wired_reference:
-  en: "This video already uses reference images, which its model does not mix with frame inputs, so the keyframe is connected as a reference image. In the video prompt, say which frame it stands for, for example: the shot begins from @{keyframe}."
-  zh-CN: '该视频已使用参考图，模型不支持与首尾帧输入混用，因此定帧已作为参考图接入。请在视频提示词中写明它对应哪一帧，例如：the shot begins from @{定帧卡片}。'
+  en: "The video cannot take this keyframe as a frame input, because it already uses reference images or its model has no such input, so the keyframe is connected as a reference image. In the video prompt, say which frame it stands for, for example: the shot begins from @{keyframe}."
+  zh-CN: '该视频已使用参考图，或其模型没有对应的首尾帧输入，因此定帧已作为参考图接入。请在视频提示词中写明它对应哪一帧，例如：the shot begins from @{定帧卡片}。'
 canvas.semantic.keyframe.unwired:
   en: 'A keyframe card was created but not connected, because the video model has no free input for it. Free an input on the video, then connect the card.'
   zh-CN: '定帧卡片已创建但未接入，因为视频模型没有可用的输入位。请先腾出视频的输入，再连接卡片。'
