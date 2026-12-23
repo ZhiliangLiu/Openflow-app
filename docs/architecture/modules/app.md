@@ -24,7 +24,7 @@ The composition root, with no GPUI: it holds application state, assembles all bu
 | `apps/web/src/pages/workspace/panels/canvas/index.vue`, `apps/web/src/pages/workspace/panels/canvas/canvasHost.vue` | `saveCanvas`, `scheduleCanvasSave`, `flushCanvasSave`, `flushSave`, `ensureCanvas`, `performFileAction`, `checkNodeResources` | 500 ms trailing debounce for saving, writes in order, and an old snapshot completing must not clear newer edits. An opened canvas is kept until the project is left. Coordinate saving across rename, move and delete; asset paths still held by active tasks or undo history must not be moved. | Vue lifecycle and reactive state |
 | `apps/web/src/pages/workspace/index.vue`, `apps/server/src/routes/workspaces/files/write.ts` | `flushSave`, leave-project guard, `expectedRevision` of write requests | Finish in-flight writes before switching, and keep the current edits on failure. Native canvas saving also compares content revisions. | Vue route guards and the HTTP shell |
 | `apps/server/src/utils/workspace/files.ts`, `apps/web/src/pages/workspace/panels/canvas/canvasFiles.ts` | `removeWorkspaceFile`, `hasCanvasFile`, `findRemainingCanvas`, `copyCanvasFiles` | A project keeps at least one canvas; exclude `assets`, `.agent` and the path being deleted; copy and update asset references before saving file copies. | The HTTP file interface |
-| `apps/web/src/stores/workspace.ts`, `apps/web/src/stores/settings.ts` | `useWorkspaceStore`, `settingsStorage` | Restore the recent projects and scenes of `settings.stores["openflow.projectList"]`, and keep other settings when updating one item. | Pinia and web caching |
+| `apps/web/src/stores/workspace.ts`, `apps/web/src/stores/settings.ts` | `useWorkspaceStore`, `settingsStorage` | Restore the recent projects of `settings.stores["openflow.projectList"]`, and keep other settings when updating one item. | Pinia and web caching |
 | `apps/server/src/agent/bridge/canvas.ts`, `apps/server/src/agent/bridge/question.ts` | `createCanvasContext`, `finishCanvasCall`, `createQuestionContext`, `answerQuestion` | Tool arguments and call ownership; a question can be suspended, its answer validated and then resumed or cancelled. A reply completes only the active question in the project it belongs to. | HTTP transport |
 | `apps/server/src/utils/media/tasks.ts`, `apps/web/src/pages/workspace/panels/canvas/useMediaToolResults.ts` | `start`, `status`, `cancel`, `wait`, `getSnapshot` | The same task state can be queried by ID. Media results do not enter normal canvas snapshots before they are complete and usable on the canvas. Keep resumable task semantics; see [providers](providers.md) for details. | HTTP polling and the old server-side billing wrapper |
 | `apps/desktop/src/index.ts`, `apps/desktop/src/connection.ts`, `apps/desktop/src/protocol.ts` | `dataDirectory`, `createDesktopConnection`, `parseInstallUrl` | Development mode uses the repository's `data/`. Attach automation scheduling to the application lifecycle, and keep the install link queue and confirmation semantics. | Electrobun, WebView and the local listening port |
@@ -54,7 +54,7 @@ The composition root, with no GPUI: it holds application state, assembles all bu
 
 ## Allowed dependencies
 
-Async work uses Tokio. All business crates are allowed (`types`, `logging`, `canvas`, `workspace`, `agent`, `providers`, `media`, `local-models`, `text`, `connectors`, `plugins`, `previz`). `previz` provides scene interfaces and consumer ports. `app`'s dependency graph is isolated from GPUI, `ui` and the general widget packages. Third-party dependencies are below.
+Async work uses Tokio. All business crates are allowed (`types`, `logging`, `canvas`, `workspace`, `agent`, `providers`, `media`, `text`, `connectors`, `plugins`). `app`'s dependency graph is isolated from GPUI, `ui` and the general widget packages. Third-party dependencies are below.
 
 | Purpose | Choice | Notes |
 |---|---|---|
@@ -86,10 +86,8 @@ ui ◀─AppEvent(event stream)──────── app ◀── task event
 | `RunAdmission` (`agent`) | Register sub-agent and automation runs | Check the parent run and its authorization, or the persistent claim and project permission. Bind the run to the application task and register `RunCompletion` before confirming the binding. Clean up the temporary registration on failure. |
 | `MediaProviderPlugin`, `TaskCheckpointSink` (`providers`) | Plugin providers, task checkpoints | `plugins`'s `media-provider-plugin` world through `ProviderHandle`; the checkpoint of each `TaskId` is written atomically through `workspace`, failures are passed back to the provider, and observed remote IDs are kept in-process. |
 | `FileCache` (`providers`) | File upload ID cache for text requests | Cache files live in the data directory and are read and written through `workspace`; the key includes the provider connection revision and stores no keys; expiry and invalidation retry rules are in [providers](providers.md) |
-| `ModelStore` (`local-models`) | Model file storage | Through the data directory of `workspace` |
 | `HostServices`, `PluginStorage` (`plugins`) | Plugin host capabilities and storage | `AppPluginHost` and `DataPluginStorage` in `crates/app/src/adapters/plugin_host.rs`; configuration, node input and status, packages and the registry go through `workspace`; HTTP goes through `crates/app/src/adapters/plugin_http.rs`, where the host-constructed `PluginHttpCall` carries the call deadline, cancellation and effective grants and only granted HTTPS origins are reachable. Storage layout is in [plugins](plugins.md#data-format) |
 | Approvals (`app`'s own, not a port) | Confirmations for launching external programs, non-loopback plaintext HTTP, MCPB installation and removal, and so on | Register the [pending approval](#connector-grants-and-approvals) with its owning object, then notify `ui`. Only the currently valid request can be resolved. `connectors` defines no port and does not call back. |
-| `SceneStorage`, `AssistantPort`, `VideoExporter` (`previz`) | Scene persistence, AI staging, video export | Through `workspace`, save the scene and assets first, then update the canvas references. A failed save keeps the old references and originals. The assistant and export use `agent` and `media`. |
 | Plugin interface (`plugins`) | Declarative description and interaction | `PluginCoordinator` in `crates/app/src/plugins_runtime.rs` holds installed generations. `AppHandle` exposes `plugin_inventory`, `inspect_plugin_package`, `confirm_plugin_install`, `set_plugin_enabled`, `revoke_plugin_grants`, `uninstall_plugin`, `plugin_deletion_target`, `delete_plugin_data`, `legacy_plugin_inventory`, `plugin_settings_view`, `plugin_settings_event`, `plugin_node_actions`, `plugin_node_statuses`, `invoke_plugin_node_action`, `cancel_plugin_node_action` and `cancel_plugin_node_status`. It publishes `AppEvent::PluginsChanged`, `PluginSettingsChanged` and `PluginNodeStatusChanged`. See [plugins](plugins.md) for details. |
 
 Adapters live in `crates/app/src/adapters/<port>.rs`, one file per port, declared by `adapters.rs`; they are the part of `app` most in need of integration tests. Shared files (`app.rs`, `contracts.rs`, `adapters.rs`) are edited only by the scaffolding task, and each port task modifies only its own adapter file.
@@ -205,7 +203,7 @@ Recovery handles tasks by project and symbol identity, and adoption writes `resu
 
 Media tasks are bound to the project identity and the project edit lease. A new task may be submitted only after its native record has been created exclusively. Recovery reads or imports records while holding the original project lease and merges concurrent requests for the same `TaskId` within the process. When a project closes or switches, stop accepting submissions and resumes for that project, cancel in-flight waits, and release the lease only after the persistent updates already started have completed. An unfinished task must not keep writing after another process obtains the same project lease.
 
-After the provider finishes, each candidate is validated and published through `workspace`. Adapter results may be remote URLs, inline bytes or host-staged files under `.openflow/tasks/staging/`; a staged file is re-validated (size and BLAKE3 hash), copied to the candidate path exactly like inline bytes, and removed after the task record is durably `Ready`. Recovery rechecks the output identity, size, hash and candidate take index, and existing files can be reused; `checkpoint.files` is itself acceptance evidence, so a crash after staging resumes from the recorded files without another guest call or download. A bounded sweep removes staging entries older than 24 hours when a media task is opened or resumed, including files written by a stage call that the plugin host then rejected. Before adoption it checks output ownership, the lock state and the task's result baseline; a changed result baseline is reported as a file conflict, and an adoption that cannot proceed keeps the candidate take and reports the reason. Scene saving keeps the module's existing publication order.
+After the provider finishes, each candidate is validated and published through `workspace`. Adapter results may be remote URLs, inline bytes or host-staged files under `.openflow/tasks/staging/`; a staged file is re-validated (size and BLAKE3 hash), copied to the candidate path exactly like inline bytes, and removed after the task record is durably `Ready`. Recovery rechecks the output identity, size, hash and candidate take index, and existing files can be reused; `checkpoint.files` is itself acceptance evidence, so a crash after staging resumes from the recorded files without another guest call or download. A bounded sweep removes staging entries older than 24 hours when a media task is opened or resumed, including files written by a stage call that the plugin host then rejected. Before adoption it checks output ownership, the lock state and the task's result baseline; a changed result baseline is reported as a file conflict, and an adoption that cannot proceed keeps the candidate take and reports the reason.
 
 `MediaRegistryService` holds one immutable snapshot per `(settings revision, plugin generation)`, shared by settings, quotes, compile, execution and recovery. The snapshot registers explicitly selected Wasm plugin sources first, then test-injected adapters, templates and built-ins; a configured plugin source that is disabled or cannot be bound is recorded as a failure instead of falling back. Each `WasmMediaProvider` binds one plugin provider with only its non-secret rule fields, caches the parsed catalog, and keeps the plugin, manifest version and package digest in `adapter_identity` (the connection revision uses the same HMAC scheme as the other adapters). A declared auth secret is read from the credential store into `ProviderAuth`; a missing secret moves the provider to `pending` and appears as `Needs configuration`, and 1.0.0 components never receive bound auth. Any settings or plugin lifecycle change invalidates the snapshot and revokes old credential injection; in-flight calls keep the adapter they started with.
 
@@ -297,7 +295,7 @@ All client settings compatible with `master` are stored under the top-level `"se
 - `media_provider_settings` returns each media provider's `ProviderDescriptor` from the current registry snapshot, the configuration in `["settings", "mediaProviderConfigs"]` (without key values), its `MediaProviderSource` (`Builtin`, `Template`, `Plugin` or `Unavailable` with the failure), missing required fields and `is_ready()`, the cost reminder, and the legacy `.ts` provider list (file name, provider ID, SHA-256, configuration keys). Pending plugin providers are listed with their parsed catalog and `missing_fields = ["apiKey"]`; a configured id whose plugin or contribution is gone is listed as `Unavailable` without deleting its configuration. `apply_media_provider_settings` receives a `MediaProviderChange`: write or clear one provider's configuration fields and key, select a plugin source, modify the cost reminder, or delete one legacy `.ts` provider file (`confirmation` must equal the file name, otherwise return `app.legacy_provider_confirmation_required`). `Configure` accepts only descriptor rule fields, requires every rule declared with `"required": true`, validates their types and ranges, never accepts a secret from `settings`, and stages the keyring write so a settings conflict rolls it back. The submitted settings replace the provider's stored rule fields instead of merging, so a field cleared in the settings editor is removed; the stored source and key reference are preserved.
 - `plugin_media_provider_choices` enumerates the active, enabled, published media-provider contributions and binds each with an empty settings object; it returns the plugin name and version, provider label, rules, `requires_secret` and model labels for the Add-provider flow. A bind failure is logged and omitted; `MediaModelsPage` reloads on `AppEvent::PluginsChanged`.
 
-The settings interfaces for plugins, local models, media processing and scenes are assembled with their modules; connector operations are in `archive/issues/app-connectors-integration.md`.
+The settings interfaces for plugins and media processing are assembled with their modules; connector operations are in `archive/issues/app-connectors-integration.md`.
 
 ### Project full-text search and replace
 
@@ -345,19 +343,9 @@ Cross-process decoding uses a private session directory opened by `PrivateTempor
 
 `open_media_player` prepares the snapshot on Tokio and calls the [media player contract](media.md#playback). The player handle holds the temporary directory and the cancellation token, and the staging is removed only after shutdown; releasing the handle, leaving the project or closing the canvas terminates the owning session. The global asset library player is independent of project exit and is released when the viewer closes or the application quits. Control methods and single-subscriber latest-snapshot reads can be called on the GPUI executor. `seek` returns the seek generation requested immediately; both the player and the UI reject snapshots older than the current seek generation, and frame ownership travels with the snapshot. High-frequency frames and waveforms use separate return values, and writing pixels or audio samples into `AppEvent` is forbidden. The existing `auto/system` mode can use a detected FFmpeg without requiring the FFmpeg settings or the download/install feature to be opened first. When direct decoding is impossible and safe transcoding conditions exist, the same playback session prepares a compatible preview bounded by [media](media.md), progress is published with the player state, and cancellation stops the conversion.
 
-**Processing and publication.** `start_media_operation` hands a typed tool to `media`, a text model, a generation provider or a local model; the second source of `AlignSubtitles` is validated independently through `MediaInput`. Long operations are managed by the [task center](#task-center). At the start it captures the source file revision, the target canvas session, and the associated source nodes and outputs; results land only in the private output directory of this task. Before publication it re-verifies the type, dimensions and size, file count, relative paths, project lease, canvas session and bound sources; an old session, a deleted target, or changed source output or disk revision returns `app.stale_edit`. Asset publication and `CanvasCommand::Batch` are completed serially in the current session queue, reusing the [data fields for putting files onto a canvas](#global-asset-library), with one undo item per batch. Cancellation is accepted before publication starts; once publication has started, the current batch is finished to avoid dangling references. On failure, only the artifacts exclusively created by this task and not referenced by the canvas are cleaned up, while source files and edits are always kept; a cleanup failure is logged separately as a structured error.
+**Processing and publication.** `start_media_operation` hands a typed tool to `media`, a text model or a generation provider; the second source of `AlignSubtitles` is validated independently through `MediaInput`. Long operations are managed by the [task center](#task-center). At the start it captures the source file revision, the target canvas session, and the associated source nodes and outputs; results land only in the private output directory of this task. Before publication it re-verifies the type, dimensions and size, file count, relative paths, project lease, canvas session and bound sources; an old session, a deleted target, or changed source output or disk revision returns `app.stale_edit`. Asset publication and `CanvasCommand::Batch` are completed serially in the current session queue, reusing the [data fields for putting files onto a canvas](#global-asset-library), with one undo item per batch. Cancellation is accepted before publication starts; once publication has started, the current batch is finished to avoid dangling references. On failure, only the artifacts exclusively created by this task and not referenced by the canvas are cleaned up, while source files and edits are always kept; a cleanup failure is logged separately as a structured error.
 
-**Frame analysis.** Before the task starts, choose the key frames, video segments and original audio track outputs, and complete detection and the chosen artifacts from the same authorized source snapshot. Following the legacy rule, number the scenes and group them into sets of 12 items, generate the `S01`, `M01` and `A01` series outputs, and publish them in the same batch of commands. AI assistance is performed by the already selected text model, with reference prompts of at most 2000 Unicode scalars; local detection is completed before the assistance runs, and when there is no model or it fails, the local report and error state are kept. Transcription uses the assembled Whisper and uses the local model only for this operation; when it is not assembled or not ready, return that module's stable error. Clip retake uses the existing generation, quoting, cost confirmation and result-unknown chain; submission is allowed only when the real provider supports retake, and local cropping is not a substitute.
-
-### Previz sessions and canvas assembly
-
-The home page list is managed directly through `ProjectRegistry::{scenes,register_scene,rename_scene,forget_scene}`. Renaming changes only the display name in the list; removal only unregisters. Explicit creation or generation uses the chosen empty folder; `WorkspaceRoot::open` binds the directory identity and a session-specific edit lease, and the same directory cannot become two editing sessions at once. An existing scene only reads and parses `白模预演.json` (previz.json); a corrupted file returns `previz.invalid_scene` and keeps the original. The generation path hands the validated description, aspect ratio, duration and reference images to the existing Agent assembly, publishing an empty scene exclusively before registering it to avoid registering an empty shell. Any failed step reports the files already written exclusively; a retry first validates the existing files and refuses to overwrite foreign modifications. Attached images are validated at 4 images, 10 MiB each and 20 MiB per round, with actual formats limited to PNG/JPEG/WebP/GIF; the suggestion text and the legacy model/reasoning tier use the existing provider configuration.
-
-`open_previz_studio` starts the companion program shipped with the application through the [Previz process protocol](previz.md#process-and-window). Only the fixed executable validated against the installation root is allowed. Opening the same session again activates the existing window. For a canvas source, it binds the original project edit lease, `CanvasId`, node ID and scene directory entry; saving publishes the validated assets through `SceneStorage` first, then saves the scene atomically by revision, and finally submits the old-field reference update in the same original canvas session. A failed save keeps the unsaved edits and the original reference; a failed canvas commit allows a safe retry against the same saved scene. A home page source only updates the scene directory and has no right to export into any currently open canvas. The cover is read only from the fixed `previz-cover.png` in the committed scene directory; an in-node scene uses `assets/<node ID>/previz-cover.png`. `app` reads the existing 320×180 PNG through `workspace` validation, returns `None` when the cover is missing, and neither starts the editor nor depends on scene.
-
-On close, project switch or exit, the application asks the companion program to close and waits for a normal save or a user cancel; on cancel or save failure the original session is kept. When the companion process crashes, only the last committed scene is restored, the invalidation is recorded and this session's staging is cleaned up, without automatically replaying the save or restarting. Shutdown is bounded, and the scene-specific lease is released only after the child process and pipes have been reclaimed. When the companion program is not shipped or the GPU is unavailable, only previz is degraded.
-
-Export is divided into saving to a user-chosen `SaveTarget` and explicitly exporting from a canvas node source into the original canvas. Formats are validated separately: PNG, MP4, UTF-8 Markdown or HTML; exporting to a canvas uses only supported image, video and text nodes and does not treat HTML as an executable interface. Temporary output is verified by `app` and published through `workspace`. Batch export to a canvas uses a layout of a scene overview column with one row per shot, avoiding existing nodes next to the target original node, following the single submission and failure cleanup of [Player and media tool assembly](#player-and-media-tool-assembly). A verified standalone scene file can only be exported to a user-chosen save target.
+**Frame analysis.** Before the task starts, choose the key frames, video segments and original audio track outputs, and complete detection and the chosen artifacts from the same authorized source snapshot. Following the legacy rule, number the scenes and group them into sets of 12 items, generate the `S01`, `M01` and `A01` series outputs, and publish them in the same batch of commands. AI assistance is performed by the already selected text model, with reference prompts of at most 2000 Unicode scalars; local detection is completed before the assistance runs, and when there is no model or it fails, the local report and error state are kept. Clip retake uses the existing generation, quoting, cost confirmation and result-unknown chain; submission is allowed only when the real provider supports retake, and local cropping is not a substitute.
 
 ### Lifecycle
 
@@ -1446,7 +1434,6 @@ pub enum AppEvent {
     DocumentSaveFailed { document: DocumentId, error: AppError },
     DocumentReloaded { previous: DocumentId, document: DocumentId },
     NodeRunChanged { canvas: CanvasId, node: NodeId, state: NodeRunState },
-    PrevizStudioChanged { studio: PrevizStudioId, state: PrevizStudioState },
     PluginsChanged { generation: PluginGeneration },
     PluginSettingsChanged { plugin: plugins::PluginId, generation: PluginGeneration, revision: u64 },
     PluginNodeStatusChanged {
@@ -1481,7 +1468,7 @@ pub enum AppEvent {
 - `personalization_document`, `save_personalization_document` and `delete_local_memory` do not require an open project and all execute through `workspace` on the data directory root. More than 20 000 characters returns `app.document_too_large`, illegal UTF-8 returns `app.invalid_utf8`, a save revision mismatch returns `app.conflict`, and a symbolic link or non-regular file returns a `workspace.*` error; `delete_local_memory` returns `Ok(())` idempotently for a missing file.
 - The `test_support` module is compiled only when the `test-support` feature is enabled and exposes no test doubles or temporary directory dependencies to production builds.
 
-`AppHandle` is at the crate root; the corresponding data types come from `app::media_view` and `app::previz_studio` respectively. Only the following values without path authority are re-exported directly: from `media`, `PlayerOptions`, `PlayerState`, `PlayerSnapshot`, `PlayerEvents`, `VideoFrame`, `MediaInfo`, `FramePosition`, `FrameAnalysisOptions`, `FrameAnalysisReport` and `SubtitleAnchor`. Previz's `ExportRequest` is re-exported as `PrevizExportRequest`.
+`AppHandle` is at the crate root; the corresponding data types come from `app::media_view`. Only the following values without path authority are re-exported directly: from `media`, `PlayerOptions`, `PlayerState`, `PlayerSnapshot`, `PlayerEvents`, `VideoFrame`, `MediaInfo`, `FramePosition`, `FrameAnalysisOptions`, `FrameAnalysisReport` and `SubtitleAnchor`.
 
 ```rust
 #[non_exhaustive]
@@ -1542,76 +1529,16 @@ impl MediaOperationOutput {
     pub fn analysis(&self) -> Option<&MediaAnalysis>;
 }
 
-pub struct RegisteredScene { }
-impl RegisteredScene {
-    pub fn name(&self) -> &str;
-    pub fn directory(&self) -> &Path;
-    pub fn last_opened_at(&self) -> u64;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct PrevizStudioId { }
-
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum PrevizStudioState {
-    Ready,
-    Closing,
-    Closed,
-    Failed(AppError),
-}
-
-#[non_exhaustive]
-pub enum PrevizSource {
-    Registered(RegisteredScene),
-    CanvasNode { canvas: CanvasId, node: NodeId },
-}
-
-pub struct PrevizPrompt { }
-impl PrevizPrompt {
-    pub fn new(description: String, aspect_ratio: String) -> Self;
-    pub fn with_duration(self, seconds: u16) -> Self;
-    pub fn with_model(self, model: String, reasoning_effort: Option<String>) -> Self;
-    pub fn with_reference_images(self, images: Vec<PrevizReferenceImage>) -> Self;
-}
-
-pub struct PrevizReferenceImage { }
-impl PrevizReferenceImage {
-    pub fn new(bytes: Vec<u8>, mime_type: String) -> Self;
-}
-
-#[non_exhaustive]
-pub enum PrevizExportTarget {
-    Save(SaveTarget),
-    SourceCanvas,
-}
-
-pub struct PrevizExportOutput { }
-impl PrevizExportOutput {
-    pub fn nodes(&self) -> &[NodeId];
-}
-
 impl AppHandle {
     pub async fn open_media_player(&self, input: MediaInput, options: PlayerOptions, cancel: CancellationToken) -> Result<MediaPlayback, AppError>;
     pub async fn media_probe(&self, input: MediaInput, cancel: CancellationToken) -> Result<MediaInfo, AppError>;
     pub async fn media_waveform(&self, input: MediaInput, bars: u16, cancel: CancellationToken) -> Result<Vec<f32>, AppError>;
     pub fn start_media_operation(&self, request: MediaOperationRequest) -> Result<TaskHandle<MediaOperationOutput>, AppError>;
 
-    pub async fn previz_scenes(&self) -> Result<Vec<RegisteredScene>, AppError>;
-    pub async fn previz_cover(&self, source: PrevizSource, cancel: CancellationToken) -> Result<Option<Vec<u8>>, AppError>;
-    pub async fn create_previz_scene(&self, directory: PathBuf, prompt: Option<PrevizPrompt>) -> Result<PrevizStudioId, AppError>;
-    pub async fn rename_previz_scene(&self, scene: RegisteredScene, name: String) -> Result<RegisteredScene, AppError>;
-    pub async fn forget_previz_scene(&self, scene: RegisteredScene) -> Result<(), AppError>;
-    pub async fn open_previz_studio(&self, source: PrevizSource) -> Result<PrevizStudioId, AppError>;
-    pub async fn close_previz_studio(&self, studio: PrevizStudioId) -> Result<(), AppError>;
-    pub fn previz_studio_state(&self, studio: &PrevizStudioId) -> Option<PrevizStudioState>;
-    pub fn start_previz_export(&self, studio: PrevizStudioId, request: PrevizExportRequest, target: PrevizExportTarget) -> Result<TaskHandle<PrevizExportOutput>, AppError>;
 }
 ```
 
-`MediaAnalysis`, `RegisteredScene` and `PrevizStudioId` can only be obtained from a valid result. Even with a handle, subsequent operations still verify the current root, session identity, asset revision and granted permissions. A media operation that creates output nodes must specify `with_canvas_target`, and a retake must also verify that the request matches that node. Cancellation still uses the existing task or session token; real-time previews do not register long tasks. Previz export `Save` uses a one-time file grant, and `SourceCanvas` can only be bound to a session that came from a canvas node.
-
-After a successful open, register `Ready` first, then emit `PrevizStudioChanged`. The user closing the companion window directly also goes `Closing` → `Closed`; a cancel or save failure keeps the session and restores `Ready`. An abnormal exit commits `Failed` and then emits the event; each session publishes a terminal state only once, and the most recent 32 terminal states are kept in-process. When a subscription lags, `previz_studio_state` synchronously reads the given session's latest state, and an unknown or evicted session returns `None` without I/O.
+`MediaAnalysis` can only be obtained from a valid result. Even with a handle, subsequent operations still verify the current root, session identity, asset revision and granted permissions. A media operation that creates output nodes must specify `with_canvas_target`, and a retake must also verify that the request matches that node. Cancellation still uses the existing task or session token; real-time previews do not register long tasks.
 
 ### Required ports
 
@@ -1622,7 +1549,7 @@ After a successful open, register `Ready` first, then emit `PrevizStudioChanged`
 | Stable code | Meaning |
 |---|---|
 | `app.no_project`, `app.not_found` | The operation needs an open project, or the object no longer exists |
-| `app.stale_edit`, `app.canvas_already_open` | New edits occurred after a confirmed reload, media or scene work results no longer belong to the original source and canvas, or reloading would open the same directory entry twice |
+| `app.stale_edit`, `app.canvas_already_open` | New edits occurred after a confirmed reload, media work results no longer belong to the original source and canvas, or reloading would open the same directory entry twice |
 | `app.conflict` | Revision conflict (canvas save, document save, settings write, personalization document save); `external_change` of canvases and documents provides the verified disk revision or missing state |
 | `app.lock_directory_unavailable`, `app.project_in_installation`, `app.project_contains_application_directory` | The fixed lock directory of the current user cannot be determined; the candidate project is inside the application installation directory; the candidate project is an ancestor of, or the same directory as, the installation, data or lock directory |
 | `app.runtime_unavailable` | No Tokio runtime was provided and none could be obtained |
@@ -1634,7 +1561,7 @@ After a successful open, register `Ready` first, then emit `PrevizStudioChanged`
 | `app.logging_unavailable`, `app.worker_failed` | Logging initialization failed (the application degrades and continues, recorded in the capability snapshot), or an asynchronous task owned by the application could not complete |
 | `app.workspace_watcher_unavailable` | Project file change watching is unavailable; manual reload and save conflict checks remain |
 | `app.invalid_project_archive` | The project package has no openable canvas |
-| `media.*`, `previz.*`, `local_models.*` | Propagate the stable codes of the corresponding modules through `app`; see [media](media.md#events-and-errors), [previz](previz.md#events-and-errors) and [local models](local-models.md#events-and-errors) |
+| `media.*` | Propagate the stable codes of `media` through `app`; see [media](media.md#events-and-errors) |
 | `workspace.project_in_use` | Another Openflow process is editing the same project |
 | `app.last_canvas` | The deletion would remove the project's last openable canvas |
 | `app.clipboard_expired`, `app.clipboard_project_mismatch` | The token has expired, or the snapshot still references files of another project |
@@ -1721,7 +1648,7 @@ The acceptance items are below; run `cargo test -p app`. Use module fakes, tempo
 | Tasks and approvals | With fakes that return IDs from modules, verify registration before the first poll. Cancelling a queued task publishes `Cancelled` only once; cancellation racing with an already determined success or failure keeps the original result. Publishers can keep writing, and a slow bounded subscription returns `ResyncRequired`. Re-obtaining the current cursor shows the latest progress, pending approvals and finished tasks at the same time. Also cover subscription boundaries, duplicate answers, project switching and closing a view. |
 | Agent and semantic projects | Use a fake provider to verify file edit diagnostics, session byte preservation, cross-platform semantic tools, external change merging and cancellation. Legacy projects are refused before any write and legacy sessions stay outside project session loading. macOS commands and patches still verify the existing approvals and sandbox. A fork creates a listed new session without changing the source file, keeps the whole assistant reply and its tool pairs for `ForkPoint::Through`, returns the user message as a draft for `ForkPoint::Before`, and rejects a running source with `agent.run_active` and an unknown entry with `agent.fork_point_invalid`. |
 | Prompt help | Context packs include the required sections, obey the 65,536-byte budget and exact drop order, and cap and order images (20 per turn, snapshot through `AttachmentStore`, low-to-high priority for agent offload, omitted notes). A video node's pack names the previous and next shot in film order with the frames that meet the cut, and omits the next clip's frame when that shot starts from this one. `newer_source_shot` reports a source clip that is newer than the prompt and clears once the node or its own clip is newer. Prompt-help runs get `ToolScope::PromptHelp` with only the read-only host tools (`read`, `ls`, `find`, `grep`, `semantic_query`, `semantic_canvas_query`, `read_skill`, `read_template`, `propose_prompt`), no connector tools and no mutating tool offered; the node file bytes and revision are unchanged before Accept. `prompt_proposals_from_snapshot` covers `Pending`, `Valid`, `Invalid`, `Accepted`, `Discarded` and `Superseded`, latest-call selection, `basePrompt`, old-session empty decisions and parse/validation diagnostics including the neutral-schema model-unavailable warning. Session lifecycle covers `prompt-help-<node>.jsonl` open-or-create without writing before the first user message, display rename keeping the file, ID rename moving it, permanent delete detaching it to a regular session and a fresh session for a reused ID, Assistant history listing and opening the same file. Accept writes the node prompt in one project transaction, `undo_project`/`redo_project` round-trip it, workspace revision changes once, stale/locked/missing/running/invalid/conflict rejections write nothing, the Accepted decision record is appended, retry is idempotent, and discard records Discarded without writing the node. |
-| Media and scene recovery | A fake provider simulates a timeout after submission, 5xx and checkpoint write failure, keeping the result-unknown state and not resubmitting automatically except for idempotent retries the provider explicitly supports. A restart prefers remote IDs and verified artifacts. Scenes and media write files before changing references, and recovery continues after injected partial failures. |
+| Media recovery | A fake provider simulates a timeout after submission, 5xx and checkpoint write failure, keeping the result-unknown state and not resubmitting automatically except for idempotent retries the provider explicitly supports. A restart prefers remote IDs and verified artifacts. Media writes files before changing references, and recovery continues after injected partial failures. |
 | Startup and exit | Module failures can degrade. The scheduling instance is exclusive, dispatch happens after the claim is on disk, and a forced exit and restart does not replay automation with unknown results. Logs are flushed with a bound last and report degradation or timeout. |
 | Runtime bridge and canvas slots | All asynchronous `AppHandle` methods do not panic when called from an executor without a Tokio context (`futures::executor::block_on`); while a long command on one canvas is executing, `subscribe`, `canvas_view` and commands on other canvases are not blocked; the snapshot returned by `canvas_view` is `Arc::ptr_eq` with the snapshot published by the slot. Command durations and view read times for 2k and 5k node canvases are recorded in the change description. |
 | Lock and startup directories | Three-platform environment snapshot cases for `lock_directory` and `startup_directory`, including missing, empty and relative paths; when logging initialization fails the application still starts, the capability snapshot includes `app.logging_unavailable`, and the startup failure file exists; a lock directory resolution failure only makes `open_project` fail. |
@@ -1743,10 +1670,9 @@ Dialogs, notifications and the `openflow://` protocol registration are accepted 
 
 Headless overall acceptance of providers and the Agent must use the real `providers`, `agent`, `canvas` and `workspace`, with local fake providers controlling protocol responses and submission counts. Optional external capabilities are injected as test doubles through their ports. The executed items are in the [assembly work order](../../migration/tasks/app.md#8-provider-and-agent-assembly) and the [UI support interfaces work order](../../migration/tasks/app.md#9-ui-support-interfaces).
 
-Media and previz assembly additionally runs the real adapters and scripted host acceptance of [app work order §10](../../migration/tasks/app.md#10-media-and-scene-assembly). It must cover unauthorized bad paths, stale source file revisions, late results after closing or switching projects, task cancellation, batch atomic boundaries, previz process or save failures, and that degraded capabilities do not block each other.
+Media assembly additionally runs the real adapters and scripted host acceptance of [app work order §10](../../migration/tasks/app.md#10-media-assembly). It must cover unauthorized bad paths, stale source file revisions, late results after closing or switching projects, task cancellation, batch atomic boundaries and that degraded capabilities do not block each other.
 
 ## Open questions
 
 - Location and format of the **recovery copy of unsaved content**: it is user data, and writing it must go through `workspace`; the recommendation is the project's `.openflow/recovery/` (directory convention pending owner confirmation). Recovery copies are not yet part of this specification's data formats or any save semantics.
 - **Protocol link `openflow://`**: platform registration, startup argument forwarding and the entry queue before the home page is ready are handled by `ui`. The business validation and confirmation of plugin installation links are provided by `app` with plugin assembly.
-- **How Previz is assembled with the main application** is described in the [Previz window plan](previz.md#process-and-window).

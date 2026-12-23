@@ -106,7 +106,7 @@ fn open_settings(
 }
 
 #[gpui_kit::test]
-fn settings_plugins_shows_ffmpeg_and_local_models_as_not_available(cx: &mut TestAppContext) {
+fn settings_plugins_shows_ffmpeg_as_not_available(cx: &mut TestAppContext) {
     install_theme(cx);
     let (runtime, harness) = start_app();
     let handle = harness.handle();
@@ -115,7 +115,7 @@ fn settings_plugins_shows_ffmpeg_and_local_models_as_not_available(cx: &mut Test
     pump(&runtime, &mut window, 10);
     window.update(|window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find_all_by_label("Not available yet").len(), 2);
+        assert_eq!(window.find_all_by_label("Not available yet").len(), 1);
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

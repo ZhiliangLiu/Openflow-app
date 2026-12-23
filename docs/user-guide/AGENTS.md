@@ -40,7 +40,7 @@ Verify every visible UI string against the live locale files in `crates/ui/local
 
 - Never guess UI translations or invent English or Chinese button, tab, or status labels.
 - Never rely on legacy `resources/i18n/*.json` files; `crates/ui/locales/*.yml` is the single source of truth for runtime strings.
-- Use exact casing and punctuation from `crates/ui/locales/*.yml` (for example, `Home`, `Projects`, `Assets`, `Plugins`, `Previz`, `Settings`, `Workspace`, `Files`, `Outline`, `Skills`, `Templates`, `Library`, `Assistant`, `Inspector`, `Automatic cascade`, `Step with gate`, `Version history`, `Trash`, `Background tasks`).
+- Use exact casing and punctuation from `crates/ui/locales/*.yml` (for example, `Home`, `Projects`, `Assets`, `Plugins`, `Settings`, `Workspace`, `Files`, `Outline`, `Skills`, `Templates`, `Library`, `Assistant`, `Inspector`, `Automatic cascade`, `Step with gate`, `Version history`, `Trash`, `Background tasks`).
 - When documenting keyboard shortcuts, verify bindings in `crates/ui/src/shell/menu_and_window.rs`, `crates/ui/src/workspace/workspace.rs`, and the owning view module.
 
 ## Feature Availability and Honesty
@@ -48,8 +48,6 @@ Verify every visible UI string against the live locale files in `crates/ui/local
 Describe only what currently works in the application, and clearly mark unavailable or stubbed surfaces:
 
 - **`Plugins` screen**: Currently displays an unavailability notice and directs users to `Settings` -> `Connectors` for external services.
-- **`Previz` sidebar route**: Standalone previz generation is not yet enabled; `Previz` nodes on the semantic canvas exist as scene/previz cards.
-- **`Local Models`**: Local model execution is currently disabled (`Local model · Off` in the sidebar); cloud providers and configured connectors handle generation.
 - **Windows native video playback**: Platform playback support differs on Windows compared with macOS/Linux; note platform limitations wherever playback is described.
 
 As soon as any stubbed or restricted feature ships, remove the limitation note and document the live workflow in both `en/` and `zh-CN/` in the same change.

@@ -592,7 +592,6 @@ impl DocumentPanel {
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
-                | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged

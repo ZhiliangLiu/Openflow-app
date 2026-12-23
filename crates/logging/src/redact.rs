@@ -12,12 +12,10 @@ pub(crate) const MODULES: &[&str] = &[
     "connectors",
     "document",
     "integration",
-    "local_models",
     "logging",
     "media",
     "node_graph",
     "plugins",
-    "previz",
     "project_model",
     "providers",
     "rich_text",
@@ -512,7 +510,7 @@ mod tests {
         assert!(safe_text_field("error.code", "workspace.path_outside_root"));
         assert!(safe_text_field(
             "error.code",
-            "local_models.model_unavailable"
+            "media.model_unavailable"
         ));
         assert!(safe_text_field(
             "error.id",

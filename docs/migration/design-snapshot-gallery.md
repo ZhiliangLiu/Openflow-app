@@ -35,7 +35,6 @@ done
 | `settings-personalization` | 1280×800 | zh-CN | dark | `settings-personalization-1280-zh-CN-dark.png` |
 | `settings-plugins` | 1280×800 | zh-CN | light | `settings-plugins-1280-zh-CN-light.png` |
 | `settings-text-models` | 1280×800 | zh-CN | dark | `settings-text-models-1280-zh-CN-dark.png` |
-| `previz` | 1280×800 | zh-CN | light | `previz-1280-zh-CN-light.png` |
 | `welcome` | 1280×800 | zh-CN | dark | `welcome-1280-zh-CN-dark.png` |
 | `workspace` | 1280×800 | zh-CN | light | `workspace-1280-zh-CN-light.png` |
 

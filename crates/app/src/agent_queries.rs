@@ -879,10 +879,6 @@ fn semantic_node_label(_snapshot: &SemanticSnapshot, node: &CanvasNode) -> Strin
             .find(|line| !line.is_empty())
             .unwrap_or("note")
             .to_owned(),
-        CanvasNodeData::Previz(scene) => scene
-            .name()
-            .map(str::to_owned)
-            .unwrap_or_else(|| scene.src().to_owned()),
         _ => "node".to_owned(),
     };
     text.chars().take(255).collect()
@@ -892,7 +888,6 @@ fn semantic_node_type_name(node: &CanvasNode) -> &'static str {
     match node.data() {
         CanvasNodeData::Media(_) => "media",
         CanvasNodeData::Note(_) => "note",
-        CanvasNodeData::Previz(_) => "previz",
         _ => "node",
     }
 }
@@ -922,14 +917,6 @@ fn semantic_node_candidate(
             )
         }
         CanvasNodeData::Note(note) => ("STRING", !note.text().trim().is_empty(), None),
-        CanvasNodeData::Previz(scene) => (
-            "FILE",
-            true,
-            Some(MentionThumbnail {
-                path: scene.src().to_owned(),
-                mime_type: "application/json".to_owned(),
-            }),
-        ),
         _ => ("NODE", true, None),
     }
 }
@@ -945,10 +932,6 @@ fn semantic_node_value(_snapshot: &SemanticSnapshot, node: &CanvasNode) -> Resul
             }))
         }
         CanvasNodeData::Note(note) => Ok(Value::String(note.text().to_owned())),
-        CanvasNodeData::Previz(scene) => Ok(json!({
-            "url": scene.src(),
-            "mimeType": "application/json",
-        })),
         _ => Ok(Value::Null),
     }
 }

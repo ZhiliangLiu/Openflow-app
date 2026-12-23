@@ -973,7 +973,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 
 **Title**　Switch the clipboard to data patches and reference keys
 
-- **Purpose**　Legacy node copy hooks return data patches covering text, Previz and frame analysis; the current code has only text snapshots, and the cross-project reference check hard-codes the text key.
+- **Purpose**　Legacy node copy hooks return data patches covering text and frame analysis; the current code has only text snapshots, and the cross-project reference check hard-codes the text key.
 - **Prerequisites**　CV-1. Read [canvas module specification "clipboard"](../../architecture/modules/canvas.md#clipboard).
 - **Files**　Modify `crates/canvas/src/clipboard.rs`, `crates/canvas/tests/clipboard.rs`, and the places in `crates/app/src/` that call `ClipboardPayload::copy` and `has_workspace_references` (first run `grep -rn "ClipboardPayload::copy\|has_workspace_references" crates/app/src`; if there are no call sites, do not change it).
 - **Interfaces**
@@ -987,13 +987,13 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   5. Update call sites and tests.
 - **Caveats and pitfalls**
   - `null` in a patch means "delete this key", corresponding to `undefined` returned by legacy hooks; do not write `null` into the copy.
-  - Key names are defined by the nodes themselves and not interpreted by `canvas`; do not hard-code `textSnapshot`, `trumanMapSnapshot` or `frameAnalysis` in `canvas`.
+  - Key names are defined by the nodes themselves and not interpreted by `canvas`; do not hard-code `textSnapshot` or `frameAnalysis` in `canvas`.
   - Shallow merging covers only top-level keys, not recursively.
   - This signature change is breaking, and all call sites must be updated in the same change.
 - **Logging and i18n**　No logging; no i18n (`ClipboardInvalid` already exists).
-- **master source**　The legacy canvas clipboard implementation, node scaffold event, text node and scene node sources on `master`. Keep: the patch shapes and deletion semantics of the three node types. Discard: the Vue event system.
+- **master source**　The legacy canvas clipboard implementation, node scaffold event and text node sources on `master`. Keep: the patch shapes and deletion semantics of the two node types. Discard: the Vue event system.
 - **Closed issue**　`canvas-clipboard-data-patches.md`; together with the copy hook part of `canvas-app-ui-integration.md`.
-- **Tests**　`crates/canvas/tests/clipboard.rs`: `text_patch_sets_snapshot_and_removes_path`, `previz_patch_sets_snapshot_and_removes_path`, `frame_analysis_patch_sets_value`, `null_patch_value_removes_key`, `patch_for_node_outside_selection_is_rejected`, `reference_keys_block_cross_project_paste`, `removed_reference_key_is_not_counted`.
+- **Tests**　`crates/canvas/tests/clipboard.rs`: `text_patch_sets_snapshot_and_removes_path`, `frame_analysis_patch_sets_value`, `null_patch_value_removes_key`, `patch_for_node_outside_selection_is_rejected`, `reference_keys_block_cross_project_paste`, `removed_reference_key_is_not_counted`.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
   - `cargo test -p canvas --locked --test clipboard` passes, and `cargo test -p app --locked` passes.
@@ -1575,7 +1575,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 
 **Temporary sessions**
 
-- **Purpose**: Provide in-memory temporary sessions for the `AssistantPort` of `previz` to use through `app`.
+- **Purpose**: Provide in-memory temporary sessions for `AssistantPort` consumers through `app`.
 - **Prerequisites**: AG-1, AG-2.
 - **Files**: Modify `crates/agent/src/temporary.rs`; create `crates/agent/tests/temporary.rs`.
 - **Interfaces**: `create_temporary`, `run_temporary`, `control_temporary`, `submit_client_tool_result` (see the specification's [temporary sessions](../../architecture/modules/agent.md#temporary-sessions)).

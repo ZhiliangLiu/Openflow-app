@@ -151,4 +151,4 @@ If a media file uses an unsupported codec or cannot decode in-app (`This codec c
 
 ---
 
-**Navigation:** [Previous: Previz](08-previz.md) · [Index](README.md) · [Next: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md)
+**Navigation:** [Previous: Assemble Film](07-creative-studio-workflows.md) · [Index](README.md) · [Next: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md)

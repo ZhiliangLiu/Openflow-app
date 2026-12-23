@@ -13,7 +13,6 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | `projects` | B Browse | E1 | Uniform cover grid with a filtered count | 0 |
 | `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
 | `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |
-| `previz` | F Canvas (preview-first) | E2 | Preview image at the selected aspect ratio dominates | Preview image (artwork, not counted), generate button `accent_gradient()` |
 | Workspace canvas | F Canvas | E2 | Category-colored nodes, active glow; empty canvas is an E3 empty state | Active glow, generate button; GenerativeArt when empty |
 | Workspace documents | E Editor | E1 | Centered reading column | 0 |
 | AI assistant | Side panel | E1; empty conversation E3 | Empty conversation brand atmosphere | BrandBackdrop (empty conversation only) |
@@ -33,7 +32,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Modifier symbols are unified per platform (macOS `⌘`, others `Ctrl`), never mixed on one screen | Kit `Kbd` |
 | The narrow-window threshold is 1100 (`crate::layout::WindowClass`); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#window-sizes) |
 | The bottom of the sidebar shows a task entry when background tasks exist, and a mini player when audio is playing | TaskCenterButton, MiniPlayer |
-| Concept icons unified: asset library `Images`, plugins `Puzzle`, Previz `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
+| Concept icons unified: asset library `Images`, plugins `Puzzle`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
 | `F6` / `Shift+F6` cycle focus between regions; selected items in non-focused regions show as inactive selection | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
 ## Routes
@@ -99,7 +98,7 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | --- | --- |
 | Port diameter changes with zoom: `6 × zoom` clamped to 4–8, default solid `canvas.port` at 90% opacity; on node hover or while dragging a connection it becomes a 9 px hollow highlight | `library/node-graph/src/render.rs` `port_diameter`, `PORT_IDLE_OPACITY` |
 | Connections leave output ports horizontally and enter input ports horizontally, with the control point horizontal offset at least 40% of the distance between endpoints, not crossing the card body | `render.rs` `paint_edge` |
-| Node card: Node shadow, `radius.md`, 2 px category color top strip, header keeps only the category icon and a medium-weight title; at Full, generation, reference-rail, and Previz cards with an address show one metadata row with the localized type and code ID on the left and status text on the right, Compact keeps only the state text, and Minimal and Glyph show a tooltip-bearing state dot on the icon or preview | `category()`, `crates/ui/src/canvas/nodes/semantic.rs` `semantic_card_element`, `card_meta_row` |
+| Node card: Node shadow, `radius.md`, 2 px category color top strip, header keeps only the category icon and a medium-weight title; at Full, generation and reference-rail cards with an address show one metadata row with the localized type and code ID on the left and status text on the right, Compact keeps only the state text, and Minimal and Glyph show a tooltip-bearing state dot on the icon or preview | `category()`, `crates/ui/src/canvas/nodes/semantic.rs` `semantic_card_element`, `card_meta_row` |
 | Selected node 2 px `accent.default` stroke + `accent.glow` outer glow | `accent_glow()` |
 | Active connections glow, with one bright dot when a run starts | Active connection pattern |
 | Inactive connections use `canvas.edge` at full opacity in both modes; a selection or drag preview dims them to 50%, and high fan-out inactive connections use 50% opacity | [Design Language · Decided](DESIGN_LANGUAGE.md#decided) #4, `library/node-graph/src/render.rs` `INACTIVE_EDGE_OPACITY`, `DIMMED_EDGE_OPACITY`, `library/node-graph/src/element.rs` `HIGH_FANOUT_EDGE_OPACITY` |
@@ -146,15 +145,6 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | Install names the package, id, version, first 16 digest characters with a copy action, and every canonical permission with its exact origins and the send note when origins are present before any write; upgrade and digest-change warnings sit above the permission list | AppDialog, Field, InlineAlert |
 | Uninstall and permanent local-data deletion are separate destructive confirmations; permanent deletion is reachable only through the uninstall dialog's leading action | AppDialog Destructive, DialogActions |
 | Legacy JavaScript entries form a read-only group with an Incompatible badge and a migration-guide action | SectionHeader, StatusBadge, InlineAlert |
-
-### `previz` Previz
-
-| Goal | Component / token |
-| --- | --- |
-| Preview-first: the preview image of the selected aspect ratio is contained and centered, dominating the page, with the form in a 720 column below the preview; the generate button uses `accent_gradient()` | [Page Layout · Canvas](LAYOUT.md#f-canvas), MediaFrame |
-| Field labels and placeholders are separate: label "场景描述" (Scene description), placeholder gives an example | Field |
-| Ratio and duration use SegmentedControl with a clear selection | SegmentedControl |
-| The page has a clear primary action; when the editor is unavailable the primary action is disabled and explained in a Tooltip and InlineAlert | InlineAlert, Kit `Button` |
 
 ### Assistant (the AI sidebar in `workspace`)
 

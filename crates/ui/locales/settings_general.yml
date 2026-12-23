@@ -395,12 +395,6 @@ settings.plugins.ffmpeg.title:
 settings.plugins.ffmpeg.description:
   en: 'Video and audio processing tools used by media generations.'
   zh-CN: '媒体生成使用的视频与音频处理工具。'
-settings.plugins.local_models.title:
-  en: 'Local models'
-  zh-CN: '本地模型'
-settings.plugins.local_models.description:
-  en: 'Speech recognition and other on-device models.'
-  zh-CN: '语音识别及其他本地模型。'
 settings.plugins.not_available:
   en: 'Not available yet'
   zh-CN: '暂不可用'

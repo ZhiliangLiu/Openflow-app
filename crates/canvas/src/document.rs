@@ -143,7 +143,6 @@ impl Viewport {
 pub enum CanvasNodeType {
     Media,
     Note,
-    Previz,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -383,42 +382,9 @@ impl NoteContent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct PrevizContent {
-    src: String,
-    name: Option<String>,
-}
-
-impl PrevizContent {
-    pub fn new(src: String) -> Result<Self, CanvasError> {
-        if !valid_scene_path(&src) {
-            return Err(CanvasError::InvalidDocument("data"));
-        }
-        Ok(Self { src, name: None })
-    }
-
-    pub fn with_name(mut self, name: String) -> Result<Self, CanvasError> {
-        if !valid_text(&name) {
-            return Err(CanvasError::InvalidDocument("data"));
-        }
-        self.name = Some(name);
-        Ok(self)
-    }
-
-    pub fn src(&self) -> &str {
-        &self.src
-    }
-
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CanvasNodeData {
     Media(MediaContent),
     Note(NoteContent),
-    Previz(PrevizContent),
 }
 
 impl CanvasNodeData {
@@ -426,7 +392,6 @@ impl CanvasNodeData {
         match self {
             Self::Media(_) => CanvasNodeType::Media,
             Self::Note(_) => CanvasNodeType::Note,
-            Self::Previz(_) => CanvasNodeType::Previz,
         }
     }
 
@@ -434,7 +399,6 @@ impl CanvasNodeData {
         match self {
             Self::Media(_) => "media",
             Self::Note(_) => "note",
-            Self::Previz(_) => "previz",
         }
     }
 
@@ -452,12 +416,6 @@ impl CanvasNodeData {
             }
             Self::Note(note) => {
                 data.insert("text".to_owned(), Value::String(note.text().to_owned()));
-            }
-            Self::Previz(scene) => {
-                data.insert("src".to_owned(), Value::String(scene.src().to_owned()));
-                if let Some(name) = scene.name() {
-                    data.insert("name".to_owned(), Value::String(name.to_owned()));
-                }
             }
         }
         Value::Object(data)
@@ -498,14 +456,6 @@ impl CanvasNodeData {
             "note" => {
                 let text = take_string(&mut data, "text")?;
                 CanvasNodeData::Note(NoteContent::new(text))
-            }
-            "previz" => {
-                let src = take_text(&mut data, "src")?;
-                let mut scene = PrevizContent::new(src)?;
-                if let Some(name) = take_optional_text(&mut data, "name")? {
-                    scene = scene.with_name(name)?;
-                }
-                CanvasNodeData::Previz(scene)
             }
             _ => return Err(CanvasError::InvalidDocument("node")),
         };
@@ -1168,14 +1118,6 @@ fn valid_project_path(path: &str) -> bool {
     }
     path.split('/')
         .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
-}
-
-fn valid_scene_path(path: &str) -> bool {
-    if !valid_project_path(path) {
-        return false;
-    }
-    let segments: Vec<&str> = path.split('/').collect();
-    matches!(segments.as_slice(), ["scenes", scene, "scene.json"] if valid_canvas_id(scene))
 }
 
 #[cfg(test)]

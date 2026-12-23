@@ -3074,20 +3074,6 @@ impl ComponentGalleryView {
                                         cx.notify();
                                     },
                                 )),
-                            )
-                            .item(
-                                NavItem::new(
-                                    "demo-sidebar-previz",
-                                    concept(Concept::Scene),
-                                    "Previz",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.props.last_event =
-                                            SharedString::from("sidebar = Previz");
-                                        cx.notify();
-                                    },
-                                )),
                             ),
                     )
                     .section(

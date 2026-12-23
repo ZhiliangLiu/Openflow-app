@@ -41,9 +41,6 @@ canvas.semantic.card.media:
 canvas.semantic.card.note:
   en: 'Note'
   zh-CN: '便签'
-canvas.semantic.card.previz:
-  en: 'Previz'
-  zh-CN: '白模预演'
 canvas.semantic.generation.text:
   en: 'Text generation'
   zh-CN: '文本生成'
@@ -257,9 +254,6 @@ canvas.semantic.notice.arrange_stale:
 canvas.semantic.notice.arrange_again:
   en: 'Arrange again'
   zh-CN: '重新排列'
-canvas.semantic.scene_unavailable:
-  en: 'Scene editing is not available yet.'
-  zh-CN: '场景编辑暂不可用。'
 canvas.semantic.preview_unavailable:
   en: 'The preview cannot open here.'
   zh-CN: '此处无法打开预览。'

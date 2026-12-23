@@ -30,7 +30,7 @@ use crate::design::{
     NavSection, StatusTone, TaskCenterPopover, typography,
 };
 use crate::home::assets::AssetLibraryView;
-use crate::home::home::{HomeView, PrevizHomeView};
+use crate::home::home::HomeView;
 use crate::home::new_project::{
     FolderPick, OpenProjectCallback, open_project_with_prompts, pick_folder,
     show_legacy_migration_dialog, show_legacy_migration_result_dialog, surface_picker_failure,
@@ -117,7 +117,6 @@ pub enum Route {
     Projects,
     Assets,
     Plugins,
-    Previz,
     Welcome,
     Workspace,
     Settings(SettingsSection),
@@ -126,7 +125,7 @@ pub enum Route {
 impl Route {
     pub fn shows_home_sidebar(self) -> bool {
         match self {
-            Route::Home | Route::Projects | Route::Assets | Route::Plugins | Route::Previz => true,
+            Route::Home | Route::Projects | Route::Assets | Route::Plugins => true,
             Route::Welcome | Route::Workspace | Route::Settings(_) => false,
         }
     }
@@ -270,7 +269,6 @@ pub fn previous_route_after(current: Route, previous: Route) -> Route {
         | Route::Projects
         | Route::Assets
         | Route::Plugins
-        | Route::Previz
         | Route::Welcome
         | Route::Workspace => current,
     }
@@ -353,7 +351,6 @@ pub struct AppShell {
     projects: Option<Entity<ProjectsView>>,
     assets: Option<Entity<AssetLibraryView>>,
     plugins: Option<Entity<PluginsView>>,
-    previz: Option<Entity<PrevizHomeView>>,
     welcome: Option<Entity<WelcomeView>>,
     projects_loaded: bool,
     workspace: Option<Entity<WorkspaceShell>>,
@@ -496,7 +493,6 @@ impl AppShell {
                 AppStateEvent::DocumentChanged
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
-                | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
@@ -539,7 +535,6 @@ impl AppShell {
             projects: None,
             assets: None,
             plugins: None,
-            previz: None,
             welcome: None,
             projects_loaded: false,
             workspace: None,
@@ -1433,7 +1428,6 @@ impl AppShell {
             Route::Projects => self.projects.clone().map(Into::into),
             Route::Assets => self.assets.clone().map(Into::into),
             Route::Plugins => self.plugins.clone().map(Into::into),
-            Route::Previz => self.previz.clone().map(Into::into),
             Route::Welcome => self.welcome.clone().map(Into::into),
             Route::Workspace => self.workspace.clone().map(Into::into),
             Route::Settings(_) => self.settings.clone().map(Into::into),
@@ -1504,14 +1498,6 @@ impl AppShell {
                 }
                 plugins.into()
             }
-            Route::Previz => ensure_view(
-                &mut self.previz,
-                subscriptions,
-                window,
-                cx,
-                |window, cx| cx.new(|cx| PrevizHomeView::new(app_state, window, cx)),
-            )
-            .into(),
             Route::Welcome => ensure_view(
                 &mut self.welcome,
                 subscriptions,
@@ -1747,7 +1733,6 @@ impl AppShell {
                 Concept::Plugins,
                 None,
             ),
-            (Route::Previz, "shell.sidebar.previz", Concept::Scene, None),
         ];
         let mut navigation = NavSection::new("home-nav");
         for (route, label, icon, count) in nav_items {
@@ -2113,7 +2098,6 @@ mod tests {
             Route::Projects,
             Route::Assets,
             Route::Plugins,
-            Route::Previz,
         ] {
             assert!(route.shows_home_sidebar(), "{route:?}");
         }

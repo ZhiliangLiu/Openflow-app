@@ -1,6 +1,6 @@
 # Models, Connectors, and Plugins
 
-This chapter explains how to configure **Text models** and **Media models**, connect external tools and services through **Connectors** (MCP servers, `.mcpb` bundles, browser automation, web search, and web fetch), and understand the current status of **Plugins** and **Local models**.
+This chapter explains how to configure **Text models** and **Media models**, connect external tools and services through **Connectors** (MCP servers, `.mcpb` bundles, browser automation, web search, and web fetch), and understand the current status of **Plugins**.
 
 Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), or select **Settings** in the sidebar. **Text models**, **Media models**, **Connectors**, and **Plugins** sit under the **Models & extensions** group in the Settings sidebar.
 
@@ -213,9 +213,7 @@ Saving a search or fetch card validates its numbers; an invalid value shows its 
 
 ---
 
-## Plugins and Local Models
-
-### Plugins
+## Plugins
 
 The **Plugins** sidebar route manages installed plugin packages, ordered by display name and then id. Each card shows the plugin name (truncated with a full-name tooltip), its `id · version` line, a status badge (`Enabled`, `Disabled`, `Failed`, or `Incompatible`; `Starting` and `Stopping` appear briefly during state changes), an enable switch, an overflow menu, and **Configure…** when the plugin contributes a settings page. A `Failed` plugin also shows `This plugin stopped after an error. Disable and enable it to try again.`
 
@@ -338,10 +336,6 @@ Plugins that declare browser capabilities request explicit per-origin permission
 Legacy JavaScript plugins appear in a read-only **Legacy plugins** group with an **Incompatible** badge and an **Open migration guide** action. They cannot run in this version.
 
 If the environment cannot host plugins, the page shows a single InlineAlert with an **Open Connectors** action instead of the installed list.
-
-### Local Models
-
-The sidebar status indicator shows `Local model · Off`. The Local Models runtime crate is not yet active in **Settings**; all text and media generation runs through configured **Text models** and **Media models** providers.
 
 ---
 

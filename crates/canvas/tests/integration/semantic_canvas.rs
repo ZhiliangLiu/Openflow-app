@@ -1,7 +1,7 @@
 use canvas::{
     ArrangeScope, CanvasClipboard, CanvasDocument, CanvasError, CanvasNode, CanvasNodeData,
     CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, NodeId, NodeLayout, NoteContent,
-    Point, PrevizContent, ProjectionLine, ProjectionPurpose, Size, ViewPatch, Viewport,
+    Point, ProjectionLine, ProjectionPurpose, Size, ViewPatch, Viewport,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -34,14 +34,9 @@ fn full_document() -> CanvasDocument {
         CanvasNodeData::Note(NoteContent::new("remember the rain".to_owned())),
         point(500.0, 120.0),
     );
-    let scene = CanvasNode::new(
+    let stage_note = CanvasNode::new(
         id("t1"),
-        CanvasNodeData::Previz(
-            PrevizContent::new("scenes/street/scene.json".to_owned())
-                .unwrap()
-                .with_name("Street".to_owned())
-                .unwrap(),
-        ),
+        CanvasNodeData::Note(NoteContent::new("stage direction".to_owned())),
         point(500.0, 240.0),
     );
     let shot_layout = NodeLayout::new(id("shot"), point(10.0, 20.0))
@@ -53,7 +48,7 @@ fn full_document() -> CanvasDocument {
         .unwrap()
         .with_layout(vec![shot_layout])
         .unwrap()
-        .with_nodes(vec![media, note, scene])
+        .with_nodes(vec![media, note, stage_note])
         .unwrap()
 }
 
@@ -84,7 +79,6 @@ fn version_three_round_trips_with_layout_and_freeform_nodes() {
     assert!(text.contains("\"collapsed\": true"));
     assert!(text.contains("\"type\": \"media\""));
     assert!(text.contains("\"type\": \"note\""));
-    assert!(text.contains("\"type\": \"previz\""));
     assert!(!text.contains("\"type\": \"ref\""));
     assert!(!text.contains("\"type\": \"group\""));
     assert!(!text.contains("\"viewport\""));
@@ -159,12 +153,11 @@ fn node_kinds_expose_their_data() {
     };
     assert_eq!(content.text(), "remember the rain");
 
-    let scene = document.node(&id("t1")).unwrap();
-    let CanvasNodeData::Previz(content) = scene.data() else {
-        panic!("previz node");
+    let stage_note = document.node(&id("t1")).unwrap();
+    let CanvasNodeData::Note(content) = stage_note.data() else {
+        panic!("note node");
     };
-    assert_eq!(content.src(), "scenes/street/scene.json");
-    assert_eq!(content.name(), Some("Street"));
+    assert_eq!(content.text(), "stage direction");
 }
 
 #[test]
@@ -507,10 +500,6 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
     ));
     assert!(matches!(
         MediaContent::new("media/imports/a\nb.png".to_owned()),
-        Err(CanvasError::InvalidDocument("data"))
-    ));
-    assert!(matches!(
-        PrevizContent::new("scenes/street/other.json".to_owned()),
         Err(CanvasError::InvalidDocument("data"))
     ));
 }
@@ -1063,7 +1052,7 @@ fn clipboard_copies_layout_entries_and_pastes_with_new_ids() {
 }
 
 #[test]
-fn clipboard_pastes_media_notes_and_previz_within_the_source_project() {
+fn clipboard_pastes_media_and_notes_within_the_source_project() {
     let document = full_document();
     let clipboard =
         CanvasClipboard::copy(&document, &[id("n1"), id("m1")], "project-a").unwrap();

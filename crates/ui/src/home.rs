@@ -10,5 +10,5 @@ pub mod plugins;
 pub mod projects;
 pub mod welcome;
 
-pub use home::{HomeView, PrevizHomeView};
+pub use home::HomeView;
 pub use projects::ProjectsView;

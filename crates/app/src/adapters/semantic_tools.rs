@@ -11,7 +11,7 @@ use agent::{
 };
 use canvas::{
     CanvasDocument, CanvasNode, CanvasNodeData, CanvasNodeType, MediaContent, NodeId,
-    NoteContent, Point, PrevizContent, ViewPatch, Viewport,
+    NoteContent, Point, ViewPatch, Viewport,
 };
 use media::contracts::{FrameLocation, MAX_FRAME_EDGE, MediaFacts as ProbedMediaFacts};
 use project_model::{
@@ -1381,7 +1381,7 @@ impl Tool for SemanticCanvasQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "getCanvas",
-            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media, note, and previz cards come from canvas.json. There are no ref cards, and global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards.",
+            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media and note cards come from canvas.json. There are no ref cards, and global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards.",
             json!({
                 "type": "object",
                 "properties": { "canvasId": { "type": "string" } }
@@ -2570,7 +2570,7 @@ impl Tool for SemanticCanvasTool {
         let (name, description, parameters) = match self.operation {
             SemanticCanvasOperation::AddNode => (
                 "addCanvasNode",
-                "Add a media, note, or previz card to a semantic canvas; create a generation node by writing canvases/<canvas>/nodes/<id>.xml instead.",
+                "Add a media or note card to a semantic canvas; create a generation node by writing canvases/<canvas>/nodes/<id>.xml instead.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2578,7 +2578,7 @@ impl Tool for SemanticCanvasTool {
                         "id": { "type": "string" },
                         "nodeType": {
                             "type": "string",
-                            "enum": ["media", "note", "previz"]
+                            "enum": ["media", "note"]
                         },
                         "x": { "type": "number" },
                         "y": { "type": "number" },
@@ -2589,7 +2589,7 @@ impl Tool for SemanticCanvasTool {
             ),
             SemanticCanvasOperation::UpdateNode => (
                 "updateCanvasNode",
-                "Update the data of a media, note, or previz card on a semantic canvas.",
+                "Update the data of a media or note card on a semantic canvas.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2597,7 +2597,7 @@ impl Tool for SemanticCanvasTool {
                         "id": { "type": "string" },
                         "nodeType": {
                             "type": "string",
-                            "enum": ["media", "note", "previz"]
+                            "enum": ["media", "note"]
                         },
                         "data": { "type": "object" }
                     },
@@ -2872,7 +2872,6 @@ fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {
     match node_type {
         CanvasNodeType::Media => "media",
         CanvasNodeType::Note => "note",
-        CanvasNodeType::Previz => "previz",
         _ => "unknown",
     }
 }
@@ -2935,17 +2934,6 @@ fn canvas_node_data(arguments: &Value) -> Result<CanvasNodeData, ToolError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("data.text".to_owned()))?;
             Ok(CanvasNodeData::Note(NoteContent::new(text.to_owned())))
-        }
-        "previz" => {
-            let src = required_text(data, "src")?;
-            let mut scene = PrevizContent::new(src)
-                .map_err(|_| ToolError::InvalidArguments("data.src".to_owned()))?;
-            if let Some(name) = data.get("name").and_then(Value::as_str) {
-                scene = scene
-                    .with_name(name.to_owned())
-                    .map_err(|_| ToolError::InvalidArguments("data.name".to_owned()))?;
-            }
-            Ok(CanvasNodeData::Previz(scene))
         }
         _ => Err(ToolError::InvalidArguments("nodeType".to_owned())),
     }
@@ -3897,26 +3885,6 @@ mod tests {
     use media::playback::PixelSize;
     use std::sync::Arc;
     use std::time::Duration;
-
-    #[test]
-    fn previz_node_arguments_keep_scene_source_and_name() {
-        let arguments = json!({
-            "nodeType": "previz",
-            "data": {
-                "src": "scenes/street/scene.json",
-                "name": "Street"
-            }
-        });
-        let data = canvas_node_data(&arguments).expect("previz node data");
-        assert_eq!(canvas_node_type_name(data.node_type()), "previz");
-        let expected = CanvasNodeData::Previz(
-            PrevizContent::new("scenes/street/scene.json".to_owned())
-                .expect("scene source")
-                .with_name("Street".to_owned())
-                .expect("scene name"),
-        );
-        assert_eq!(data, expected);
-    }
 
     #[test]
     fn agent_paths_normalize_dot_forms_and_project_absolute_paths() {

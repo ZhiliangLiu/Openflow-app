@@ -17,11 +17,9 @@ This directory owns the crate-level design specifications, public API contracts,
 | [app](modules/app.md) | `crates/app/` | Composition root, project lifecycle and transactions, task snapshots, approvals, and cross-module coordination |
 | [canvas](modules/canvas.md) | `crates/canvas/` | Canvas document model, layout commands, clipboard, queries, and file patches |
 | [connectors](modules/connectors.md) | `crates/connectors/` | Outbound MCP, browser CDP, web search, and page fetching |
-| [local-models](modules/local-models.md) | `crates/local-models/` | Local model catalog, downloads, in-process inference, and speech processing |
 | [logging](modules/logging.md) | `crates/logging/` | Structured log capture, redaction, SQLite retention, live queries, and diagnostic export |
 | [media](modules/media.md) | `crates/media/` | Media probing, playback, waveforms, previews, transcoding, frame analysis, and video export |
 | [plugins](modules/plugins.md) | `crates/plugins/` | Wasmtime plugin host, WIT worlds, permission grants, plugin data, and declarative UI |
-| [previz](modules/previz.md) | `crates/previz/` | 3D blockout scene model, satellite Bevy editor process, pipe protocol, and export |
 | [project-model](modules/project-model.md) | `crates/project-model/` | Semantic project format, incremental index, reference DSL, slot compilation, and dependency fingerprints |
 | [providers](modules/providers.md) | `crates/providers/` | Multi-provider text streaming protocols, media generation tasks, checkpoints, and templates |
 | [text](modules/text.md) | `crates/text/` | Document formats, encoding detection, original-text preservation, and text extraction |

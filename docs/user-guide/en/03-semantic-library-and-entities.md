@@ -139,17 +139,13 @@ For a video generation node, the Inspector compares the shot with the selected m
 - **Switching models**: If the new model can't use something in the shot or expects a different prompt format, `The new model handles this shot differently` appears with each difference. Your prompt and inputs stay as they are, and you can undo the switch on the canvas. Click `Rewrite with AI help` to open `AI help`, then ask it to rewrite the prompt from the storyboard. The notice stays until you accept a rewritten prompt, close it, or select another object.
 - **`Continuity`**: Expand this read-only section to see the shot's opening and ending states from the storyboard table, how it joins the previous shot, and the entity variants it uses. It lists an issue when one shot's ending state doesn't match the next shot's opening state, when an entity changes variant between neighboring shots, or when a variant has no English visual anchor for a model that uses one. The section is recalculated from the project files and stores nothing.
 
-### Inspecting Media and Scene Cards
+### Inspecting Media Cards
 
-The right-panel `Inspector` also adapts to standalone `Media` and `Previz` scene cards selected on the canvas:
+The right-panel `Inspector` also adapts to standalone `Media` cards selected on the canvas:
 
 - **Media card Inspector**: Keeps the clickable preview and, for generated media, the prompt at the top; file name, project-relative path with `Copy path`, media type, file size, dimensions, duration, and provenance (`Generated` with provider, model, parameters, and timestamp, or `Imported`) follow below. Its sticky header offers `Locate on Canvas` to select and center the media card.
 
 ![Media Card Details in Inspector](../assets/screenshots/en/semantic-media-inspector.png)
-
-- **Scene (`Previz`) card Inspector**: Displays the scene name and source path alongside a notice that interactive scene editing is not yet available directly inside the Inspector. Its sticky header also offers `Locate on Canvas`.
-
-![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
 
 ## Broken-Link Relinker
 

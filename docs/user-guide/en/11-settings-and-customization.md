@@ -16,7 +16,7 @@ The Settings sidebar groups its ten sections under **Application** (General, App
 | **Appearance** | Style, palette, mode, accent color, interface scale, motion preferences, startup animation, and live preview |
 | **Personalization** | Global **Openflow instructions** (`AGENTS.md`) and shared **Local memory** |
 | **Connectors** | MCP servers, `.mcpb` bundles, Browser/CDP, Web search, and Web fetch (see [Chapter 10](10-models-connectors-and-plugins.md#connectors)) |
-| **Plugins** | Installed plugin list with `id · version` and status badges, failed-plugin retry hints, enable switches, Configure actions that open each plugin's declarative settings page, and uninstall (see [Chapter 10](10-models-connectors-and-plugins.md#plugins-and-local-models)) |
+| **Plugins** | Installed plugin list with `id · version` and status badges, failed-plugin retry hints, enable switches, Configure actions that open each plugin's declarative settings page, and uninstall (see [Chapter 10](10-models-connectors-and-plugins.md#plugins)) |
 | **Developer** | Gated advanced options, including **Assistant system prompt** overrides |
 | **Logs & diagnostics** | Structured log viewer with run scope, time-range, level, and search filters, a summary strip, and redacted diagnostics bundle export |
 | **About** | App version, Apache-2.0 license, GitHub repository link, data directory reveal, and auto-updates |
@@ -109,7 +109,7 @@ Local memory stores the preferences Openflow remembers across chats. When no mem
 
 ## Connectors and Plugins
 
-**Settings > Connectors** configures MCP servers, `.mcpb` bundles, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins with their `id · version` description and status badge, enable switches, overflow menus and **Configure…** for plugins with a settings page; failed plugins include their retry hint in the row description, and the plugin page opens in place with an **All plugins** back action. The **FFmpeg** row shows **Not available yet** as a dedicated configuration page while Openflow uses FFmpeg and FFprobe from your system PATH (and on macOS also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`) for media processing. Local models remain **Not available yet**. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
+**Settings > Connectors** configures MCP servers, `.mcpb` bundles, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins with their `id · version` description and status badge, enable switches, overflow menus and **Configure…** for plugins with a settings page; failed plugins include their retry hint in the row description, and the plugin page opens in place with an **All plugins** back action. The **FFmpeg** row shows **Not available yet** as a dedicated configuration page while Openflow uses FFmpeg and FFprobe from your system PATH (and on macOS also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`) for media processing. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
 
 ---
 

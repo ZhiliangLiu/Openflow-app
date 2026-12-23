@@ -1246,7 +1246,6 @@ impl NewProjectDialog {
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::ExternalChange { .. }
-                | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged

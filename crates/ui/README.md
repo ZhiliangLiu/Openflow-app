@@ -17,7 +17,7 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `plugins-installed`, `previz`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-plugins-installed`, `settings-plugin-example`, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style. The `semantic-*`, `assistant-panel`, `assistant-history`, `assistant-references`, `assistant-patch-approval`, `assistant-plugin-commands`, `assistant-plugin-processing`, `assistant-plugin-transcript`, `templates-tab-preview`, `assemble-film`, `assemble-film-ready`, `home-activity`, `settings-plugin-busy`, `settings-plugin-assistant` and `settings-plugins-assistant-order` routes, and the `assistant-plugin-tool-approval` overlay, are opt-in and are not part of the default set.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `plugins-installed`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-plugins-installed`, `settings-plugin-example`, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style. The `semantic-*`, `assistant-panel`, `assistant-history`, `assistant-references`, `assistant-patch-approval`, `assistant-plugin-commands`, `assistant-plugin-processing`, `assistant-plugin-transcript`, `templates-tab-preview`, `assemble-film`, `assemble-film-ready`, `home-activity`, `settings-plugin-busy`, `settings-plugin-assistant` and `settings-plugins-assistant-order` routes, and the `assistant-plugin-tool-approval` overlay, are opt-in and are not part of the default set.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays except the opt-in `plugin-contribution-confirm`, `plugin-install-assistant` and `assistant-plugin-tool-approval` overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
@@ -77,7 +77,6 @@ Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. C
       projects.png
       assets.png
       plugins.png
-      previz.png
       workspace.png
       settings-general.png
       settings-text-models.png

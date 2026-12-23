@@ -137,7 +137,7 @@ mod tests {
     fn codes_accept_two_lowercase_segments() {
         for code in [
             "workspace.path_outside_root",
-            "local_models.downloading",
+            "media.downloading",
             "a.b",
             "a1_.b2_",
         ] {
@@ -211,7 +211,7 @@ mod tests {
     fn logging_error_code_samples_match() {
         for code in [
             "workspace.path_outside_root",
-            "local_models.model_unavailable",
+            "media.model_unavailable",
         ] {
             assert!(ErrorCode::parse(code).is_ok());
             assert!(StageCode::parse(code).is_ok());

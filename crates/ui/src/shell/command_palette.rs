@@ -636,7 +636,6 @@ impl CommandPalette {
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
-                | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
@@ -1137,12 +1136,6 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             "shell.sidebar.plugins",
             Concept::Plugins,
             &["plugins", "插件"][..],
-        ),
-        (
-            Route::Previz,
-            "shell.sidebar.previz",
-            Concept::Scene,
-            &["previs", "previz", "白模", "预演", "场景"][..],
         ),
     ];
     for (route, page, icon, aliases) in routes {

@@ -4,7 +4,7 @@
 
 ## Responsibilities
 
-"Processing" of local media, excluding generation (in `providers`) and AI inference (in `local-models`). Inputs and outputs are bytes, file paths (authorized paths provided by `app`) or values, and it **does not decide where results are stored**.
+"Processing" of local media, excluding generation (in `providers`). Inputs and outputs are bytes, file paths (authorized paths provided by `app`) or values, and it **does not decide where results are stored**.
 
 - **Probing**: read the format, dimensions, duration, frame rate and codec information of images, videos and audio.
 - **Preview and thumbnails**: generate compatible previews (video to H.264/AAC MP4, images to PNG, audio to MP3), thumbnails, first frames and waveform data.
@@ -24,16 +24,16 @@ Paths are relative to the repository root; view them with `git show master:<path
 | `apps/server/src/utils/media/audioProcessor.ts` | Audio conversion: accepts WAV only, converts to WAV or MP3; trim start and end seconds, sample rate, bit rate (default 128); maximum length estimated as 48kHz stereo 30 minutes to guard against malformed WAV headers | Parameter semantics, the 30-minute estimated cap | `wavefile`, `lamejs` |
 | `apps/server/src/utils/ffmpeg/index.ts`, `routes/ffmpeg/` (`cancel`, `download`, `events`, `execute`, `progress`, `status`), `packages/ffmpeg/src/` | FFmpeg management: modes `auto/download/system`; download states `idle/downloading/verifying/installing/completed/error/cancelled` (`received`, `total`); platform targets `<platform>-<arch>`, Windows ARM64 reuses x64; `ffmpeg` and `ffprobe` status and versions; execution, cancellation, progress, event stream | Modes and state machine; download verification and cancellation; platform table | Browser-side FFmpeg (`browserTypes`, `remote`, `workerClient`), HTTP route shells |
 | `packages/nodeShared/src/mediaPreview.ts`, `mediaCommands.ts`, `mediaTools.ts`, `pcmPreview.ts` | Node-side preview and "media tools" (`MediaTool`, `ToolField`, `MediaToolContext`, `MediaToolRunner`): wrapping FFmpeg commands as configurable tools; PCM formats `u8`, `s16le`, `s24le`, `s32le`, `f32le` plus big-endian; PCM to WAV (u8/s16le wrapped directly, the rest reduced to 16-bit) | Tool fields and result shapes (the `ui` tool panel depends on them); the PCM format table | Vue composables |
-| `packages/nodes/audioNode/`, `videoNode/`, `imageNode/` (`texturePixels.ts`, `upscaleTiles.ts`, `imageCanvas.ts` and others) | Media algorithms inside nodes: tiled scaling, texture pixels, canvas compositing | The input and output and tiling rules of the algorithms; parts related to model inference go to `local-models` | Parts coupled to Vue components |
+| `packages/nodes/audioNode/`, `videoNode/`, `imageNode/` (`texturePixels.ts`, `upscaleTiles.ts`, `imageCanvas.ts` and others) | Media algorithms inside nodes: tiled scaling, texture pixels, canvas compositing | The input and output and tiling rules of the algorithms | Parts coupled to Vue components |
 | `apps/web/src/components/videoPlayer.vue`, `packages/nodes/videoNode/src/components/videoPlayer.vue` | Player behavior: play, pause, seek, volume, speed, mute | The behavior list (audio/video sync after seeking, looping, end events) | Rendering, which belongs to `ui` |
 | `packages/nodes/audioNode/src/audioWaveform.ts`, `components/audioPlayer.vue` | `getWaveformPeaks`, `toggleMute`, `setVolume` | Per-channel peak merging by interval, mute preserving volume, progress and keyboard operations | Browser audio decoding |
 | `packages/nodes/videoNode/src/components/videoActions.vue`, `videoPicture.ts`, `videoProductionTools.ts` | `run`, `createVideoChild`, `adjust-video` of `runPicture`, `alignSubtitleTiming` of `runProductionTool` | Derived nodes and source edges, audio extraction, splitting, trimming, color adjustment ranges, single/dual anchor timing correction and WebVTT output | Vue Flow and browser FFmpeg |
 | `packages/nodes/frameAnalysisNode/src/videoAnalysis.ts`, `sceneDetector.ts`, `resultNodes.ts` | `analyzeVideo`, `createSceneDetector`, `useResultNodes` | Real frame PTS, adaptive/content detection, storyboard sampling, artifact naming and grouping; AI descriptions are provided by `app` calling providers | Temporary segmented RGB files, browser FFmpeg and Vue Flow |
-| `packages/asr/` | Browser-native speech recognition | **Not migrated**: a WebView capability with no native equivalent; speech-to-text moves to Whisper in `local-models` | All |
+| `packages/asr/` | Browser-native speech recognition | **Not migrated**: a WebView capability with no native equivalent | All |
 
 ## Boundaries (what this does not do)
 
-- **Does not call provider APIs** and does not do AI inference; denoising, vocal separation, matting, frame interpolation and upscaling go to `local-models`.
+- **Does not call provider APIs** and does not do AI inference.
 - **Does not decide storage locations**: it does not write workspace files; output goes to a temporary location specified by `app` or is returned as bytes, and `workspace` then writes it to disk.
 - **Does not render**: decoded frames are handed to `ui` (`ui` uploads GPU textures); playback controls are in `ui`.
 - **Does not manage the asset directory** (`workspace`'s responsibility).
@@ -88,13 +88,7 @@ Tool requests contain typed parameters only. Port UI-22's current/first/last fra
 
 Frame analysis input is `adaptive` / `content`, a threshold, a minimum storyboard duration and image/clip/audio checkboxes. The default adaptive threshold is 3, and switching to content defaults to 27; the threshold is 0 < x ≤ 255, the minimum duration is 0–60 seconds with a default of 0.6 seconds. At least one item must be checked. Detect storyboards with `createSceneDetector`'s streaming algorithm on RGB scaled to a 256 px longest edge, preserving the legacy sampling rules, start and end, order and `sceneManifest.json` structure. For storyboards with real frames, select three actual frame PTS values at 10% / 50% / 90% per the legacy behavior and deduplicate them; exported media produce `shotNNN.jpg`, `shotNNN.mp4` and `originalAudio.mp3` per the checked items. Key frames take the nearest valid frame no later than the storyboard midpoint, and clips are re-encoded at actual frame boundaries. With audio only, no picture detection runs; when audio is requested but the source has no audio track, keep the available picture artifacts and a stable missing-track marker, and if there are no artifacts at all return `media.unsupported_format`.
 
-Tools confine artifacts to an exclusive empty staging directory provided by `app`, with a total size of 512 MiB, a maximum single run of 30 minutes, and analysis of at most 4096 storyboards and 1,000,000 frame timestamps. When size, count or time reaches a cap the whole run fails, and truncated files or reports cannot be returned as success. A successful result carries only single-level relative file names, media roles and the report; `app` re-verifies artifacts and handles publication, grouping, edge creation, undo and cleanup. Clip retakes build already-connected video generation nodes and are not part of the FFmpeg tool; file transcription goes through `local-models`, and AI storyboard descriptions are orchestrated by `app` through providers and must read and send samples and focus prompts only when the user triggers them. FFmpeg may use a configured system version, and the player and tools do not depend on UI-24's installation page.
-
-### Previz video encoding
-
-`app` hands the previz RGBA8 frame stream of the selected aspect ratio to `MediaEngine::encode_rgba_video`. Width and height must be positive even numbers, the longest edge must be 1280 or 1920, total pixels must not exceed 1920×1440, covering landscape, portrait and 4:3. Each frame's dimensions and `width * height * 4` must agree, and frame numbers increase consecutively from 0. The encoder writes each frame to FFmpeg stdin and does not read the next frame until the current one is written; the producer must explicitly send a successful terminal state, and a broken stream is not a normal end. Cancellation, dropped or missing frames, a failed pipe write or an encoding limit terminates the whole process tree and returns an error.
-
-Encoding uses a 24 fps H.264 `yuv420p` `faststart` MP4 with no audio track, written exclusively to `previz.mp4` in a directory used only for this operation. Frame content and order are preserved; audio and opening titles are decided by the upstream rendering contract, and the encoder accepts only composited pixels. Encoding lasts at most 30 minutes and at most 43,200 frames, and the result must be smaller than 512 MiB. Success requires at least one frame, a successful FFmpeg exit, and FFprobe confirming that dimensions, frame count and frame rate match expectations; only typed staging artifacts are returned, and `app` publishes them.
+Tools confine artifacts to an exclusive empty staging directory provided by `app`, with a total size of 512 MiB, a maximum single run of 30 minutes, and analysis of at most 4096 storyboards and 1,000,000 frame timestamps. When size, count or time reaches a cap the whole run fails, and truncated files or reports cannot be returned as success. A successful result carries only single-level relative file names, media roles and the report; `app` re-verifies artifacts and handles publication, grouping, edge creation, undo and cleanup. Clip retakes build already-connected video generation nodes and are not part of the FFmpeg tool, and AI storyboard descriptions are orchestrated by `app` through providers and must read and send samples and focus prompts only when the user triggers them. FFmpeg may use a configured system version, and the player and tools do not depend on UI-24's installation page.
 
 ### Recording
 
@@ -127,7 +121,6 @@ impl MediaEngine {
     pub async fn open_player(&self, source: MediaSource, options: PlayerOptions, cancel: CancellationToken) -> Result<Player, MediaError>;
     pub async fn waveform(&self, source: MediaSource, bars: u16, cancel: CancellationToken) -> Result<Vec<f32>, MediaError>;
     pub async fn run_tool(&self, source: MediaSource, tool: MediaTool, output_directory: PathBuf, cancel: CancellationToken, progress: &(dyn Fn(MediaToolProgress) + Send + Sync)) -> Result<MediaToolOutput, MediaError>;
-    pub async fn encode_rgba_video(&self, width: u32, height: u32, frames: &mut dyn RgbaVideoFrames, output_directory: PathBuf, cancel: CancellationToken) -> Result<MediaArtifact, MediaError>;
     pub fn start_recording(&self, options: RecordingOptions, sink: Box<dyn RecordingSink>) -> Result<Recorder, MediaError>;
     pub fn ffmpeg(&self) -> &FfmpegManager;
 }
@@ -278,10 +271,6 @@ impl FrameAnalysisScene {
     pub fn start(&self) -> Duration;
     pub fn end(&self) -> Duration;
     pub fn sample_times(&self) -> &[Duration];
-}
-
-pub trait RgbaVideoFrames: Send {
-    fn next(&mut self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<(u64, std::sync::Arc<[u8]>)>, MediaError>> + Send + '_>>;
 }
 
 pub struct FfmpegManager { }
@@ -454,7 +443,6 @@ The acceptance items follow. Run `cargo test -p media`, using small samples in `
 - **Transcoding and export**: parameter mapping; monotonic progress; cancellation terminates the whole process tree with no leftover processes or temporary files (checked with a process list).
 - **Audio**: WAV trimming, resampling, MP3 encoding; output duration and sample rate match master for the same input (sample-level differences allowed); PCM in each format converted to WAV.
 - **Playback**: in a small sample with variable frame spacing and a start offset, the first valid frame after seeking to the target, with audio/video alignment error no greater than the larger of one frame interval or 40 ms. The virtual clock covers unavailable headphones, audio-only, video-only, playback end, pause, rapid double seek, rate change and looping. Subscription coalescing keeps only the last frame, and after closing, pipes and leases return to zero.
-- **Encode/decode loop**: the previz stream produces an ordered 24 fps MP4; portrait and 4:3 dimensions are supported, and broken streams, skipped sequence numbers, invalid byte counts and cancellation return no valid file.
 - **Tools and frame analysis**: safe argv, trim/color adjustment bounds, waveform peaks, dual-anchor timing correction, VFR storyboard key frames, edit-list boundaries, displayed black or duplicate end frames, and manifest compatibility; batch cancellation, over-limit, invalid parameters and failures publish no artifacts.
 - **Recording**: use a virtual device or playback source; the callback thread does not allocate (with `assert_no_alloc` or a self-check); data is complete after stopping.
 - **FFmpeg management**: states for modes `auto/download/system`; download progress, cancellation, verification failure and installation failure (with a local fake server and fake packages).

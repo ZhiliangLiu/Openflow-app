@@ -49,10 +49,9 @@ Dependencies:
 - `UI-11b` needs `UI-9`, `UI-11a`, `UI-12` and [node-graph task specification T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions).
 - `UI-14`, `UI-15a`, `UI-16`, `UI-17`, `UI-18`, `UI-19`, `UI-20` and `UI-21` need wave 3c (`UI-11b`, `UI-12`, `UI-13`, `UI-10`); the corresponding real `app` implementation tasks are in parentheses, and work can start against the `U1` contract stubs and the `U9` test fixtures before they merge.
 - `UI-15b` needs `UI-15a` and `app`'s `U2`, `U3`, `U4` and `U11`.
-- `UI-F` needs `UI-1` and is accepted with synthesized frame fixtures; it can be delivered before the media and previz business implementations.
+- `UI-F` needs `UI-1` and is accepted with synthesized frame fixtures; it can be delivered before the media business implementation.
 - `UI-22` needs wave 4b, `UI-F` and [app U14](app.md#u14-player-and-media-tool-assembly). `UI-24` may come before or after; `UI-22`'s playback and local processing acceptance uses a configured system FFmpeg.
 - `UI-23` and `UI-24` need wave 4b and their respective business assembly.
-- `UI-25b` needs wave 4b and [app U16](app.md#u16-previz-sessions-and-canvas-assembly).
 - `UI-26` needs wave 4b (native menus and packaging do not depend on undelivered modules; no rework is needed after wave 5 integrates).
 - `UI-27` runs the first acceptance round after waves 0–4b and `UI-26` are complete. After wave 5 merges, rerun the final acceptance and verify wave 5's real capabilities.
 
@@ -60,20 +59,20 @@ Dependencies:
 |---|---|---|---|
 | 0 | `UI-1` scaffolding, cross-module stub signatures and dependency locking | None | `app` `U1` (provides all re-exports and method stubs) |
 | 1 | `UI-2` i18n and error/stage mapping, `UI-3` platform ports, `UI-4` app state bridge and preferences, `UI-P` performance fixtures and benchmark skeleton | `UI-1` | `UI-4` needs `U2` before merging; `UI-P` needs `U9` |
-| 2 | `UI-5` home shell, routing and motion policy, `UI-6` home page A1 and the previz entry, `UI-7` projects page and new project A2–A6/A8, `UI-8` global command palette A7 | Wave 1 (`UI-6`–`UI-8` can proceed in parallel with `UI-5` against `UI-1` pre-declared signatures and merge after `UI-5`) | Real integration for `UI-6`/`UI-7` needs `U2` and `U6` |
+| 2 | `UI-5` home shell, routing and motion policy, `UI-6` home page A1, `UI-7` projects page and new project A2–A6/A8, `UI-8` global command palette A7 | Wave 1 (`UI-6`–`UI-8` can proceed in parallel with `UI-5` against `UI-1` pre-declared signatures and merge after `UI-5`) | Real integration for `UI-6`/`UI-7` needs `U2` and `U6` |
 | 3a | `UI-9` workspace shell and tabs, `UI-10` file tree and outline, `UI-11a` canvas incremental projection and reference index, `UI-13` canvas save conflicts and external changes | `UI-5`, `UI-P` | `UI-9` export needs `U6` |
 | 3b | `UI-12` node card skeleton, thumbnail cache and basic built-in nodes | `UI-11a` | None |
 | 3c | `UI-11b` canvas panel interaction, edge presentation and the 1000-node benchmark | `UI-9`, `UI-11a`, `UI-12` | `U6`, `U7`, [node-graph T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions) |
 | 4a | `UI-14` document panel and full-text search and replace, `UI-15a` session transcript model and the million-character benchmark, `UI-16` asset library and image viewer, `UI-17` run orchestration and generation nodes/cost confirmation/B3, `UI-18` settings shell/appearance/general/personalization/developer/about, `UI-19` text and media models/balance, `UI-20` connector settings, `UI-21` logs and diagnostics | Wave 3c | `UI-14` needs `U5`/`U10`; `UI-16` needs `U7`; `UI-17` needs `U8`; `UI-18` personalization needs `U11`; `UI-19` needs `U4`; complete `UI-20` operations follow [`issues/app-connectors-integration.md`](../../../archive/issues/app-connectors-integration.md) |
 | 4b | `UI-15b` full AI assistant view (cards, composer, history, automations) | `UI-15a` | `U2`, `U3`, `U4`, `U11` (`agentNodeTools`) |
 | Independent prerequisite | `UI-F` frame compositing shared by video | `UI-1` | None |
-| 5 | `UI-22` video/audio playback and media nodes, `UI-23` plugins page and `UiTree`, `UI-24` FFmpeg and local model settings, `UI-25b` previz | Wave 4b; `UI-22` also needs `UI-F` | `UI-22` needs `U14`; `UI-25b` needs `U16`; the rest follow each task's prerequisites |
+| 5 | `UI-22` video/audio playback and media nodes, `UI-23` plugins page and `UiTree`, `UI-24` FFmpeg settings | Wave 4b; `UI-22` also needs `UI-F` | `UI-22` needs `U14`; the rest follow each task's prerequisites |
 | 6 | `UI-26` native menus, window state, single instance, protocol links and packaging/update UI → `UI-27` acceptance | The first round needs waves 0–4b and `UI-26`; full acceptance also needs wave 5 | The `app` interfaces used in the first round and `node-graph` T10 are accepted; `UI-20` is accepted per its own availability conditions |
 
 **File ownership and conflict avoidance rules**:
 
-- Shared manifests and entry files (the root `Cargo.toml`, `Cargo.lock`, `crates/ui/Cargo.toml`, `crates/ui/src/main.rs`, `crates/ui/src/ui.rs` and the sibling parent module files `src/{state,shell,home,workspace,canvas,document,agent,settings}.rs`, `src/canvas/nodes.rs`) are **modified only by `UI-1`** (`main.rs` gets one explicit additional change in `UI-26` when single-instance forwarding is wired). `UI-1` creates all source stub files at once, pre-declares all cross-wave `pub(crate)` dispatch signatures (node body dispatch, settings section dispatch, menu and window guard entry points, left sidebar asset and video viewer entry points) and all 21 empty locale files `crates/ui/locales/<area>.yml`; every later task only fills in its own files and never modifies shared manifests or cross-task files.
-- Locale conflict avoidance: each task edits only its own `crates/ui/locales/<area>.yml` (such as `errors.yml`, `shell.yml`, `home.yml`, `canvas.yml`, `local_models.yml`), using `rust-i18n`'s `_version: 2` format merged at compile time, avoiding parallel merge conflicts.
+- Shared manifests and entry files (the root `Cargo.toml`, `Cargo.lock`, `crates/ui/Cargo.toml`, `crates/ui/src/main.rs`, `crates/ui/src/ui.rs` and the sibling parent module files `src/{state,shell,home,workspace,canvas,document,agent,settings}.rs`, `src/canvas/nodes.rs`) are **modified only by `UI-1`** (`main.rs` gets one explicit additional change in `UI-26` when single-instance forwarding is wired). `UI-1` creates all source stub files at once, pre-declares all cross-wave `pub(crate)` dispatch signatures (node body dispatch, settings section dispatch, menu and window guard entry points, left sidebar asset and video viewer entry points) and all 20 empty locale files `crates/ui/locales/<area>.yml`; every later task only fills in its own files and never modifies shared manifests or cross-task files.
+- Locale conflict avoidance: each task edits only its own `crates/ui/locales/<area>.yml` (such as `errors.yml`, `shell.yml`, `home.yml`, `canvas.yml`), using `rust-i18n`'s `_version: 2` format merged at compile time, avoiding parallel merge conflicts.
 - `Cargo.lock` is serialized: `UI-1` syncs the latest `Cargo.lock` from the `rust` branch before updating the lock file, and serializes lock file updates with `U1` in `tasks/app.md`.
 - Merge strategy: after each wave, the `ui` owner merges that wave's branches in order and runs the "Completion conditions" of every task in the wave, recording first-round and post-wave-5 evidence separately per [§7 Final acceptance](#7-final-acceptance).
 
@@ -92,7 +91,7 @@ Dependencies:
 | `crates/ui/src/bench_fixtures.rs` | Deterministic fixture generator (1000-node + 3000-edge canvas with references, 1,000,000-character streaming session, headless test window startup helper; shared by `tests/` and `examples/`, no `mod.rs`) | `UI-P` |
 | `crates/ui/src/motion.rs` | Unified motion policy `MotionPolicy`, duration tiers, standard `Easing`, system reduce motion and `Presence`/`MotionReveal`/`Keyframes`/`Stagger` helpers | `UI-5` |
 | `crates/ui/src/state.rs` | State parent module declarations and exports | `UI-1` |
-| `crates/ui/src/state/app_state.rs` | The `AppState` entity, `EventPump` background subscription, per-frame event coalescing, `ResyncRequired` recovery, project session and local model/ASR readiness state | `UI-4` |
+| `crates/ui/src/state/app_state.rs` | The `AppState` entity, `EventPump` background subscription, per-frame event coalescing, `ResyncRequired` recovery and project session state | `UI-4` |
 | `crates/ui/src/state/preferences.rs` | The `UiPreferences` entity, 500 ms coalesced commits (reading and writing nested `settings.*` paths through `SettingsPatch::with_path`), `app.conflict` re-read and replay, and theme/`ui.fontScale` synchronization | `UI-4` |
 | `crates/ui/src/state/errors.rs` | The `ErrorCenter` entity, 5-second merging and counting of the same code and object, recoverable notifications and blocking dialog dispatch | `UI-4` |
 | `crates/ui/src/shell.rs` | Shell parent module declarations and exports | `UI-1` |
@@ -100,7 +99,7 @@ Dependencies:
 | `crates/ui/src/shell/command_palette.rs` | Global command palette (A7, ⌘K / ⌘P, prefixes `>`/`@`/`#`, 10,000-item scan cap, background index and ≤ 16 ms filtering) | `UI-8` |
 | `crates/ui/src/shell/menu_and_window.rs` | Native menus (`cx.set_menus` after `cx.bind_keys`), `AppMenuBar` fallback, window geometry restoration, single instance and `openflow://` queue, update UI | `UI-26` |
 | `crates/ui/src/home.rs` | Home parent module declarations and exports | `UI-1` |
-| `crates/ui/src/home/home.rs` | Home page (A1: greeting, creation input, 10 placeholder phrases, attachment rules, 4 quick-start cards, 3 continue-creating cards, task queue, agent activity, tip cards, `ui.startupAnimation` staggered entrance) and the previz home entry | `UI-6`, `UI-25b` (wiring real scene operations) |
+| `crates/ui/src/home/home.rs` | Home page (A1: greeting, creation input, 10 placeholder phrases, attachment rules, 4 quick-start cards, 3 continue-creating cards, task queue, agent activity, tip cards, `ui.startupAnimation` staggered entrance) | `UI-6` |
 | `crates/ui/src/home/projects.rs` | Projects page (A2/A3 grid and list, search, sort, paging, rename, export, relocate, remove), A5 welcome and A6 empty state | `UI-7` |
 | `crates/ui/src/home/new_project.rs` | New project dialog (A4/A8 directory check, non-empty with prompt offers "Remove prompt and open") | `UI-7` |
 | `crates/ui/src/home/assets.rs` | Global asset library (C4 folder tree, filter counts, virtual grid, multi-select numbering, detail column, "Save to asset library" dialog) | `UI-16` |
@@ -116,28 +115,27 @@ Dependencies:
 | `crates/ui/src/canvas/panel.rs` | `CanvasPanel` (`node-graph` host, `EdgePresentation` visibility/coloring/flow animation, three empty states, toolbar, zoom, minimap, selection toolbar, selection connect handles, add node B2, context menus, shortcuts, clipboard and drag and drop C7/C9) | `UI-11b` |
 | `crates/ui/src/canvas/save_status.rs` | Canvas save state, conflict dialog (reload/save copy/second confirmation overwrite), external change banner and manual reload after watch degradation | `UI-13` |
 | `crates/ui/src/canvas/node_card.rs` | Generic node card skeleton (three detail tiers, `AppTheme::shadow(Elevation::Node)`, title rename, ports, reference highlight, status dot `Keyframes` breathing) and the 256 MiB viewport-priority LRU thumbnail decode cache | `UI-12` |
-| `crates/ui/src/canvas/nodes.rs` | Built-in and plugin node dispatch (routes by node type to `basic`/`generation`/`media_nodes`/`previz`/`plugin_ui`) | `UI-1` |
+| `crates/ui/src/canvas/nodes.rs` | Built-in and plugin node dispatch (routes by node type to `basic`/`generation`/`media_nodes`/`plugin_ui`) | `UI-1` |
 | `crates/ui/src/canvas/nodes/basic.rs` | Text node, image node and group node views and tool operations | `UI-12` |
 | `crates/ui/src/canvas/nodes/generation.rs` | Image generation, video generation (including the 6 modes and `retake`), audio generation and text generation views, reference order `{{ref N}}`, price labels, history (20/page) and run orchestration/cost confirmation/B3 | `UI-17` |
 | `crates/ui/src/canvas/nodes/media_nodes.rs` | Video node, audio node, frame analysis node and player controls | `UI-22` |
 | `crates/ui/src/live_frame.rs` | Bounded RGBA8 frame conversion, window atlas eviction and view lifecycle | `UI-F` |
-| `crates/ui/src/canvas/nodes/previz.rs` | Previz node cover, edit and export entry points | `UI-25b` |
 | `crates/ui/src/document.rs` | Document parent module declarations and exports | `UI-1` |
 | `crates/ui/src/document/panel.rs` | `DocumentPanel` (C1 rich text / C2 source / preview tri-state, 4 encodings, 400 ms autosave, C3/C8/C10/C11 conflicts and external changes, `openWithDialog`) | `UI-14` |
 | `crates/ui/src/agent.rs` | AI assistant parent module declarations and exports | `UI-1` |
 | `crates/ui/src/agent/transcript.rs` | `TranscriptModel` (row model, 8 KB Markdown block boundary splitting, per-frame refresh buffer, unhighlighted streaming tail + single `syntect` coloring on seal, `MessageScrollerState` 48 px tail follow + `with_bottom_fade`, background pre-parse `splice`, `rem_size` invalidation) | `UI-15a` |
 | `crates/ui/src/agent/panel.rs` | `AgentPanel` shell, header (rename, sub-agent popover, node tool controls), goal bar, automation status bar, queue panel and plan review card | `UI-15b` |
 | `crates/ui/src/agent/cards.rs` | Thinking card (`ShimmerText` + `MotionReveal`), tool call card (≤ 16 KB JSON / > 16 KB plain text), command card and full-output sheet, browser turn panel, patch approval card (`DiffState` folding), multi-field question card, plan checklist, sub-agent card | `UI-15b` |
-| `crates/ui/src/agent/composer.rs` | AI composer (adjustable height, `@` three-source mention menu, `/` command and skill menu, attachments and long-paste-to-file, Enter queue / ⌘Enter steer, model and reasoning popover, context usage ring, ASR-ready voice entry) | `UI-15b` |
+| `crates/ui/src/agent/composer.rs` | AI composer (adjustable height, `@` three-source mention menu, `/` command and skill menu, attachments and long-paste-to-file, Enter queue / ⌘Enter steer, model and reasoning popover, context usage ring) | `UI-15b` |
 | `crates/ui/src/agent/history_and_auto.rs` | History conversation sheet (grouping, read-only legacy sessions, delete with last-session protection) and the automation three-view sheet | `UI-15b` |
 | `crates/ui/src/settings.rs` | Settings parent module declarations and section dispatch | `UI-1` |
 | `crates/ui/src/settings/shell_and_general.rs` | `SettingsShell`, appearance (D4 including `ui.fontScale` live preview), general (language/notifications/connections/shortcut recording/3-level node menu/default open with), personalization (`AGENTS.md` and local memory), developer, about | `UI-18` |
 | `crates/ui/src/settings/models.rs` | Text model settings (D1–D3/D10–D12/D14–D16/D24/D27/D33/D37) and media model settings (D13/D17–D23/D25–D26/D28–D32/D35–D36, including balance, cost reminders and legacy `.ts` deletion) | `UI-19` |
 | `crates/ui/src/settings/connectors.rs` | Connector settings (D5/D9 MCP table, quick/JSON/MCPB import, test connection, A2A teams, connector authorization approval cards) | `UI-20` |
 | `crates/ui/src/settings/logs.rs` | Logs and diagnostics settings (D6–D8 `DataTable` background queries, row expansion, diagnostics bundle export and cancellation, `app.logging_unavailable` empty state) | `UI-21` |
-| `crates/ui/src/settings/media_and_local_models.rs` | FFmpeg settings (detection, download channel and cancellation, path) and local model settings (ONNX Runtime / whisper.cpp status, download and import) | `UI-24` |
+| `crates/ui/src/settings/media.rs` | FFmpeg settings (detection, download channel and cancellation, path) | `UI-24` |
 | `crates/ui/src/plugin_ui.rs` | Declarative `UiTree` validation and GPUI component rendering, `UiEvent` callbacks | `UI-23` |
-| `crates/ui/locales/*.yml` | 21 bilingual `_version: 2` locale files split by area (`errors.yml`, `shell.yml`, `home.yml`, `projects.yml`, `command.yml`, `workspace.yml`, `file_tree.yml`, `canvas.yml`, `canvas_nodes.yml`, `document.yml`, `agent.yml`, `assets.yml`, `settings_general.yml`, `settings_models.yml`, `settings_connectors.yml`, `settings_logs.yml`, `media.yml`, `plugins.yml`, `local_models.yml`, `scene.yml`, `menu.yml`) | `UI-1` creates empty shells; each task fills its own files |
+| `crates/ui/locales/*.yml` | 20 bilingual `_version: 2` locale files split by area (`errors.yml`, `shell.yml`, `home.yml`, `projects.yml`, `command.yml`, `workspace.yml`, `file_tree.yml`, `canvas.yml`, `canvas_nodes.yml`, `document.yml`, `agent.yml`, `assets.yml`, `settings_general.yml`, `settings_models.yml`, `settings_connectors.yml`, `settings_logs.yml`, `media.yml`, `plugins.yml`, `scene.yml`, `menu.yml`) | `UI-1` creates empty shells; each task fills its own files |
 | `crates/ui/tests/*.rs` | Independent UI integration test file per task (named by task, no conflicts, all importing shared fixtures from `ui::bench_fixtures`, no `mod.rs`) | Each task creates its own |
 | `crates/ui/examples/canvas_bench.rs` | Real-window benchmark for 1000 nodes + 3000 edges + 10% image nodes (supports `--bench` output of p50/p95/p99) | `UI-P` skeleton; `UI-11b` wires the real `CanvasPanel` |
 | `crates/ui/examples/chat_bench.rs` | Real-window benchmark for a 1,000,000-character streaming session (6000 characters/second + thinking + 50 tool cards) (supports `--bench` output of frame time and key latency) | `UI-P` skeleton; `UI-15a` wires the real `TranscriptModel` |
@@ -182,7 +180,7 @@ Data flow invariants:
 | `crates/ui/src/ui.rs` | Create | Library root: `rust_i18n::i18n!("locales", fallback = "en")`, all module declarations, and the `run(CliArgs)` startup pipeline (calling the pre-declared stub in `shell::menu_and_window`) |
 | `crates/ui/src/cli.rs` | Create | `CliArgs` parsing `--data-dir`, `--workspace`, `--log-level` and positional `openflow://` links |
 | `crates/ui/src/{i18n,platform,perf,bench_fixtures,motion,plugin_ui,live_frame,state,shell,home,workspace,canvas,document,agent,settings}.rs`, `crates/ui/src/canvas/nodes.rs` and the submodule stub files | Create | Build all compilable sibling parent module and submodule stubs per §4 Final file tree (no `mod.rs` is allowed), pre-declaring cross-wave `pub(crate)` dispatch functions |
-| `crates/ui/locales/*.yml` (21 files) | Create | Each contains only `_version: 2`, including `local_models.yml`, for tasks to fill independently |
+| `crates/ui/locales/*.yml` (20 files) | Create | Each contains only `_version: 2`, for tasks to fill independently |
 
 - **Interface**
 
@@ -206,8 +204,8 @@ pub fn run(args: CliArgs) -> std::process::ExitCode;
 ```
 
 Pre-declare the following cross-wave `pub(crate)` stubs in the corresponding parent module files (returning a degraded placeholder or no-op by default, filled in by their owning tasks, so later tasks never modify other tasks' files):
-- `canvas::nodes::render_node_body(node_type: &str, vm: &NodeViewModel, zoom_tier: ZoomTier, ...)` (routes by type to `basic`, `generation`, `media_nodes`, `previz`, `plugin_ui`);
-- `settings::render_settings_section(section: SettingsSection, ...)` (routes by section to `shell_and_general`, `models`, `connectors`, `logs`, `media_and_local_models` and `home::plugins`);
+- `canvas::nodes::render_node_body(node_type: &str, vm: &NodeViewModel, zoom_tier: ZoomTier, ...)` (routes by type to `basic`, `generation`, `media_nodes`, `plugin_ui`);
+- `settings::render_settings_section(section: SettingsSection, ...)` (routes by section to `shell_and_general`, `models`, `connectors`, `logs`, `media` and `home::plugins`);
 - `shell::menu_and_window::{sync_keymap_and_menus, clamp_window_bounds, install_close_guard, enqueue_protocol_urls, drain_protocol_urls}`;
 - `home::assets::render_sidebar_browser(...)` and `home::asset_viewer::open_video_viewer(...)`.
 
@@ -349,7 +347,7 @@ pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> app::PlatformPorts;
 
 | Path | Action | Notes |
 |---|---|---|
-| `crates/ui/src/state/app_state.rs` | Modify | `AppState`, `EventPump`, per-frame event coalescing, `ResyncRequired` re-fetch, project and task snapshots and local model/ASR readiness accessors |
+| `crates/ui/src/state/app_state.rs` | Modify | `AppState`, `EventPump`, per-frame event coalescing, `ResyncRequired` re-fetch, project and task snapshots |
 | `crates/ui/src/state/preferences.rs` | Modify | `UiPreferences`, `WorkspaceLayoutState`, `WindowGeometryState`, nested `settings.*` reads and writes, theme and `ui.fontScale` (14 px baseline) synchronization, `rem_size` invalidation broadcasting |
 | `crates/ui/src/state/errors.rs` | Modify | `ErrorCenter`, `ErrorBannerItem`, 5-second merged counting, recoverable action enum |
 | `crates/ui/tests/app_state.rs` | Create | Subscription, same-frame event coalescing, `ResyncRequired` recovery, nested `settings.*` read/write and preference conflict replay with `legacy-settings.json`, 5-second error deduplication, `ui.fontScale` (14 px baseline) preserved across theme switches with an incremented `rem_revision` |
@@ -357,14 +355,6 @@ pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> app::PlatformPorts;
 - **Interface**
 
 ```rust
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LocalModelSummary {
-    Disabled,
-    Idle,
-    Running,
-    Downloading { percent: u8 },
-}
-
 #[derive(Clone, Debug)]
 pub enum AppStateEvent {
     SnapshotReplaced,
@@ -378,7 +368,6 @@ pub enum AppStateEvent {
     PendingInteractionsUpdated,
     ExternalChange { path: app::WorkspacePath, change: Option<app::ExternalFileChange> },
     CapabilitiesChanged,
-    LocalModelsChanged,
 }
 
 pub struct AppState { }
@@ -386,8 +375,6 @@ impl AppState {
     pub fn new(handle: app::AppHandle, cx: &mut gpui_kit::Context<Self>) -> Self;
     pub fn handle(&self) -> &app::AppHandle;
     pub fn snapshot(&self) -> &app::AppSnapshot;
-    pub fn local_model_status(&self) -> &LocalModelSummary;
-    pub fn is_asr_ready(&self) -> bool;
     pub fn resync(&mut self, cx: &mut gpui_kit::Context<Self>);
 }
 
@@ -410,7 +397,7 @@ impl ErrorCenter {
 ```
 
 - **Steps**
-  1. `AppState::new` calls `handle.subscribe()` to store the initial `AppSnapshot`, and runs `EventPump` in a background task consuming `AppEvents::next()`: push received events into a bounded lock-free/mutex queue and wake the foreground flush only when the queue changes from empty to non-empty, ensuring that multiple `NodeRunChanged` or `TaskChanged` events for the same canvas within one frame coalesce into a single notification, emitting only narrow events with `cx.emit` instead of a global repaint. Expose `local_model_status()` (default `LocalModelSummary::Disabled`, updated with tasks and runtime state after wave 5 integrates `local-models`, broadcasting `LocalModelsChanged`) and `is_asr_ready()`, so the home sidebar footer and the AI composer microphone button can subscribe reactively without cross-task file edits.
+  1. `AppState::new` calls `handle.subscribe()` to store the initial `AppSnapshot`, and runs `EventPump` in a background task consuming `AppEvents::next()`: push received events into a bounded lock-free/mutex queue and wake the foreground flush only when the queue changes from empty to non-empty, ensuring that multiple `NodeRunChanged` or `TaskChanged` events for the same canvas within one frame coalesce into a single notification, emitting only narrow events with `cx.emit` instead of a global repaint.
   2. On `AppEventDelivery::ResyncRequired`, record a `debug` count and call `handle.subscribe()` again, replace the complete `AppSnapshot` and emit `AppStateEvent::SnapshotReplaced`; at the same time, for `QuestionChanged` / `ApprovalChanged`, call `handle.pending_question` / `handle.pending_approval` for O(1) synchronous reads to update the pending tables.
   3. `UiPreferences` reads all legacy `master` keys from under the nested `"settings"` object of `handle.settings()` (`["settings", "ui", "language"]`, `["settings", "ui", "theme"]`, `["settings", "ui", "primaryColor"]`, `["settings", "ui", "fontScale"]`, `["settings", "ui", "startupAnimation"]`, `["settings", "general", ...]`, `["settings", "documentExtensions"]`, `["settings", "personalization", "memoryEnabled"]`, `["settings", "agentNodeTools"]`, `["settings", "agentSystemPrompt"]`, all kept compatible as-is with `crates/workspace/tests/fixtures/legacy-settings.json` and `master:apps/web/src/stores/settings.ts`) and the new `["settings", "ui", ...]` keys (`theme_style`, `theme_palette`, `window`, `workspace_layouts`, `projects`, `home`, `document`, `developer_unlocked`); preserve unknown keys at any level; writes are coalesced by a 500 ms trailing debounce into multiple `SettingsPatch::with_path(vec!["settings".into(), ...], value)` calls to `handle.update_settings`, and if `app.conflict` is returned, re-read the latest settings and revision and replay the local patches not yet on disk (at most 3 retries, pushing failures into `ErrorCenter`).
   4. When `UiPreferences` changes the theme, call `theme::install(resolved, cx)` first, then **immediately** call `gpui_kit::component::Theme::update(cx, |t| t.font_size = gpui_kit::px(resolved.style.font.size_md.as_f32() * f32::from(scale) / 100.0))` with the current `ui.fontScale` (clamped to 85–125, 5-step increments, 100% baseline taken from `resolved.style.font.size_md`, which is `14.0 px`) to prevent `theme::install` from resetting the font size back to `14 px`; when only `ui.fontScale` changes, call the same `Theme::update` and increment `rem_revision`, notifying cached views affected by `window.rem_size()` to recompute.
@@ -539,7 +526,6 @@ pub enum Route {
     Projects,
     Assets,
     Plugins,
-    Previz,
     Workspace,
     Settings(SettingsSection),
 }
@@ -563,7 +549,7 @@ impl AppShell {
   2. Define global GPUI `actions!` (`OpenCommandPalette`, `OpenSettings`, `NewProject`, `OpenProject`, `CloseTab`, `ReopenClosedTab`, `NextTab`, `PrevTab`, `ToggleLeftSidebar`, `ToggleAgentPanel`, `ToggleSplitMode`) and `bind_global_keys(cx)`, registering `key_context("AppShell")` and `on_action` handlers in `AppShell::new`.
   3. Implement startup route decisions: if `AppSnapshot::project()` has an opened project, enter `Route::Workspace`; otherwise if `list_projects` is empty, enter `Route::Projects` (showing A5 welcome); if there are recent projects, enter `Route::Home`. When entering `Settings`, remember the predecessor route and restore it on "Back"; entering settings again returns to the last visited `SettingsSection`.
   4. Build `HomeShell`: use `h_flex().items_stretch().size_full()` combining the `Sidebar` and the main content area `div().flex_1().min_w_0().min_h_0()`. The sidebar is 240 px wide; clicking the collapse button collapses it to 72 px through a `Transition` (180 ms `Easing::EaseOut`, instant when `reduced_motion`); the window auto-collapses when it is ≤ 900 px wide; switching navigation items scrolls the main content container back to the top.
-  5. Implement the sidebar's 4 sections per the prototype: top Openflow logo + search `Button` (clicking/focusing triggers `OpenCommandPalette`); 5 navigation items (Home, Projects with count, Assets with count, Plugins, Previz — no "Explore" item and no left vertical bar for the selected state); "Recent" with at most 5 projects (the current project annotated with running/needs-check status dots); the footer "Local workspace · Local model status" (reactively reading `AppState::local_model_status()`, without needing wave 5 to modify this file) and the settings gear `Button`.
+  5. Implement the sidebar's 4 sections per the prototype: top Openflow logo + search `Button` (clicking/focusing triggers `OpenCommandPalette`); 4 navigation items (Home, Projects with count, Assets with count, Plugins — no "Explore" item and no left vertical bar for the selected state); "Recent" with at most 5 projects (the current project annotated with running/needs-check status dots); the footer "Local workspace" and the settings gear `Button`.
   6. Observe system appearance changes through `window.observe_window_appearance`, and under `AppearanceMode::System` immediately pass the real `ResolvedMode` to `UiPreferences` and repaint in a single frame through `theme::install` (no whole-window color fade transition).
   7. Subscribe to `ErrorCenter` and `UiPortBridge`: recoverable errors are shown with `window.push_notification` as notifications with action buttons; blocking errors and `Dialogs::confirm` are shown through `window.open_alert_dialog` (layering `Presence`, `colors.surface.scrim` and `AppTheme::shadow(Elevation::Popover)`, where Tactile already includes `top_highlight()`) (naming the object and verb); capability degradation (`unavailable_capabilities`) shows a warning button in the footer/status bar listing all degradation reasons.
 - **Cautions and pitfalls**
@@ -580,10 +566,8 @@ impl AppShell {
 | `shell.sidebar.projects` | Projects | 项目 | 项目 |
 | `shell.sidebar.assets` | Assets | 素材库 | 素材库 |
 | `shell.sidebar.plugins` | Plugins | 插件 | 插件 |
-| `shell.sidebar.previz` | Previz | 白模预演 | 白模预演 |
 | `shell.sidebar.recent` | Recent | 最近打开 | — |
 | `shell.sidebar.local_workspace` | Local workspace | 本地工作区 | — |
-| `shell.sidebar.local_model_disabled` | Local model · Off | 本地模型 · 未启用 | — |
 | `shell.sidebar.collapse` | Collapse sidebar | 收起侧栏 | 收起侧栏 |
 | `shell.sidebar.expand` | Expand sidebar | 展开侧栏 | 展开侧栏 |
 | `shell.sidebar.settings` | Settings | 设置 | 设置 |
@@ -601,16 +585,16 @@ impl AppShell {
 
 ---
 
-### UI-6 Home page (A1) and previz home entry
+### UI-6 Home page (A1)
 
-- **Purpose**　Implement home page A1 (greeting, creation input, 10 rotating placeholder phrases, attachment rules, 4 quick-start cards, 3 continue-creating cards, task queue, Agent activity, tip cards) and the previz home form entry, so that users can start creating from a single description as soon as they open the app and keep an overview of in-flight tasks.
-- **Prerequisites**　`UI-5`; real covers and snapshots depend on [app U2](app.md#u2-synchronous-pending-reads-and-progress-event-coalescing) and [app U6](app.md#u6-project-overview-rename-export-and-canvas-arrangement) (develop against `U1`/`U9` fakes until merged). Read the legacy home page and previz home page on `master`. Compare against prototype frames: A1 dark `34:14089` / light `39:20028`.
+- **Purpose**　Implement home page A1 (greeting, creation input, 10 rotating placeholder phrases, attachment rules, 4 quick-start cards, 3 continue-creating cards, task queue, Agent activity, tip cards), so that users can start creating from a single description as soon as they open the app and keep an overview of in-flight tasks.
+- **Prerequisites**　`UI-5`; real covers and snapshots depend on [app U2](app.md#u2-synchronous-pending-reads-and-progress-event-coalescing) and [app U6](app.md#u6-project-overview-rename-export-and-canvas-arrangement) (develop against `U1`/`U9` fakes until merged). Read the legacy home page on `master`. Compare against prototype frames: A1 dark `34:14089` / light `39:20028`.
 - **Files**
 
 | Path | Action | Notes |
 |---|---|---|
-| `crates/ui/src/home/home.rs` | Modify | `HomeView` (all A1 regions) and `PrevizHomeView` (previz home form and scene list) |
-| `crates/ui/locales/home.yml` | Modify | A1 greeting, 10 placeholder phrases, sample prompts, 4 quick-start cards, task queue, Agent activity, tip cards and previz entries |
+| `crates/ui/src/home/home.rs` | Modify | `HomeView` (all A1 regions) |
+| `crates/ui/locales/home.yml` | Modify | A1 greeting, 10 placeholder phrases, sample prompts, 4 quick-start cards, task queue, Agent activity and tip cards |
 | `crates/ui/tests/home_view.rs` | Create | Creation input's 3 project choices, attachment limits and text restore, quick-start prefill, task queue cancel, Agent activity filtering and navigation, tip card close persistence |
 
 - **Interface**
@@ -625,15 +609,6 @@ impl HomeView {
         cx: &mut gpui_kit::Context<Self>,
     ) -> Self;
 }
-
-pub struct PrevizHomeView { }
-impl PrevizHomeView {
-    pub fn new(
-        app_state: gpui_kit::Entity<crate::state::AppState>,
-        window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<Self>,
-    ) -> Self;
-}
 ```
 
 - **Steps**
@@ -642,12 +617,11 @@ impl PrevizHomeView {
   3. Implement the "Try" prompt block and the 4 quick-start cards ("Blank canvas" opens A4 directly; "Novel to storyboard", "Character sheet" and "Image to video" fill in the corresponding templates and focus the input).
   4. Implement the "Continue creating" cards for the 3 most recent projects (`Project/Card`: covers cached and lazily loaded by directory through `project_overview`, showing a placeholder block with the first character of the project name when missing; subtitle "n canvases · last opened time"; only the current project is annotated with running/needs-check status tags; "All projects" switches to `Route::Projects`).
   5. Implement the right column "Task queue" (unfinished tasks from `AppSnapshot::tasks()`, showing `localize_stage` stage copy, monospaced-number progress bars, cancel buttons and a count next to the title "n running"), "Agent activity" (the 20 most recent terminal/pending approval/failed/results-needing-check items, with "All / Needs attention" filters, clicking a pending approval jumps to the corresponding session's approval card, failures carry "Retry") and a closable "Tip" card (stored in `ui.home.tips_dismissed`).
-  6. Implement `PrevizHomeView`: previz description, aspect ratio (16:9 / 9:16 / 2.39:1 / 1.85:1 / 4:3), duration (auto / 5 / 10 / 15 seconds), pasted reference image validation (≤ 4 PNG/JPEG/WebP/GIF images, ≤ 10 MB each and ≤ 20 MB total), 3 sample descriptions and a "My previz scenes" list; clearly show a not-enabled notice before `previz` is integrated.
 - **Cautions and pitfalls**
   - The placeholder rotation timer runs only when `Route::Home` is visible, the window is focused and reduce motion is off, and stops immediately when the route changes or focus is lost (zero idle repaint).
   - Fake project status tags such as "Completed" or "Draft" are forbidden.
 - **Logging**　Log quick-start clicks, creation starts and task cancellations with `logging::debug!(action = "home.start_creation", mode = "existing" | "new")`; do not log prompt text or attachment paths.
-- **i18n**　Fill in `crates/ui/locales/home.yml` (including the 10 rotating placeholder phrases and previz copy; key keys follow):
+- **i18n**　Fill in `crates/ui/locales/home.yml` (including the 10 rotating placeholder phrases; key keys follow):
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
@@ -674,8 +648,6 @@ impl PrevizHomeView {
 | `home.activity.all` | All | 全部 | 全部 |
 | `home.activity.needs_attention` | Needs attention | 需处理 | — |
 | `home.tips.title` | Tip | 提示 | — |
-| `home.previz.title` | Previz | 白模预演 | 白模预演 |
-| `home.previz.generate` | Generate previz | 生成预演 | 生成预演 |
 
 - **Tests**　`crates/ui/tests/home_view.rs`: use `TestWindowExt` to test that clicking a quick-start card fills the input and focuses it, that submitting an oversized/over-count attachment shows an error without issuing a request, that a text attachment can be restored to the input, the two paths of choosing an existing project and creating a new project, that clicking cancel in the task queue calls `AppHandle::cancel`, that closing a tip card writes `ui.home.tips_dismissed`, that sending is disabled and settings can be opened when there is no text model, and that with `ui.startupAnimation == false` and `reduced_motion == true` the page is presented statically immediately with zero timer repaints.
 - **Completion conditions**　`cargo test -p ui --test home_view --locked` is fully green; check the light and dark visuals against A1 dark `34:14089` / light `39:20028`.
@@ -1874,7 +1846,7 @@ impl AgentPanel {
      - The `/` menu automatically normalizes full-width `／` and `、`: built-in `/plan`, `/goal`, `/compact`, `/automations`, `/timer` and `/skill:<name>`;
      - Attachments ≤ 100 MB, text ≤ 400 KB, at most 20; pasting > 2000 characters or > 30 lines automatically converts to `粘贴文本.txt` (pasted text, ≤ 100000 characters) and can be restored;
      - While running, Enter sends plain text as a queue (`DeliveryMode::FollowUp`) and ⌘Enter steers (`DeliveryMode::Steer`), with attachments/mentions forbidden and a hint shown; when idle, ↑ edits the previous message; during IME composition, Enter/Esc/arrow keys are intercepted and handed to the IME;
-     - The bottom bar's model and reasoning popover uses the GPUI Kit `List` (`ListState::searchable(true)`, grouped by provider and searchable, resetting invalid tiers when switching models), the context usage ring (75% warning, 90% danger, details on hover) and the responsive voice input microphone button reading `AppState::is_asr_ready()` (hidden automatically when ASR is not ready, without wave 5 modifying this file).
+     - The bottom bar's model and reasoning popover uses the GPUI Kit `List` (`ListState::searchable(true)`, grouped by provider and searchable, resetting invalid tiers when switching models) and the context usage ring (75% warning, 90% danger, details on hover).
   5. History conversation and automation sheets: both enter and exit through `Presence` + `Elevation::Popover`; history is grouped by today/yesterday/earlier, legacy `master` sessions are labeled "Readonly" and open showing `agent.session_invalid`, and deletion calls `delete_agent_session` (hidden/disabled when only 1 session remains, with `app.last_session` as the fallback); automation covers three views (list, edit with frequency, time zone, run location, model and all validations, run records), and navigating from a result or approval to the target message triggers a single 600 ms `Keyframes` highlight flash (a static emphasis border under `reduced_motion`).
 - **Cautions and pitfalls**
   - Approval and question cards always rely on `pending_approval(id)` / `pending_question(id)` and must not assume from local cache that a request is still valid; a late submission receiving `agent.approval_invalid` switches immediately to the expired state.
@@ -2063,76 +2035,41 @@ pub fn validate_and_render_ui_tree(
 
 ---
 
-### UI-24 FFmpeg and local model settings
+### UI-24 FFmpeg settings
 
-- **Purpose**　After `media` and `local-models` and their `app` assembly are delivered, implement the FFmpeg and local model management UI under the settings "Plugins" tab, plus the live local model status at the bottom of the home sidebar and the voice input microphone entry.
-- **Prerequisites**　Wave 4b; [media](../../architecture/modules/media.md) and [local-models](../../architecture/modules/local-models.md) and their `app` assembly have passed acceptance. Read `master:apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue` and `master:apps/web/src/components/settings/panels/pluginMarket/localModels.vue`.
+- **Purpose**　After `media` and its `app` assembly are delivered, implement the FFmpeg management UI under the settings "Plugins" tab.
+- **Prerequisites**　Wave 4b; [media](../../architecture/modules/media.md) and its `app` assembly have passed acceptance. Read `master:apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue`.
 - **Files**
 
 | Path | Action | Notes |
 |---|---|---|
-| `crates/ui/src/settings/media_and_local_models.rs` | Modify | `FfmpegSettingsTab` (`ffmpeg.mode`/`ffmpeg.source`, status, recheck, channel download and cancellation, stage progress byte counts, advanced paths) and `LocalModelsSettingsTab` (ONNX Runtime / whisper.cpp status, missing dependency hints, channel download, file import, delete confirmation) |
-| `crates/ui/locales/local_models.yml` | Modify | FFmpeg detection/channel/stage progress/advanced paths and local model management entries (a dedicated locale file with zero conflicts with `UI-22`/`UI-23` in the same wave) |
-| `crates/ui/tests/settings_local_models.rs` | Create | FFmpeg detection/download cancellation/switching system paths, local model download progress and cancellation, local model deletion confirmation and cancel, integration with `AppState::local_model_status()` / `is_asr_ready()` |
+| `crates/ui/src/settings/media.rs` | Modify | `FfmpegSettingsTab` (`ffmpeg.mode`/`ffmpeg.source`, status, recheck, channel download and cancellation, stage progress byte counts, advanced paths) |
+| `crates/ui/locales/media.yml` | Modify | FFmpeg detection/channel/stage progress/advanced paths entries |
+| `crates/ui/tests/settings_ffmpeg.rs` | Create | FFmpeg detection/download cancellation/switching system paths |
 
 - **Interface**
 
 ```rust
 pub struct FfmpegSettingsTab { }
-pub struct LocalModelsSettingsTab { }
 ```
 
 - **Steps**
   1. `FfmpegSettingsTab`: status tag (detection failed / detecting / ready / setup needed), "Recheck", download channel selection (common channel / more accelerated channels), "Download & install / Reinstall / Retry install" and "Cancel" while downloading, stage progress (waiting to download → downloading → verifying → installing → done/failed/cancelled, with monospaced byte counts), advanced settings (runtime mode `auto`/`download`/`system` writing `["settings", "ffmpeg", "mode"]` and custom path `["settings", "ffmpeg", "source"]`).
-  2. `LocalModelsSettingsTab`: subscribe to local model state in real time (ONNX Runtime, whisper.cpp and others), showing each item's status, size, missing dependency hint, progress bar, split download button (with channel selection), local file import and delete confirmation (an `AlertDialog` naming the model, with cancel not calling `app`).
-  3. The sidebar footer status (`UI-5`) and the AI composer voice button (`UI-15b`) already subscribe reactively to `AppState::local_model_status()` and `AppState::is_asr_ready()` in waves 2/4b; this task only needs to ensure install/delete/download actions refresh state through `app`, and **does not modify** `shell/root.rs` or `agent/composer.rs`.
 - **Cautions and pitfalls**
-  - Never introduce an online model marketplace dialog (`modelInstallDialog` is explicitly not migrated); manage only the local runtimes and model directories within the `local-models` specification.
-- **Logging**　Log `logging::info!(action = "local_models.download" | "local_models.delete" | "ffmpeg.install", cancelled)`.
-- **i18n**　Fill in `crates/ui/locales/local_models.yml`:
+  - Never introduce an online model marketplace dialog (`modelInstallDialog` is explicitly not migrated).
+- **Logging**　Log `logging::info!(action = "ffmpeg.install", cancelled)`.
+- **i18n**　Fill in `crates/ui/locales/media.yml`:
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
-| `local_models.ffmpeg.title` | FFmpeg | FFmpeg | FFmpeg |
-| `local_models.ffmpeg.recheck` | Recheck | 重新检测 | 重新检测 |
-| `local_models.ffmpeg.install` | Download & install | 下载并安装 | 下载并安装 |
-| `local_models.ffmpeg.mode` | Runtime mode | 运行方式 | 运行方式 |
-| `local_models.ffmpeg.custom_path` | Custom path | 自定义路径 | 自定义路径 |
-| `local_models.title` | Local models | 本地模型 | 本地模型 |
-| `local_models.download` | Download | 下载 | 下载 |
-| `local_models.import` | Import file… | 导入文件… | 导入文件 |
-| `local_models.missing_dep` | Missing dependency: %{dep} | 缺少依赖：%{dep} | — |
-| `local_models.delete.title` | Delete local model "%{name}"? | 确定删除本地模型“%{name}”？ | — |
-| `local_models.delete.confirm` | Delete | 删除 | 删除 |
+| `media.ffmpeg.title` | FFmpeg | FFmpeg | FFmpeg |
+| `media.ffmpeg.recheck` | Recheck | 重新检测 | 重新检测 |
+| `media.ffmpeg.install` | Download & install | 下载并安装 | 下载并安装 |
+| `media.ffmpeg.mode` | Runtime mode | 运行方式 | 运行方式 |
+| `media.ffmpeg.custom_path` | Custom path | 自定义路径 | 自定义路径 |
 
-- **Tests**　`crates/ui/tests/settings_local_models.rs`: cover FFmpeg download stage transitions and cancellation, missing dependency display for local models, local model deletion cancellation not calling `app`, and download/ready states correctly reflected through `AppState` to `local_model_status()` and `is_asr_ready()`.
-- **Completion conditions**　`cargo test -p ui --test settings_local_models --locked` is fully green.
-
----
-
-### UI-25b Previz entry
-
-- **Purpose**　Complete the launch, scene management and export integration of the real Previz editor from the home page and canvas, preserving legacy scenes and references.
-- **Prerequisites**　Wave 4b and [app U16](app.md#u16-previz-sessions-and-canvas-assembly). The Bevy companion program is accepted per the [Previz specification](../../architecture/modules/previz.md#process-and-window). Read `createScene`, `renameScene` and `generate` in the legacy home page and `sceneFilePath`, `openEditor` and `writeSceneText` in the legacy scene node on `master`.
-- **Files**
-
-| Path | Action | Notes |
-|---|---|---|
-| `crates/ui/src/home/home.rs` | Modify | Wire the `UI-6` home form and the "My previz scenes" list |
-| `crates/ui/src/canvas/nodes/previz.rs` | Modify | Node cover, edit entry and export feedback |
-| `crates/ui/locales/home.yml` | Modify | Previz operations, editor unavailable and failure messages |
-| `crates/ui/tests/previz.rs` | Create | Interaction gating for the home page, nodes, launch and export |
-
-- **Interface**　Use U16's scene list, creation, rename, registration removal, `open_previz_studio` and `start_previz_export`. Update the active editor state with `AppEvent::PrevizStudioChanged`, and read `AppHandle::previz_studio_state` when the subscription recovers. List updates and original canvas output follow the corresponding commit results respectively.
-- **Steps**
-  1. Pass the description, aspect ratio, duration and reference images to the creation request per the `UI-6` form. After choosing a folder, `app` validates the empty directory and submits `白模预演.json` (previz scene file). Opening, renaming and removing registrations from the list call the same service; removing a registration keeps the project files.
-  2. The home page and canvas call the same edit launch entry. The cover is read through `AppHandle::previz_cover` as an available static PNG, falling back to the scene icon when there is no cover; the cover query does not start the editor. Show launch and close feedback; when not enabled, when the process fails to start or when the GPU is unavailable, keep the current scene entry and the legacy references. Handle state events only for the current session ID; when the companion window closes actively or exits abnormally, collapse the current running state and show a recoverable error without polling the process.
-  3. Subscribe to export task state. Distinguish previz MP4, shot table and storyboard results per U16, and refresh the original canvas only when the real task succeeds. Do not write old export results into a new canvas when switching projects; cancellations and abnormalities keep the draft.
-- **Cautions and pitfalls**　`ui` does not start Bevy and does not directly operate scene files and assets. When no companion program is available, show only a capability hint and do not count the degraded state as delivered.
-- **Logging**　Log entries, stable error codes, task identifiers and elapsed times. No scene paths, dialogue or prompts.
-- **i18n**　`home.previz.open_editor` (en: Open scene editor, zh-CN: 打开场景编辑器); `home.previz.unavailable` (en: The scene editor is unavailable., zh-CN: 场景编辑器暂不可用。); scene validation, save and export failures are mapped per [previz stable codes](../../architecture/modules/previz.md#events-and-errors), kept in sync in both languages and parameters in `home.yml`.
-- **Tests**　Verify creation parameters, non-empty directory errors, registration removal preserving files, focusing an existing session, process failure and retry, export cancellation and original canvas ownership.
-- **Completion conditions**　`cargo test -p ui --test previz --locked` is fully green; the real companion program completes opening a legacy scene, saving, exporting to the specified canvas and process reclamation on all three platforms. When evidence for a target platform is missing, record it per [platform and release acceptance](../../../issues/ui-platform-verification.md).
+- **Tests**　`crates/ui/tests/settings_ffmpeg.rs`: cover FFmpeg download stage transitions and cancellation and switching system paths.
+- **Completion conditions**　`cargo test -p ui --test settings_ffmpeg --locked` is fully green.
 
 ---
 
@@ -2222,12 +2159,12 @@ pub fn clamp_window_bounds(
 
 ## 7. Final acceptance
 
-The first round and full delivery share the commands and performance budgets below. The first round is based on waves 0–4b, `UI-26` and their dependencies, running each task's completion conditions one by one. After wave 5 merges, run the completion conditions of `UI-F`, `UI-22`–`UI-24` and `UI-25b`, then rerun all commands and manual checks in this section.
+The first round and full delivery share the commands and performance budgets below. The first round is based on waves 0–4b, `UI-26` and their dependencies, running each task's completion conditions one by one. After wave 5 merges, run the completion conditions of `UI-F` and `UI-22`–`UI-24`, then rerun all commands and manual checks in this section.
 
 | Acceptance item | First round | After wave 5 merges |
 |---|---|---|
 | Prototypes | Check light and dark screenshots of A1–A8, B1–B3, C1–C5, C7–C11, D1–D33, D35–D37, 114 frames in total. Operations of D5/D9 that are not assembled are verified as clear unavailable hints, and prototype differences are recorded. | Additionally check C6's light and dark screenshots, ensuring all 116 frames have comparison records; recheck existing frames affected by new capabilities. |
-| Dependencies not ready | Verify that the C6 entry, media nodes, plugins, FFmpeg/local models, 3D and previz degrade per specification and that node and project data remain unchanged. | Verify real media, plugins, local models, 3D and previz; follow up on wired operations per the connector integration issue. |
+| Dependencies not ready | Verify that the C6 entry, media nodes, plugins and FFmpeg degrade per specification and that node and project data remain unchanged. | Verify real media, plugins and FFmpeg; follow up on wired operations per the connector integration issue. |
 | Real environment | Run the thousand-node canvas and million-character conversation dual benchmarks, and complete the three-platform manual test of the first-round features. | Rerun the dual benchmarks and the affected manual test paths. |
 
 When a real window, prototype access or target platform is missing, report the pending verification items within the scope of [real window performance](../../../issues/ui-real-window-performance.md), [prototype comparison](../../../issues/ui-prototype-verification.md) and [platform and release acceptance](../../../issues/ui-platform-verification.md) respectively. Automated test passes can be recorded independently; when manual evidence is missing, the corresponding acceptance item remains pending.

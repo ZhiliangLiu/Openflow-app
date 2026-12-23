@@ -204,7 +204,6 @@ enum PendingEdit {
 #[derive(Clone, Debug)]
 enum CanvasCardSelection {
     Media(Box<MediaCardSelection>),
-    Scene(SceneCardSelection),
 }
 
 #[derive(Clone, Debug)]
@@ -219,12 +218,6 @@ struct MediaCardSelection {
     error: Option<SharedString>,
     prompt_expanded: bool,
     generation: Option<MediaGenerationSource>,
-}
-
-#[derive(Clone, Debug)]
-struct SceneCardSelection {
-    title: String,
-    src: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1144,7 +1137,6 @@ impl SemanticInspector {
                 }
                 crate::state::AppStateEvent::SettingsChanged
                 | crate::state::AppStateEvent::CapabilitiesChanged
-                | crate::state::AppStateEvent::LocalModelsChanged
                 | crate::state::AppStateEvent::PluginsChanged
                 | crate::state::AppStateEvent::PluginSettingsChanged { .. } => {
                     this.refresh_generation_choices(window, cx);
@@ -1770,14 +1762,6 @@ impl SemanticInspector {
                 }
                 self.snapshot_version = self.app_state.read(cx).semantic_snapshot_version();
             }
-            SemanticInspectorTarget::Scene { title, src } => {
-                self.canvas_card = Some(CanvasCardSelection::Scene(SceneCardSelection {
-                    title,
-                    src,
-                }));
-                self.card_load = self.card_load.wrapping_add(1);
-                self.snapshot_version = self.app_state.read(cx).semantic_snapshot_version();
-            }
             SemanticInspectorTarget::Address(_) => return,
         }
         self.sync_generation_ticker(cx);
@@ -1790,10 +1774,6 @@ impl SemanticInspector {
                 node: card.node.clone(),
                 title: card.title.clone(),
                 path: card.path.clone(),
-            }),
-            Some(CanvasCardSelection::Scene(card)) => Some(SemanticInspectorTarget::Scene {
-                title: card.title.clone(),
-                src: card.src.clone(),
             }),
             None => self
                 .selected
@@ -4494,12 +4474,6 @@ impl SemanticInspector {
                 cx.emit(SemanticInspectorEvent::LocateOnCanvas {
                     address: None,
                     node: Some(card.node.clone()),
-                });
-            }
-            Some(CanvasCardSelection::Scene(card)) => {
-                cx.emit(SemanticInspectorEvent::LocateOnCanvas {
-                    address: Some(card.src.clone()),
-                    node: None,
                 });
             }
             None => {}
@@ -19209,7 +19183,7 @@ fn target_exists_in_snapshot(
         SemanticInspectorTarget::Address(address) => {
             snapshot.is_some_and(|snapshot| snapshot.resolve_row(address).is_some())
         }
-        SemanticInspectorTarget::Media { .. } | SemanticInspectorTarget::Scene { .. } => true,
+        SemanticInspectorTarget::Media { .. } => true,
     }
 }
 
@@ -19241,9 +19215,7 @@ fn target_display_name(
                     .map(|row| row.display_name().to_owned())
             })
             .unwrap_or_else(|| address.clone()),
-        SemanticInspectorTarget::Media { title, .. } | SemanticInspectorTarget::Scene { title, .. } => {
-            title.clone()
-        }
+        SemanticInspectorTarget::Media { title, .. } => title.clone(),
     }
 }
 
@@ -20601,7 +20573,6 @@ impl SemanticInspector {
     ) -> AnyElement {
         match card {
             CanvasCardSelection::Media(card) => self.render_media_card(*card, window, cx),
-            CanvasCardSelection::Scene(card) => self.render_scene_card(card, cx),
         }
     }
 
@@ -21093,152 +21064,6 @@ impl SemanticInspector {
                 )
                 .into_any_element(),
         )
-    }
-
-    fn render_scene_card(&self, card: SceneCardSelection, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>().clone();
-        let size = theme.style.default_size;
-        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
-        let header_navigation = self.navigation_controls(snapshot.as_deref(), cx);
-        let rows = vec![
-            DescriptionItem::new(card_info_label(t!("workspace.inspector.name"), size, cx))
-                .value(card_info_value(card.title.clone(), size, cx)),
-            DescriptionItem::new(card_info_label(t!("media.info.path"), size, cx)).value(
-                card_copyable_value(
-                    SharedString::from(card.src.clone()),
-                    ElementId::Name("semantic-inspector-scene-path".into()),
-                    size,
-                    if self.inspector_width.is_some_and(|width| width < px(380.)) {
-                        20
-                    } else {
-                        34
-                    },
-                    cx,
-                ),
-            ),
-        ];
-        let scene_icon = Icon::new(concept(Concept::Scene))
-            .with_size(Size::Small)
-            .text_color(theme.colors.text.secondary)
-            .flex_shrink_0();
-        let scene_tag = Tag::new()
-            .outline()
-            .with_size(Size::Small)
-            .flex_shrink_0()
-            .child(t!("canvas.semantic.card.previz"));
-        let scene_locate = IconButton::new(
-            "semantic-inspector-locate",
-            Icon::new(concept(Concept::Focus)),
-            t!("workspace.inspector.locate"),
-        )
-        .with_size(Size::Small)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.locate_canvas_card(cx);
-        }));
-        let title_tooltip = card.title.clone();
-        let scene_title = div()
-            .id("semantic-inspector-scene-title")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(title_tooltip.clone())
-                    .build(window, cx)
-            })
-            .child(
-                typography(
-                    div().truncate(),
-                    TypographyRole::SectionTitle,
-                    size,
-                    cx,
-                )
-                .text_color(theme.colors.text.primary)
-                .child(card.title.clone()),
-            );
-        let header = if self.inspector_width.is_some_and(|width| width < px(380.)) {
-            v_flex()
-                .id("semantic-inspector-header")
-                .test_support()
-                .w_full()
-                .min_w_0()
-                .flex_shrink_0()
-                .gap(theme.style.space.control_gap)
-                .px(theme.style.layout.inspector_padding)
-                .py(theme.style.space.control_gap)
-                .border_b(theme.style.border.divider_width)
-                .border_color(theme.border_hairline())
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap_2()
-                        .child(header_navigation)
-                        .child(scene_icon)
-                        .child(div().flex_1())
-                        .child(scene_tag)
-                        .child(scene_locate),
-                )
-                .child(h_flex().w_full().min_w_0().child(scene_title))
-        } else {
-            h_flex()
-                .id("semantic-inspector-header")
-                .test_support()
-                .w_full()
-                .min_w_0()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .px(theme.style.layout.inspector_padding)
-                .py(theme.style.space.control_gap)
-                .border_b(theme.style.border.divider_width)
-                .border_color(theme.border_hairline())
-                .child(header_navigation)
-                .child(scene_icon)
-                .child(scene_title)
-                .child(scene_tag)
-                .child(scene_locate)
-        };
-        let width_probe = inspector_width_probe(cx.weak_entity(), self.inspector_width);
-        v_flex()
-            .relative()
-            .size_full()
-            .min_h_0()
-            .bg(theme.colors.surface.panel)
-            .child(width_probe)
-            .child(header)
-            .child(
-                div().flex_1().min_h_0().w_full().child(
-                    ScrollRegion::new("semantic-inspector-scroll").child(
-                        v_flex()
-                            .id("semantic-inspector")
-                            .test_support()
-                            .w_full()
-                            .min_w_0()
-                            .px(theme.style.layout.inspector_padding)
-                            .pt(theme.style.layout.inspector_padding)
-                            .pb(theme.style.layout.section_gap)
-                            .gap(theme.style.space.section_gap)
-                            .child(
-                                DescriptionList::horizontal()
-                                    .columns(1)
-                                    .bordered(false)
-                                    .label_width(px(88.))
-                                    .with_size(size)
-                                    .children(rows),
-                            )
-                            .child(
-                                InlineAlert::new(
-                                    "semantic-inspector-scene-unavailable",
-                                    t!("canvas.semantic.scene_unavailable"),
-                                )
-                                .tone(StatusTone::Warning),
-                            ),
-                    ),
-                ),
-            )
-            .into_any_element()
     }
 }
 
@@ -24235,30 +24060,6 @@ summary: First episode
                 .collect::<Vec<_>>();
             assert_eq!(labels, vec!["media.grid.type"]);
         });
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| {
-                inspector.select_target(
-                    SemanticInspectorTarget::Scene {
-                        title: "雨夜客栈".to_owned(),
-                        src: "scenes/inn/scene.json".to_owned(),
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        window.update(|_, cx| {
-            let inspector = inspector.read(cx);
-            match inspector.canvas_card.as_ref() {
-                Some(CanvasCardSelection::Scene(card)) => {
-                    assert_eq!(card.title, "雨夜客栈");
-                    assert_eq!(card.src, "scenes/inn/scene.json");
-                }
-                _ => panic!("scene card expected"),
-            }
-            assert!(inspector.has_selection());
-            assert_eq!(inspector.selected_address(), None);
-        });
         project
             .runtime
             .block_on(project.harness.shutdown())
@@ -24538,10 +24339,7 @@ summary: First episode
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
                 inspector.select_card_now(
-                    SemanticInspectorTarget::Scene {
-                        title: "Scene".to_owned(),
-                        src: "scenes/inn/scene.json".to_owned(),
-                    },
+                    SemanticInspectorTarget::Address("linxiao".to_owned()),
                     window,
                     cx,
                 );

@@ -471,7 +471,6 @@ impl ProjectsView {
                     | AppStateEvent::PendingInteractionsUpdated
                     | AppStateEvent::ExternalChange { .. }
                     | AppStateEvent::CapabilitiesChanged
-                    | AppStateEvent::LocalModelsChanged
                     | AppStateEvent::SettingsChanged
                     | AppStateEvent::RepositoryChanged
                     | AppStateEvent::TrashChanged

@@ -304,7 +304,6 @@ pub enum SemanticCardType {
     Reference,
     Media,
     Note,
-    Previz,
 }
 
 impl SemanticCardType {
@@ -313,7 +312,6 @@ impl SemanticCardType {
             Self::Reference => "canvas.semantic.card.reference",
             Self::Media => "canvas.semantic.card.media",
             Self::Note => "canvas.semantic.card.note",
-            Self::Previz => "canvas.semantic.card.previz",
         }
     }
 }
@@ -1136,36 +1134,6 @@ fn card_for_node(
             position,
             size: card_size(node),
         },
-        CanvasNodeData::Previz(scene) => SemanticCard {
-            id: node.id().clone(),
-            card_type: SemanticCardType::Previz,
-            title: SharedString::from(
-                scene
-                    .name()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| scene.src().to_owned()),
-            ),
-            address: Some(scene.src().to_owned()),
-            variant: None,
-            status: SemanticCardStatus::Neutral,
-            locked: false,
-            stale: false,
-            generation: None,
-            entity_kind: None,
-            symbol_category: None,
-            output: None,
-            output_revision: 0,
-            media_kind: None,
-            media_empty: false,
-            thumbnail: None,
-            derived: false,
-            local_title_card: false,
-            local_preview_seconds: 1.0,
-            local_preview_signature: 0,
-            local_preview: None,
-            position,
-            size: card_size(node),
-        },
         _ => SemanticCard {
             id: node.id().clone(),
             card_type: SemanticCardType::Note,
@@ -1480,7 +1448,6 @@ fn semantic_card_role(
 ) -> SemanticNodeRole {
     match card.card_type() {
         SemanticCardType::Media => SemanticNodeRole::Media,
-        SemanticCardType::Previz => SemanticNodeRole::Previz,
         SemanticCardType::Note => SemanticNodeRole::Note,
         SemanticCardType::Reference => {
             if let Some(generation) = card.generation() {
@@ -1529,10 +1496,6 @@ fn inspector_target(card: &SemanticCard) -> Option<SemanticInspectorTarget> {
                 path: path.as_str().to_owned(),
             })
         }
-        SemanticCardType::Previz => Some(SemanticInspectorTarget::Scene {
-            title: card.title().to_string(),
-            src: card.address()?.to_owned(),
-        }),
         SemanticCardType::Note => None,
     }
 }
@@ -2170,10 +2133,6 @@ pub enum SemanticInspectorTarget {
         node: String,
         title: String,
         path: String,
-    },
-    Scene {
-        title: String,
-        src: String,
     },
 }
 
@@ -3078,7 +3037,6 @@ impl SemanticCanvasPanel {
                 AppStateEvent::ProjectsListChanged
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
-                | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged
@@ -7215,9 +7173,6 @@ impl SemanticCanvasPanel {
                     return;
                 }
                 match card.card_type() {
-                    SemanticCardType::Previz => {
-                        self.show_notice(t!("canvas.semantic.scene_unavailable").into(), cx);
-                    }
                     SemanticCardType::Reference => {
                         if let Some(address) = card.address() {
                             cx.emit(SemanticCanvasEvent::OpenInspector(
@@ -8971,7 +8926,6 @@ fn card_type_label(card: &SemanticCard) -> SharedString {
             t!(media_kind_create_key(kind)).into_owned()
         }
         SemanticCardType::Note => t!(card.card_type().label_key()).into_owned(),
-        SemanticCardType::Previz => t!(card.card_type().label_key()).into_owned(),
     };
     SharedString::from(label)
 }
@@ -10081,7 +10035,6 @@ fn card_category(card: &SemanticCard) -> Category {
             category_for_media_kind(card.media_kind().unwrap_or(MediaNodeKind::Image))
         }
         SemanticCardType::Note => Category::Text,
-        SemanticCardType::Previz => Category::Video,
     }
 }
 
@@ -10108,7 +10061,6 @@ fn card_concept(card: &SemanticCard) -> Concept {
             concept_for_media_kind(card.media_kind().unwrap_or(MediaNodeKind::Image))
         }
         SemanticCardType::Note => Concept::Document,
-        SemanticCardType::Previz => Concept::Scene,
     }
 }
 
@@ -10777,7 +10729,7 @@ pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMedi
             Some(MediaNodeKind::Audio) => Some(app::PluginNodeMediaType::Audio),
             None => Some(app::PluginNodeMediaType::Image),
         },
-        SemanticCardType::Note | SemanticCardType::Previz => None,
+        SemanticCardType::Note => None,
     }
 }
 
@@ -10915,7 +10867,7 @@ mod tests {
     use crate::state::{AppState, ErrorCenter, UiPreferences, WorkspaceLayoutState};
     use app::{
         CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, MediaContent, MediaNodeKind,
-        NewSemanticProject, NodeId, NoteContent, Point, PrevizContent, SemanticCanvasEdit,
+        NewSemanticProject, NodeId, NoteContent, Point, SemanticCanvasEdit,
         SymbolId, ViewPatch, WorkspacePath,
     };
     use gpui_kit::base::test_support::texts;
@@ -11150,15 +11102,6 @@ mod tests {
             )),
             Category::Text
         );
-        assert_eq!(
-            card_category(&projection_card(
-                &NodeId::parse("previz").expect("node id"),
-                "previz",
-                SemanticCardType::Previz,
-                None,
-            )),
-            Category::Video
-        );
     }
 
     #[test]
@@ -11189,16 +11132,6 @@ mod tests {
         assert_eq!(
             card_type_label(&note).to_string(),
             t!("canvas.semantic.card.note").to_string()
-        );
-        let previz = projection_card(
-            &NodeId::parse("previz").expect("node id"),
-            "previz",
-            SemanticCardType::Previz,
-            None,
-        );
-        assert_eq!(
-            card_type_label(&previz).to_string(),
-            t!("canvas.semantic.card.previz").to_string()
         );
     }
 
@@ -13560,14 +13493,6 @@ mod tests {
                     CanvasNodeData::Note(NoteContent::new("note".to_owned())),
                     Point::new(700.0, 200.0).expect("point"),
                 ),
-                CanvasNode::new(
-                    NodeId::parse("previz-card").expect("node id"),
-                    CanvasNodeData::Previz(
-                        PrevizContent::new("scenes/street/scene.json".to_owned())
-                            .expect("previz content"),
-                    ),
-                    Point::new(1100.0, 200.0).expect("point"),
-                ),
             ])
             .expect("nodes");
         cx.update(|cx| {
@@ -13596,7 +13521,7 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
-            for node in ["hero-card", "media-card", "note-card", "previz-card"] {
+            for node in ["hero-card", "media-card", "note-card"] {
                 panel.update(cx, |panel, cx| {
                     panel.handle_event(
                         &node_graph::GraphEvent::ContextMenu {

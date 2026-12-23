@@ -1011,7 +1011,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
         .iter()
         .filter_map(|node| match node.data() {
             CanvasNodeData::Media(media) => Some(media.src().to_owned()),
-            CanvasNodeData::Note(_) | CanvasNodeData::Previz(_) => None,
+            CanvasNodeData::Note(_) => None,
             _ => None,
         })
         .collect::<Vec<_>>();

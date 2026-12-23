@@ -15,13 +15,12 @@ Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are 
 
 ## Pure-view document
 
-`canvas.json` is version 3 only. Root fields: required `openflowCanvas: true`, `version: 3`, `id`, `name`, `layout`, and `nodes`; optional `aliases`. No other root fields are allowed. Version 2 documents and documents containing `group`, `ref`, or `parentNode` are refused.
+`canvas.json` is version 3 only. Root fields: required `openflowCanvas: true`, `version: 3`, `id`, `name`, `layout`, and `nodes`; optional `aliases`. No other root fields are allowed. Version 2 documents and documents containing `group`, `ref`, `previz`, or `parentNode` are refused.
 
 - `layout` is an object keyed by node ID. Each entry stores `position` (`x`, `y`), optional `size` (`width`, `height`), and optional `collapsed`; entries position generation cards.
 - `nodes` is an array of free-form canvas nodes only; each stores `id`, `type`, `position`, optional `size`, and `data`.
   - `media`: `data.src` (project media path), optional `data.label`.
   - `note`: `data.text` (canvas-local Markdown; not part of the semantic graph).
-  - `previz`: `data.src` (`scenes/<scene-id>/scene.json`), optional `data.name`.
 - Node IDs are unique across `layout` and `nodes`. The canvas stores no edges, viewport, selection, or generation recipes.
 - One XML file `nodes/<id>.xml` is one generation card, derived from its semantic node and paired with the `layout` entry keyed by the same ID. A generation node without a layout entry is auto-placed; stale layout entries are ignored by projection and pruned when the canvas is saved.
 - Creating a generation node writes its XML file; it appears as a card automatically, and moving it creates or updates its layout entry. Deleting a generation card trashes the node file and its results; deleting a free-form card removes it from `nodes`.
@@ -33,7 +32,7 @@ Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are 
 Prefer these semantic tools over hand-editing raw canvas JSON; the canvas file has no `ref` or `group` cards:
 
 - `getCanvas`: optional `canvasId`; returns the canvas `path`, identity, `nodeCount`, and `nodes` (id, type, x, y). Type `generation` marks derived generation cards.
-- `addCanvasNode`: adds one free-form card; required `id`, `nodeType` (`media`, `note`, or `previz`), and `data`; optional `canvasId`, `x`, `y`. Generation nodes are not accepted.
+- `addCanvasNode`: adds one free-form card; required `id`, `nodeType` (`media` or `note`), and `data`; optional `canvasId`, `x`, `y`. Generation nodes are not accepted.
 - `updateCanvasNode`: replaces the `data` of an existing free-form card; required `id`, `nodeType` (must match the existing node type), and `data`; optional `canvasId`.
 - `moveCanvasNodes`: takes `moves` (`[{id, x, y}]`) and optional `canvasId`; repositions free-form or generation cards, creating a layout entry for a generation card when needed.
 - `deleteCanvasNodes`: takes `ids` and optional `canvasId`; generation nodes are trashed with their results, free-form cards are removed from the canvas.

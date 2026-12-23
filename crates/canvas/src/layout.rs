@@ -26,7 +26,6 @@ pub enum SemanticNodeRole {
     EntityOther,
     Document,
     Media,
-    Previz,
     GenerationText,
     GenerationImage,
     GenerationVideo,
@@ -374,7 +373,6 @@ impl CanvasDocument {
 fn role_for_node_type(node_type: CanvasNodeType) -> SemanticNodeRole {
     match node_type {
         CanvasNodeType::Media => SemanticNodeRole::Media,
-        CanvasNodeType::Previz => SemanticNodeRole::Previz,
         CanvasNodeType::Note => SemanticNodeRole::Note,
     }
 }
@@ -750,7 +748,6 @@ fn image_like_role(role: SemanticNodeRole) -> bool {
         | SemanticNodeRole::Voice
         | SemanticNodeRole::EntityOther
         | SemanticNodeRole::Document
-        | SemanticNodeRole::Previz
         | SemanticNodeRole::GenerationText
         | SemanticNodeRole::GenerationVideo
         | SemanticNodeRole::GenerationAudio
@@ -772,10 +769,9 @@ fn shared_role_rank(role: SemanticNodeRole) -> u8 {
         SemanticNodeRole::Document => 8,
         SemanticNodeRole::GenerationText => 9,
         SemanticNodeRole::Note => 10,
-        SemanticNodeRole::Previz => 11,
-        SemanticNodeRole::Other => 12,
-        SemanticNodeRole::GenerationVideo => 13,
-        SemanticNodeRole::GenerationAudio => 14,
+        SemanticNodeRole::Other => 11,
+        SemanticNodeRole::GenerationVideo => 12,
+        SemanticNodeRole::GenerationAudio => 13,
     }
 }
 

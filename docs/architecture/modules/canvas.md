@@ -2,7 +2,7 @@
 
 > Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/canvas/`
 
-The canvas protocol is in [project-model](project-model.md#canvas-data-and-projection). Only version 3 canvases are accepted. Canvas files store a `layout` map for generation-node positions and free-form `media`, `note` and `previz` nodes. The project projects dependency lines from semantic references and owns transactions and undo. Project-local state stores viewport and selection. See [project-model](project-model.md#ai-migration-of-legacy-projects) for refusal and AI migration.
+The canvas protocol is in [project-model](project-model.md#canvas-data-and-projection). Only version 3 canvases are accepted. Canvas files store a `layout` map for generation-node positions and free-form `media` and `note` nodes. The project projects dependency lines from semantic references and owns transactions and undo. Project-local state stores viewport and selection. See [project-model](project-model.md#ai-migration-of-legacy-projects) for refusal and AI migration.
 
 ## Responsibilities
 
@@ -22,7 +22,7 @@ Use `git show master:<path>` to view the old behavior. Project files were genera
 | `apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue` | `applyCanvas` loads a file and avoids a write triggered by initialization. The view ignores the old `edge.interactionWidth` and `remote-videoNode.data.exportProgress`. `createCanvasFile` creates exclusively, and the empty viewport is `(0, 0, 1)`. |
 | `apps/web/src/pages/workspace/panels/canvas/index.vue`, `useCanvasHistory.ts`, `useMediaToolResults.ts` | `saveCanvas` writes the persistent graph and viewport, with 500 ms debounce; newer unsaved edits survive an older write completing. `getSnapshot` excludes unfinished media nodes and their edges. `capture`, `restore` and `onNodeDragStart/Stop` maintain 100 steps of structural history, one step per drag, and the viewport is saved separately. |
 | `apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts`, `selectionConnections.ts`, `components/selectionToolbar.vue` | `getSelectionRoots`, `getSelectionTree` and `getSelectionConnections` keep the semantics of selection roots, descendants and connections. `duplicateNodes` and `startDragCopy` create copies. |
-| `apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `index.vue`, `packages/nodeScaffold/src/values.ts`, `packages/nodeScaffold/src/nodeEvent.ts`, `packages/nodes/textNode/src/index.vue`, the legacy scene node's `index.vue`, `packages/nodes/frameAnalysisNode/src/index.vue` | `copyNodesToClipboard`, `readClipboardNodes`, `pasteClipboardNode` and `isNodeOutput` keep the token, the latest snapshot and the project restriction on relative media references. A node's `copy` event returns a data patch from the node's hook; both copying and creating a copy shallow-merge it into the node's `data`: the text node returns `textSnapshot` and clears `textPath`, Previz returns `trumanMapSnapshot` and clears `trumanMapPath`, and the shot analysis node returns `frameAnalysis`. An `undefined` in the patch means the key is deleted. |
+| `apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `index.vue`, `packages/nodeScaffold/src/values.ts`, `packages/nodeScaffold/src/nodeEvent.ts`, `packages/nodes/textNode/src/index.vue`, the legacy scene node's `index.vue`, `packages/nodes/frameAnalysisNode/src/index.vue` | `copyNodesToClipboard`, `readClipboardNodes`, `pasteClipboardNode` and `isNodeOutput` keep the token, the latest snapshot and the project restriction on relative media references. A node's `copy` event returns a data patch from the node's hook; both copying and creating a copy shallow-merge it into the node's `data`: the text node returns `textSnapshot` and clears `textPath`, and the shot analysis node returns `frameAnalysis`. An `undefined` in the patch means the key is deleted. |
 | `apps/web/src/pages/workspace/panels/canvas/canvasDrop.ts` | `getCanvasFileType`, `importCanvasSource` and `importCanvasFiles` distinguish the actual import type and add nodes only after the asset has been written successfully. Browser drag-and-drop conversion is replaced by `ui`, and in-application orchestration is done by `app`. |
 | `apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`, `arrangeSelection.ts` | `arrangeCanvas` projects edges between nodes and lays out components; `arrangeSelection` uses actual sizes and 80 px spacing and arranges by mode. Keep the geometry rules; coordinates may vary with the layout library. In the old version one arrangement was one history step; the `fitView` at the end of `arrangeCanvas` belongs to the viewport. |
 | `apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts`, `useCanvasTools.ts`, `packages/tools/canvas/src/runtime.ts` | `createCanvasQueries`, `projectValue` and `canvasSchemas` define queries, pagination, budgets and arguments; `moveNodes` and `renameNodes` validate every target first, and the name is written to `data.label`. Registration, permissions, switching and execution of canvas and node tools are handled by `app`. |
@@ -54,7 +54,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Layout coordinates are absolute. Only free-form `media`, `note` and `previz` nodes are accepted; `ref` nodes, version 2 documents, legacy canvases containing group nodes or parent links, unknown node types and duplicate IDs across layout and nodes are refused on open. The original bytes are kept when the document is unedited.
+[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Layout coordinates are absolute. Only free-form `media` and `note` nodes are accepted; `ref` nodes, version 2 documents, legacy canvases containing group nodes or parent links, unknown node types and duplicate IDs across layout and nodes are refused on open. The original bytes are kept when the document is unedited.
 
 ### Shared snapshot
 
@@ -85,7 +85,7 @@ The clipboard stores selected free-form view nodes, their layout entries, and th
 
 ### References and assets
 
-`media` points at an authorized project path; `note` stores canvas-local Markdown; `previz` points at a scene document. Layout entries can be created, moved, resized, collapsed and removed independently of the node list. Deleting a card is committed through the project transaction, and media reclamation is decided by `app` from the reference roots.
+`media` points at an authorized project path; `note` stores canvas-local Markdown. Layout entries can be created, moved, resized, collapsed and removed independently of the node list. Deleting a card is committed through the project transaction, and media reclamation is decided by `app` from the reference roots.
 
 ### Queries
 
@@ -350,7 +350,7 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 | Scenario | Acceptance |
 |---|---|
-| New format round trip | Reject version 2 documents and `ref` nodes safely; cover `media`, `note`, `previz`, layout entries and the viewport, reject legacy group nodes and parent links, and keep the original bytes when unedited. |
+| New format round trip | Reject version 2 documents and `ref` nodes safely; cover `media` and `note` nodes, layout entries and the viewport, reject legacy group nodes and parent links, and keep the original bytes when unedited. |
 | Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs. Cover reordered root keys, a truncated file header and a nested fake marker. |
 | Commands and patches | Batch commands take effect atomically, roll back on failure, a drag produces one patch, and a viewport-only change is saved separately; the project transaction applies patches in reverse. |
 | Clipboard and copying | Runtime field cleanup, paste position; `app` tests cross-project rejection, tokens and delete authorization. |

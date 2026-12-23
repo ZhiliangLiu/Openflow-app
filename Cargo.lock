@@ -6291,10 +6291,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
-name = "local-models"
-version = "0.1.0"
-
-[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8187,10 +8183,6 @@ dependencies = [
  "proc-macro2",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "previz"
-version = "0.1.0"
 
 [[package]]
 name = "proc-macro-crate"

@@ -79,4 +79,4 @@
 
 ---
 
-[上一章：第 6 章 AI 助手、技能与模板](06-ai-assistant-skills-and-templates.md) · [目录](README.md) · [下一章：第 8 章 白模预演](08-previz.md)
+[上一章：第 6 章 AI 助手、技能与模板](06-ai-assistant-skills-and-templates.md) · [目录](README.md) · [下一章：第 9 章 素材库与媒体查看器](09-assets-and-media-viewer.md)

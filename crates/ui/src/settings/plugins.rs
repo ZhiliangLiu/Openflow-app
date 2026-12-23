@@ -524,7 +524,6 @@ impl PluginsSettingsPage {
                         | AppStateEvent::PendingInteractionsUpdated
                         | AppStateEvent::ExternalChange { .. }
                         | AppStateEvent::CapabilitiesChanged
-                        | AppStateEvent::LocalModelsChanged
                         | AppStateEvent::UpdateChanged
                         | AppStateEvent::RepositoryChanged
                         | AppStateEvent::TrashChanged
@@ -1594,18 +1593,6 @@ impl PluginsSettingsPage {
                             t!("settings.plugins.not_available").into_owned(),
                         )
                         .id("settings-plugins-ffmpeg-status"),
-                    ),
-            )
-            .child(
-                SettingRow::new(t!("settings.plugins.local_models.title"))
-                    .description(t!("settings.plugins.local_models.description"))
-                    .divider(false)
-                    .control(
-                        StatusBadge::new(
-                            StatusTone::Neutral,
-                            t!("settings.plugins.not_available").into_owned(),
-                        )
-                        .id("settings-plugins-local-models-status"),
                     ),
             );
         let mut content = v_flex()

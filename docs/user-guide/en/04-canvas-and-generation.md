@@ -4,9 +4,9 @@ The Openflow Canvas is an infinite, pure-view visual workspace stored in `canvas
 
 ## Pure-View Canvas and Viewport Navigation
 
-`canvases/<canvas>/canvas.json` version 3 stores only the canvas identity, a `layout` map with positions (and optional sizes or collapsed state) for the canvas's generation-node cards, free-form canvas nodes (`media`, `note`, `previz`), and canvas view state. Generation cards are not stored in `canvas.json`: one file under `canvases/<canvas>/nodes/*.xml` is one generation card, and Openflow derives each card from that node file and pairs it with its layout entry (auto-placing a node that has no layout entry yet).
+`canvases/<canvas>/canvas.json` version 3 stores only the canvas identity, a `layout` map with positions (and optional sizes or collapsed state) for the canvas's generation-node cards, free-form canvas nodes (`media`, `note`), and canvas view state. Generation cards are not stored in `canvas.json`: one file under `canvases/<canvas>/nodes/*.xml` is one generation card, and Openflow derives each card from that node file and pairs it with its layout entry (auto-placing a node that has no layout entry yet).
 
-Deleting a canvas generation card (`Delete`/`Backspace` or context menu `Delete`) trashes that node file and its result files in one undoable transaction and removes the layout entry; it asks for confirmation when other references point at the node. Free-form `media`, `note` and `previz` cards are removed from the canvas file only. Deleting a card never deletes an entity or other library file; entities are deleted from the `Library` tab. Global Library entities (entity roots and variants) are not stored as cards; they appear in the derived reference rail described below. Document roots and sections are never derived as rail cards.
+Deleting a canvas generation card (`Delete`/`Backspace` or context menu `Delete`) trashes that node file and its result files in one undoable transaction and removes the layout entry; it asks for confirmation when other references point at the node. Free-form `media` and `note` cards are removed from the canvas file only. Deleting a card never deletes an entity or other library file; entities are deleted from the `Library` tab. Global Library entities (entity roots and variants) are not stored as cards; they appear in the derived reference rail described below. Document roots and sections are never derived as rail cards.
 
 ![Openflow Semantic Canvas](../assets/screenshots/en/semantic-canvas.png)
 
@@ -16,7 +16,7 @@ At desktop window widths the left and right side panels float over the full-widt
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it; generation cards, `Previz` cards, populated `Media` cards and derived reference-rail cards also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders and `Note` cards only select. `Shift`+click adds or removes a card from the selection; `Shift`+drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Select / Marquee | Click a card to select it; generation cards, populated `Media` cards and derived reference-rail cards also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders and `Note` cards only select. `Shift`+click adds or removes a card from the selection; `Shift`+drag across empty canvas space to marquee-select multiple cards (`N selected`). |
 | Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file; selecting without moving only changes the current session. |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file, or choose `Preview` from its context menu, to open the preview dialog over the canvas. Double-click stays preview, not rename. |
 | Pan | Drag empty canvas space, hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
@@ -52,7 +52,7 @@ Cards choose a layout from their on-screen size, which is their canvas size mult
 
 | Tier | Card content |
 | :--- | :--- |
-| Full | Up to two title lines, a thumbnail when present, and, on generation, reference-rail, and Previz cards, a metadata row with the localized node type and ID on the left and the state on the right when shown. Plain media and Note cards show no metadata row. |
+| Full | Up to two title lines, a thumbnail when present, and, on generation and reference-rail cards, a metadata row with the localized node type and ID on the left and the state on the right when shown. Plain media and Note cards show no metadata row. |
 | Compact | Up to two title lines, a thumbnail when present, and the state when shown. The type and ID metadata row is hidden. |
 | Minimal | Type icon and up to two title lines. A generation or reference card with an image thumbnail shows it with the title as an overlay; plain media cards keep their media surface without text. A state dot appears on the icon or preview when shown. |
 | Glyph | A neutral block with a type icon, or the thumbnail for an image card. No text is drawn; a state dot appears when shown. |
@@ -67,12 +67,11 @@ A plain media card's display name (label) is used consistently in the card title
 
 ### Card Details in the Inspector
 
-Single-clicking a card selects it and opens the right-panel `Inspector` when it is closed for generation cards, `Previz` cards, populated `Media` cards and derived reference-rail cards:
+Single-clicking a card selects it and opens the right-panel `Inspector` when it is closed for generation cards, populated `Media` cards and derived reference-rail cards:
 
 - `Generation card`: opens that generation node's recipe editor (prompt, inputs, model parameters, candidates and identity). Deleting it from the canvas trashes the node file and its results.
 - `Reference-rail card`: opens the entity or variant in the `Inspector` with its usual editing fields.
 - `Media`: an always-visible editable display name in the header (press `Enter` or leave the field to save, `Escape` to cancel, and leave it empty to restore the default file name), a preview thumbnail (click it to open the same preview dialog as a double-click), with any generated prompt next to it, followed by file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
-- `Previz`: the scene name and source path, together with the `Scene editing is not available yet.` notice.
 
 Every Inspector mode has `Locate on Canvas` in its sticky header. It switches the center panel to the canvas when needed, pans smoothly to the card, selects and raises it, and focuses the canvas. Inspecting a variant locates its reference-rail card; inspecting a generation node locates its generation card when it is on the active canvas. When the object is not on the active canvas, a brief message appears and the view stays where it is.
 - `Note`: selection only.
@@ -106,7 +105,6 @@ Dropping image, video, or audio files from your OS onto the canvas still imports
 | Generation cards | One `canvases/<canvas>/nodes/*.xml` file is one card for a `Text generation`, `Image`, `Video` or `Audio` generation node. Position and optional size live in the canvas `layout` map; deleting the card trashes the node file and its results. |
 | `Media` | Plain `Image node`, `Video node`, and `Audio node` cards that reference one-off assets without creating entity variants. Empty placeholders show a zoom-scaled dashed drop area with a kind-specific prompt (`Drop or click to add image`, `Drop or click to add video`, or `Drop or click to add audio`) and a compact `Choose file…` chip; drop a matching file onto the card or click anywhere on the drop area to pick one. Populated image cards show their thumbnail with `Contain` framing, a subtle inner hairline border, no text overlay, and an aspect ratio adapted to the image. Populated video cards show a dark cinema-toned backdrop with a centered circular Play badge and a bottom-right format pill; populated audio cards use a compact horizontal `3.2:1` strip with a circular Play badge, a static waveform, and a right-aligned format tag. The card title uses the display name (label), falling back to the file name. Double-click, right-click `Preview`, or the inspector preview opens the preview dialog. The context menu also offers `Copy reference`, `Replace file…` or `Choose file…`, `Rename…`, and `Delete`; press `F2` with the card selected to rename inline. |
 | `Note` | Freeform canvas sticky note for director remarks, checklists, or section callouts. |
-| `Previz` | Scene/previz card on the canvas for blocking and shot layout (full interactive scene editing on the card is not yet available). |
 | `Text generation` | Generates text (scripts, shot breakdowns, prompt expansions) using a configured text provider and model. |
 | `Image generation` | Generates still images (portraits, turnarounds, keyframes, concept art) from prompts and visual input slots. |
 | `Video generation` | Generates video clips from prompts, start/end frames, reference images, control maps, or reference audio/video. |
@@ -380,7 +378,7 @@ Right-click any canvas card or multi-selection to open the **node context menu**
 - `Copy address`: Copies the `@{...}` semantic reference address(es) to your clipboard.
 - `Arrange`: Opens `Smart arrange`, `Arrange horizontally`, `Arrange vertically`, and `Arrange in grid` for the selected cards.
 - Plain media node actions: `Preview` (when populated), `Copy reference` (copies the canonical `@{media:...}` reference and shows a toast), `Replace file…` or `Choose file…`, `Rename…` (`F2` with the card selected), and `Delete`.
-- `Delete`: For a single generation node card, opens a destructive confirmation showing the node's display name and reference count when references exist; confirming trashes the node file and its results and leaves an `Undo` toast. When no references exist it deletes directly. For a free-form `Media`, `Note` or `Previz` card, `Delete` removes the card from the canvas file.
+- `Delete`: For a single generation node card, opens a destructive confirmation showing the node's display name and reference count when references exist; confirming trashes the node file and its results and leaves an `Undo` toast. When no references exist it deletes directly. For a free-form `Media` or `Note` card, `Delete` removes the card from the canvas file.
 
 ![Canvas Node Context Menu](../assets/screenshots/en/canvas-node-context-menu.png)
 

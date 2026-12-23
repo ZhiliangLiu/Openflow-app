@@ -438,7 +438,6 @@ enum FixtureState {
     SemanticInspectorGeneration,
     SemanticTitleCardInspector,
     SemanticMediaInspector,
-    SemanticSceneInspector,
     SemanticCanvas,
     CanvasArrangeSpine,
     CanvasCandidateStrip,
@@ -495,7 +494,6 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
             | FixtureState::SemanticInspectorGeneration
             | FixtureState::SemanticTitleCardInspector
             | FixtureState::SemanticMediaInspector
-            | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
             | FixtureState::CanvasArrangeSpine
             | FixtureState::CanvasCandidateStrip
@@ -547,7 +545,6 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticInspectorGeneration
         | FixtureState::SemanticTitleCardInspector
         | FixtureState::SemanticMediaInspector
-        | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
         | FixtureState::CanvasArrangeSpine
         | FixtureState::CanvasCandidateStrip
@@ -601,13 +598,6 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         route: Route::Plugins,
         slug: "plugins",
         aliases: &[],
-        fixture: FixtureState::Plain,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Previz,
-        slug: "previz",
-        aliases: &["previs"],
         fixture: FixtureState::Plain,
         window_height: None,
     },
@@ -787,13 +777,6 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-media-inspector",
         aliases: &[],
         fixture: FixtureState::SemanticMediaInspector,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "semantic-scene-inspector",
-        aliases: &[],
-        fixture: FixtureState::SemanticSceneInspector,
         window_height: None,
     },
     RouteSpec {
@@ -1187,7 +1170,6 @@ fn route_slug(route: Route) -> String {
         Route::Projects => "projects".to_owned(),
         Route::Assets => "assets".to_owned(),
         Route::Plugins => "plugins".to_owned(),
-        Route::Previz => "previz".to_owned(),
         Route::Workspace => "workspace".to_owned(),
         Route::Settings(section) => format!("settings-{}", settings_section_slug(section)),
     }
@@ -2993,7 +2975,6 @@ fn snapshot_fixture_fits_canvas(fixture: FixtureState) -> bool {
             | FixtureState::SemanticInspector
             | FixtureState::SemanticInspectorGeneration
             | FixtureState::SemanticMediaInspector
-            | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticGeneration
     )
 }
@@ -4128,18 +4109,6 @@ fn capture_route_inner(
                                     node: "snapshot-media".to_owned(),
                                     title: "linxiao-portrait.png".to_owned(),
                                     path: "media/imports/linxiao-portrait.png".to_owned(),
-                                },
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    FixtureState::SemanticSceneInspector => {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.open_inspector_target(
-                                SemanticInspectorTarget::Scene {
-                                    title: "雨夜客栈".to_owned(),
-                                    src: "scenes/inn/scene.json".to_owned(),
                                 },
                                 window,
                                 cx,
@@ -6065,7 +6034,7 @@ mod tests {
         let parsed = parse_arguments([
             "--out=/tmp/snap".to_owned(),
             "--routes".to_owned(),
-            "home,projects,previz,settings-text-models".to_owned(),
+            "home,projects,assets,settings-text-models".to_owned(),
             "--overlays".to_owned(),
             "new-project,canvas_context_menu".to_owned(),
             "--modes".to_owned(),
@@ -6085,7 +6054,7 @@ mod tests {
                 vec![
                     Route::Home,
                     Route::Projects,
-                    Route::Previz,
+                    Route::Assets,
                     Route::Settings(SettingsSection::TextModels),
                 ]
             );
@@ -6396,7 +6365,6 @@ mod tests {
             FixtureState::SemanticInspector,
             FixtureState::SemanticInspectorGeneration,
             FixtureState::SemanticMediaInspector,
-            FixtureState::SemanticSceneInspector,
             FixtureState::SemanticGeneration,
         ] {
             assert!(snapshot_fixture_fits_canvas(fixture));

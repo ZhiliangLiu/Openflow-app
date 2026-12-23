@@ -1,6 +1,6 @@
 pub mod connectors;
 pub mod logs;
-pub mod media_and_local_models;
+pub mod media;
 pub mod models;
 pub mod plugins;
 pub mod shell_and_general;

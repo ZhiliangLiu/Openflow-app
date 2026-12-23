@@ -14,18 +14,12 @@ shell.sidebar.assets:
 shell.sidebar.plugins:
   en: 'Plugins'
   zh-CN: '插件'
-shell.sidebar.previz:
-  en: 'Previz'
-  zh-CN: '白模预演'
 shell.sidebar.recent:
   en: 'Recent'
   zh-CN: '最近打开'
 shell.sidebar.local_workspace:
   en: 'Local workspace'
   zh-CN: '本地工作区'
-shell.sidebar.local_model_disabled:
-  en: 'Local model · Off'
-  zh-CN: '本地模型 · 未启用'
 shell.sidebar.collapse:
   en: 'Collapse sidebar'
   zh-CN: '收起侧栏'

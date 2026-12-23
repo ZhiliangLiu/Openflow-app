@@ -3,7 +3,7 @@ use crate::common;
 use app::{
     AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData,
     MediaContent, MediaNodeKind, MentionCandidateRef, MentionQuery, MentionScope,
-    NewSemanticProject, NodeLayout, NoteContent, Point, PrevizContent, ProjectLocation, Protocol,
+    NewSemanticProject, NodeLayout, NoteContent, Point, ProjectLocation, Protocol,
     SemanticCanvasEdit, SettingsPatch, ViewPatch,
 };
 use types::CancellationToken;
@@ -35,14 +35,6 @@ fn placeholder_node(id: &str, kind: MediaNodeKind, x: f64, y: f64) -> CanvasNode
     CanvasNode::new(
         app::NodeId::parse(id).expect("node id"),
         CanvasNodeData::Media(MediaContent::placeholder(kind)),
-        Point::new(x, y).expect("point"),
-    )
-}
-
-fn previz_node(id: &str, src: &str, x: f64, y: f64) -> CanvasNode {
-    CanvasNode::new(
-        app::NodeId::parse(id).expect("node id"),
-        CanvasNodeData::Previz(PrevizContent::new(src.to_owned()).expect("scene src")),
         Point::new(x, y).expect("point"),
     )
 }
@@ -230,7 +222,6 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         media_node("archive", "media/archive.xyz", 200.0, 0.0),
         note_node("note", "hello", 300.0, 0.0),
         note_node("empty-note", "", 400.0, 0.0),
-        previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
         placeholder_node("placeholder", MediaNodeKind::Video, 800.0, 0.0),
     ];
     let mut edit = SemanticCanvasEdit::new(canvas.clone()).expected_revision(view.revision().clone());
@@ -262,11 +253,6 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         ),
         ("note", "STRING", serde_json::json!("hello")),
         ("empty-note", "STRING", serde_json::json!("")),
-        (
-            "previz",
-            "FILE",
-            serde_json::json!({"url": "scenes/intro/scene.json", "mimeType": "application/json"}),
-        ),
     ];
     for (id, data_type, value) in expected {
         let mention = handle

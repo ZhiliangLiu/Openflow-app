@@ -189,7 +189,7 @@ External strings are validated through `parse` or JSON deserialization, and both
 
 | Test name | Assertions |
 |---|---|
-| `codes_accept_two_lowercase_segments` | Both types accept `workspace.path_outside_root`, `local_models.downloading`, `a.b`, `a1_.b2_` and a valid code of exactly 96 bytes. |
+| `codes_accept_two_lowercase_segments` | Both types accept `workspace.path_outside_root`, `media.downloading`, `a.b`, `a1_.b2_` and a valid code of exactly 96 bytes. |
 | `codes_reject_invalid_shapes` | An empty string → `Empty`; 97 bytes → `TooLong`; `agent`, `a.b.c` → `SegmentCount`; `agent.`, `.agent`, `Agent.x`, `agent.x y`, `agent-x.y`, `1agent.x`, `agent._x` → `InvalidSegment`. |
 | `static_and_parsed_codes_are_equal_and_hash_equal` | `ErrorCode::from_static("a.b")` equals `ErrorCode::parse("a.b")`, and a `HashSet` contains only one entry. |
 | `code_errors_do_not_echo_input` | After failing to parse `PRIVATE_MARKER`, the error text contains no such marker. |
@@ -298,7 +298,6 @@ External strings are validated through `parse` or JSON deserialization, and both
   - The `as f64` conversion loses precision when `u64` is very large but does not panic, which is acceptable here. `clippy::cast_precision_loss` is not in the default lints and needs no handling.
   - Deriving `Clone` and `Debug` on `TaskEvent` requires `Output: Clone` and `Output: Debug`, which is the intended conditional implementation; do not hand-write it to remove the bounds. `Debug` outputs `Output` and is only for tests and in-process diagnostics and must never be written to logs.
   - The match in `map_output` must list all seven variants exhaustively. Because `#[non_exhaustive]` only affects outside the crate, exhaustive matching inside the crate needs no wildcard branch.
-  - Use `git show master:apps/server/src/utils/localModel/video/processing.ts` to check the path where `processVideo` calls `onProgress(completed + fraction, total)`. When `total > 0`, consumers divide that numerator by `total` before passing it to `with_fraction`, preserving intra-frame changes. When `total == 0`, report only the known complete frame count, keeping the fraction and total unknown.
   - Logging: none. i18n: `StageCode` is mapped by `ui` to `task.stage.<code>`; this crate defines no stage codes.
 - **Tests** (`task.rs` unit tests)
 

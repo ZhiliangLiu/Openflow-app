@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`media` owns local media probing, playback and processing. This document delivers the decoding, waveform, compatible preview, media tools and frame analysis needed by [UI-22](ui.md#ui-22-videoaudio-playback-c6-and-media-built-in-nodes-video--audio--frame-analysis), plus the preview video encoding used by UI-25. Contracts, limits and security boundaries are in the [media module specification](../../architecture/modules/media.md); calling and artifact publication are handled by the [app assembly](app.md).
+`media` owns local media probing, playback and processing. This document delivers the decoding, waveform, compatible preview, media tools and frame analysis needed by [UI-22](ui.md#ui-22-videoaudio-playback-c6-and-media-built-in-nodes-video--audio--frame-analysis). Contracts, limits and security boundaries are in the [media module specification](../../architecture/modules/media.md); calling and artifact publication are handled by the [app assembly](app.md).
 
 ## 2. Implementer rules
 
@@ -15,9 +15,9 @@
 | Wave | Task | Prerequisite |
 |---|---|---|
 | 1 | M1 input validation, probing and compatible preview | None |
-| 2 | M2 playback and waveform, M3 typed tools and frame analysis, M4 preview video encoding; these may run in parallel | M1 |
+| 2 | M2 playback and waveform, M3 typed tools and frame analysis; these may run in parallel | M1 |
 
-M1 owns the manifest, the lock file, the crate root and the contract files, declares them in the first wave, and pre-creates compilable playback and tool stubs. M2–M4 each fill their own implementation and test files; after merging, the module owner runs §7. The root lock file is synced serially with other crates being implemented at the same time.
+M1 owns the manifest, the lock file, the crate root and the contract files, declares them in the first wave, and pre-creates compilable playback and tool stubs. M2–M3 each fill their own implementation and test files; after merging, the module owner runs §7. The root lock file is synced serially with other crates being implemented at the same time.
 
 ## 4. Final file tree
 
@@ -28,12 +28,10 @@ M1 owns the manifest, the lock file, the crate root and the contract files, decl
 | `crates/media/src/ffmpeg.rs` | M1, fixed argument construction, authorized input limits, executor, probing and compatible preview |
 | `crates/media/src/playback.rs` | Stub created by M1, filled by M2: playback, audio devices, state subscription, waveform |
 | `crates/media/src/tools.rs`, `crates/media/src/scene_detection.rs` | Stubs created by M1, filled by M3: processing tools, shot analysis and reports |
-| `crates/media/src/video_export.rs` | Stub created by M1, filled by M4: preview RGBA video encoding |
 | `crates/media/tests/fixtures/generate.sh` | M1, generates reproducible media fixtures with the local FFmpeg |
 | `crates/media/tests/ffmpeg.rs` | M1, self-contained probing, preview, limit and cancellation tests |
 | `crates/media/tests/playback.rs` | M2, synthetic media and virtual playback clock cases |
 | `crates/media/tests/tools.rs` | M3, argument mapping, artifact verification and shot report compatibility |
-| `crates/media/tests/video_export.rs` | M4, preview stream encoding, order verification and cancellation |
 
 ## 5. Data flow
 
@@ -41,7 +39,6 @@ M1 owns the manifest, the lock file, the crate root and the contract files, decl
 app leases the input snapshot → media safety probe → player → latest snapshot → app → UI
                                                      ├─ waveform → normalized peaks
                                                      └─ processing tools → staging artifacts and report → app verifies and publishes
-previz → app controlled frame stream → media encoder → MP4 staging artifact → app publishes
 ```
 
 ## 6. Tasks
@@ -50,8 +47,8 @@ previz → app controlled frame stream → media encoder → MP4 staging artifac
 
 - **Purpose** Establish one FFmpeg input policy for both the player and the tools, verify media size, format and output, and only then deliver results to the host.
 - **Prerequisites** Read `createPreview` and `acquirePreview` in `master:apps/server/src/utils/media/preview.ts`, and keep the preview concurrency, wait deadline, protocol and container constraints, encoding and output limits. Compare with the existing `process-wrap` wiring for Unix process groups and the Windows Job Object in `crates/connectors/src/browser.rs`.
-- **Files** Modify `Cargo.lock` and `crates/media/Cargo.toml` (add `process-wrap 11.0.0`, `crossbeam-queue 0.3.14`, Tokio, Serde/JSON and `cpal 0.18.2`, all consistent with the existing lock file; reuse the existing `tempfile` version for private intermediate directories); modify `crates/media/src/{media,contracts}.rs` (module declarations, contracts); create `crates/media/src/ffmpeg.rs` and the entry stubs for later tasks in `crates/media/src/{playback,tools,scene_detection,video_export}.rs`; create `crates/media/tests/ffmpeg.rs` and `crates/media/tests/fixtures/generate.sh`.
-- **Interfaces** Implement `MediaConfig`, `MediaEngine::{new,probe,preview}`, `MediaTask::{id,next}`, `MediaSource`, `MediaInfo`, `PreviewKind` and `PreviewOutput` from the [media specification's public API](../../architecture/modules/media.md#provided). M1 writes every public type, builder and method signature that M2–M4 depend on; methods that are not filled in yet return a typed unavailable error, and a successful empty result is forbidden. The internal entry `pub(crate) async fn player_input(&self, source: &MediaSource, cancel: &CancellationToken) -> Result<LocalInput, MediaError>` used by M2/M3 validates the input and holds the file lease. The internal `LocalInput` exposes only the checked input path and fixed demuxer arguments, and probing, preview, decoding and export all start through the same `ffmpeg.rs` child-process wrapper.
+- **Files** Modify `Cargo.lock` and `crates/media/Cargo.toml` (add `process-wrap 11.0.0`, `crossbeam-queue 0.3.14`, Tokio, Serde/JSON and `cpal 0.18.2`, all consistent with the existing lock file; reuse the existing `tempfile` version for private intermediate directories); modify `crates/media/src/{media,contracts}.rs` (module declarations, contracts); create `crates/media/src/ffmpeg.rs` and the entry stubs for later tasks in `crates/media/src/{playback,tools,scene_detection}.rs`; create `crates/media/tests/ffmpeg.rs` and `crates/media/tests/fixtures/generate.sh`.
+- **Interfaces** Implement `MediaConfig`, `MediaEngine::{new,probe,preview}`, `MediaTask::{id,next}`, `MediaSource`, `MediaInfo`, `PreviewKind` and `PreviewOutput` from the [media specification's public API](../../architecture/modules/media.md#provided). M1 writes every public type, builder and method signature that M2–M3 depend on; methods that are not filled in yet return a typed unavailable error, and a successful empty result is forbidden. The internal entry `pub(crate) async fn player_input(&self, source: &MediaSource, cancel: &CancellationToken) -> Result<LocalInput, MediaError>` used by M2/M3 validates the input and holds the file lease. The internal `LocalInput` exposes only the checked input path and fixed demuxer arguments, and probing, preview, decoding and export all start through the same `ffmpeg.rs` child-process wrapper.
 - **Steps**
   1. Define the stable error conversions and types in `contracts.rs`; check cancellation first at the entry points. Resolve the required dependencies with `crates/media/Cargo.toml`.
   2. Reuse the per-platform `process-wrap` safety modes in `ffmpeg.rs`. Apply one check for format, size, MOV external references and read deadlines to allowed inputs. Use fixed paths inside an exclusive directory and never concatenate command lines. When a task is cancelled, kill the process tree, then wait for exit, pipe closure and staging release.
@@ -94,22 +91,6 @@ previz → app controlled frame stream → media encoder → MP4 staging artifac
 - **i18n** No business copy. UI-22 maps `media.probing`, `media.analyzing`, `media.exporting` and `media.transcoding`, plus invalid argument, decoding and encoding errors.
 - **Tests** `tools.rs` uses synthetic input to verify current/first/last frame, audio extraction, splitting, trimming, speed change, color adjustment, timing correction, shot detection and multi-artifact reports. Cover type/range rejection, compatibility of old report byte fields, audio-only requests, missing audio tracks, cancellation, output limits and that source data is not overwritten.
 - **Completion criteria** `cargo test -p media --test tools --locked` succeeds, including real local FFmpeg execution and assertions on reproducible output.
-
-### M4 Preview video encoding
-
-- **Purpose** Provide a verifiable frame-by-frame MP4 encoding interface for [Previz video export](../../architecture/modules/previz.md#export).
-- **Prerequisites** M1, reusing the verified FFmpeg process wrapper and probing. Read `previsFps` and `renderProgramVideos` in the legacy scene node's export rendering and `getFilmSize` in its camera document on `master`; keep 24 fps, the frame aspect, the long edge and even dimensions.
-- **Files** Fill `crates/media/src/video_export.rs`; create `crates/media/tests/video_export.rs`.
-- **Interfaces** Implement `MediaEngine::encode_rgba_video` from [preview video encoding](../../architecture/modules/media.md#previz-video-encoding), consume frames one by one through `RgbaVideoFrames` and return one `MediaArtifact`.
-- **Steps**
-  1. In `video_export.rs`, validate the frame aspect, the exclusive staging directory and cancellation. The encoder always uses raw RGBA input, 24 fps, H.264, `yuv420p` and `faststart`, and the output carries no audio track.
-  2. Validate the sequence number and length of every frame, and read the next frame only after the current one has been written. Wait for a clean terminal state and a successful encoder exit within a bounded time, then verify the artifact's frame rate, frame count and dimensions with FFprobe.
-  3. On cancellation or failure, close the pipes and kill the process tree; the caller finishes cleanup of the directory. Return the staging file only after verification passes.
-- **Caveats and pitfalls** EOF must be confirmed as a successful terminal state through the adapter. Portrait and 4:3 aspects must not reuse a fixed 1920×1080 sequence. Accept only composed pixels, with no external file or network input.
-- **Logging** Log dimensions, frame count, duration and error code; never log any frame's pixels or file paths.
-- **i18n** Reuse the stable codes for missing FFmpeg, encoding failure, limits and cancellation; UI-25 maps them.
-- **Tests** Export a short sequence with a bounded fake frame source and the local FFmpeg, and verify MP4, 24 fps, dimensions, frame count and order. Cover the source disconnecting early, frame number jumps, invalid pixel length, an empty sequence and cancellation.
-- **Completion criteria** `cargo test -p media --test video_export --locked` succeeds and the tests actually run FFmpeg.
 
 ## 7. Final acceptance
 

@@ -39,9 +39,8 @@ The Global Sidebar sits on the left edge of the window and provides top-level na
 | `Projects` | Opens the full Projects directory to create, open, filter, sort, rename, export, relocate, or remove recent projects. |
 | `Assets` | Opens the Asset library to browse and manage media belonging to the active project. |
 | `Plugins` | Opens the Plugins directory to install, enable, inspect permissions for, or uninstall extensions (including plugin-provided media providers and canvas node actions). |
-| `Previz` | Displays the standalone `Previz` view with `Aspect ratio` and `Duration` controls; standalone previz generation is not yet enabled. |
 | `Recent` | Lists recently opened projects for one-click switching. |
-| `Local workspace` / `Local model · Off` | Status footer indicating local workspace mode and that local model execution is currently disabled. |
+| `Local workspace` | Status footer indicating local workspace mode. |
 | `Settings` | Opens application settings (`Cmd/Ctrl+,`) for appearance, language, text and media providers, connectors, and logs. |
 
 Use `F6` and `Shift+F6` to cycle keyboard focus forward and backward across major application regions.

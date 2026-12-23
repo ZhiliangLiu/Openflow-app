@@ -59,7 +59,7 @@ fn identifiers_and_codes_round_trip_as_strings() {
     assert_string_round_trip(RunId::parse("423a8e7c-fe86-4fa2-afe6-350d64aff801").unwrap());
     assert_string_round_trip(ErrorId::parse("423a8e7c-fe86-4fa2-afe6-350d64aff801").unwrap());
     assert_string_round_trip(ErrorCode::parse("workspace.path_outside_root").unwrap());
-    assert_string_round_trip(StageCode::parse("local_models.downloading").unwrap());
+    assert_string_round_trip(StageCode::parse("media.downloading").unwrap());
 
     assert!(serde_json::from_str::<SessionId>("\"chat.jsonl\"").is_err());
     assert!(serde_json::from_str::<ErrorCode>("\"Bad\"").is_err());

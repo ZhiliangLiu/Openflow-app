@@ -154,12 +154,6 @@ chapter = "03-semantic-library-and-entities.md"
 shows = "Workspace 右面板 Inspector（媒体/实体参考视图）：展示导入的媒体参考图、元信息与绑定详情。"
 
 [[screenshot]]
-id = "semantic-scene-inspector"
-route = "semantic-scene-inspector"
-chapter = "03-semantic-library-and-entities.md"
-shows = "Workspace 右面板 Inspector（场景检查器视图）：展示场景名称、源路径与暂不可编辑提示。"
-
-[[screenshot]]
 id = "semantic-canvas"
 route = "semantic-canvas"
 chapter = "04-canvas-and-generation.md"
@@ -284,12 +278,6 @@ id = "templates-tab-preview"
 route = "templates-tab-preview"
 chapter = "06-ai-assistant-skills-and-templates.md"
 shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，预览头部显示内置本地化名称、说明以及 Drafting、Built-in 标签，隐藏路径、Reveal 与刷新控件；正文可选中并可在面板内滚动，底部固定 Copy & edit locally 与主按钮 Attach to chat。"
-
-[[screenshot]]
-id = "previz-view"
-route = "previz"
-chapter = "08-previz.md"
-shows = "Previz 路由：大幅空预览画布（图标、暂无预览与说明）、不可用提示、只读的 Aspect ratio（16:9）与 Duration（Auto）摘要。"
 
 [[screenshot]]
 id = "assets-library"

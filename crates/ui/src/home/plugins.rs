@@ -104,7 +104,6 @@ impl PluginsView {
                     | AppStateEvent::PendingInteractionsUpdated
                     | AppStateEvent::ExternalChange { .. }
                     | AppStateEvent::CapabilitiesChanged
-                    | AppStateEvent::LocalModelsChanged
                     | AppStateEvent::SettingsChanged
                     | AppStateEvent::UpdateChanged
                     | AppStateEvent::RepositoryChanged

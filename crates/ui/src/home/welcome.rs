@@ -220,7 +220,6 @@ impl WelcomeView {
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
-                | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::PluginsChanged

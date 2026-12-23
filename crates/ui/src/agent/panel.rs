@@ -1979,7 +1979,6 @@ impl AgentPanel {
                     | AppStateEvent::TasksUpdated
                     | AppStateEvent::ExternalChange { .. }
                     | AppStateEvent::CapabilitiesChanged
-                    | AppStateEvent::LocalModelsChanged
                     | AppStateEvent::RepositoryChanged
                     | AppStateEvent::TrashChanged
                     | AppStateEvent::PluginNodeStatusChanged { .. }

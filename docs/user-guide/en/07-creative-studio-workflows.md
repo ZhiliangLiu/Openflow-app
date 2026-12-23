@@ -79,4 +79,4 @@ If the current canvas has no video generation nodes, the panel shows the empty s
 
 ---
 
-**Navigation:** [Previous: AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md) · [Index](README.md) · [Next: Previz](08-previz.md)
+**Navigation:** [Previous: AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md) · [Index](README.md) · [Next: Assets and Media Viewer](09-assets-and-media-viewer.md)

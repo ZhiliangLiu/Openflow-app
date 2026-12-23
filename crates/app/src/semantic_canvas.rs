@@ -2266,9 +2266,6 @@ impl AppHandle {
                 let source_workspace = Workspace::new(source_root);
                 for node in clipboard.nodes() {
                     let data = match node.data() {
-                        CanvasNodeData::Previz(_) => {
-                            return Err(app_error("app.clipboard_project_mismatch"));
-                        }
                         CanvasNodeData::Note(_) => node.data().clone(),
                         CanvasNodeData::Media(media) if media.is_empty() => {
                             let mut media_content = MediaContent::placeholder(media.inferred_kind());

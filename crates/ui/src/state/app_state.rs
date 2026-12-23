@@ -12,14 +12,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, SharedString};
 use theme::MotionTokens;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LocalModelSummary {
-    Disabled,
-    Idle,
-    Running,
-    Downloading { percent: u8 },
-}
-
 #[derive(Clone, Debug)]
 pub enum PluginAvailability {
     Loading,
@@ -43,7 +35,6 @@ pub enum AppStateEvent {
         change: Option<ExternalFileChange>,
     },
     CapabilitiesChanged,
-    LocalModelsChanged,
     SettingsChanged,
     UpdateChanged,
     RepositoryChanged,
@@ -174,8 +165,6 @@ pub struct AppState {
     approvals: Vec<PendingApproval>,
     questions: Vec<PendingQuestion>,
     document_saves: HashMap<app::DocumentId, app::DocumentSaveState>,
-    local_model: LocalModelSummary,
-    asr_ready: bool,
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     semantic_candidates: HashMap<app::NodeKey, Vec<app::CandidateTake>>,
     active_generation_tasks: HashMap<app::SymbolId, app::TaskId>,
@@ -226,8 +215,6 @@ impl AppState {
                 .iter()
                 .map(|save| (*save.document(), save.clone()))
                 .collect(),
-            local_model: LocalModelSummary::Disabled,
-            asr_ready: false,
             semantic_snapshot: handle.semantic_snapshot().ok(),
             semantic_candidates: HashMap::new(),
             active_generation_tasks: HashMap::new(),
@@ -925,14 +912,6 @@ impl AppState {
         document: &app::DocumentId,
     ) -> Option<&app::DocumentSaveState> {
         self.document_saves.get(document)
-    }
-
-    pub fn local_model_status(&self) -> &LocalModelSummary {
-        &self.local_model
-    }
-
-    pub fn is_asr_ready(&self) -> bool {
-        self.asr_ready
     }
 
     pub fn resync_count(&self) -> u64 {
