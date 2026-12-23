@@ -516,6 +516,20 @@ impl PluginAuditStore {
         }
     }
 
+    pub fn session_truncated(&self, session_id: &str) -> bool {
+        if validate_component(session_id, "session_id").is_err() {
+            log_unavailable("invalid_session_id");
+            return false;
+        }
+        let state_arc = self.state_for(session_id);
+        let state = lock_session_state(&state_arc);
+        if state.truncated {
+            return true;
+        }
+        let session_dir = self.inner.session_dir_unchecked(session_id);
+        read_index(&session_dir.join(INDEX_FILE)).is_some_and(|index| index.truncated)
+    }
+
     pub fn read_events(&self, session_id: &str) -> Vec<PluginAuditRecord> {
         if validate_component(session_id, "session_id").is_err() {
             log_unavailable("invalid_session_id");

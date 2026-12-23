@@ -44,9 +44,10 @@ pub use connectors::{
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use plugins::{
-    AssistantContribution, ContributionState, PackageDigest, PluginId, UiAlignment, UiButtonVariant,
-    UiContent, UiEvent, UiEventKind,
-    UiEventValue, UiId, UiNode, UiSnapshot, UiSpacing, UiTone, UiTree,
+    AssistantContribution, AssistantSurfaceSlot, ContentSelection, ContributionState, PackageDigest,
+    PluginId, PolicyChange, PolicyKey, RunScope, RuntimeLimits, SurfaceRequest, UiAlignment,
+    UiButtonVariant, UiContent, UiEvent, UiEventKind, UiEventValue, UiId, UiNode, UiSnapshot,
+    UiSpacing, UiTone, UiTree,
 };
 pub use project_model::{
     AudioMode, CompileMode, CompilePlan, CompileResult, CreativeDefaults, Diagnostic, EntityKind,
@@ -835,6 +836,24 @@ pub struct PluginPolicyConfirmChange {
     pub old_value: u64,
     pub new_value: u64,
     pub hard_limit: u64,
+}
+
+impl PluginPolicyConfirmChange {
+    pub fn key(&self) -> plugins::PolicyKey {
+        self.key
+    }
+
+    pub fn old_value(&self) -> u64 {
+        self.old_value
+    }
+
+    pub fn new_value(&self) -> u64 {
+        self.new_value
+    }
+
+    pub fn hard_limit(&self) -> u64 {
+        self.hard_limit
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -5041,7 +5060,7 @@ impl PluginAssistantHookStatus {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PluginAssistantPolicyView {
     retry_enabled: bool,
@@ -5082,7 +5101,7 @@ impl PluginAssistantPolicyView {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PluginAssistantSurfaceSummary {
     surface_id: String,
@@ -5248,7 +5267,7 @@ impl PluginAssistantView {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssistantSurfaceDescriptor {
     pub plugin_id: String,
     pub plugin_name: String,
@@ -5256,6 +5275,36 @@ pub struct AssistantSurfaceDescriptor {
     pub slot: plugins::AssistantSurfaceSlot,
     pub title: String,
     pub scopes: Vec<plugins::RunScope>,
+}
+
+impl AssistantSurfaceDescriptor {
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    pub fn plugin_name(&self) -> &str {
+        &self.plugin_name
+    }
+
+    pub fn surface_id(&self) -> &str {
+        &self.surface_id
+    }
+
+    pub fn id(&self) -> &str {
+        &self.surface_id
+    }
+
+    pub fn slot(&self) -> plugins::AssistantSurfaceSlot {
+        self.slot
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn scopes(&self) -> &[plugins::RunScope] {
+        &self.scopes
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -5266,6 +5315,32 @@ pub struct AssistantSurfaceView {
     pub tree: Option<plugins::UiTree>,
     pub busy: bool,
     pub error: Option<String>,
+}
+
+impl AssistantSurfaceView {
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    pub fn surface_id(&self) -> &str {
+        &self.surface_id
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn tree(&self) -> Option<&plugins::UiTree> {
+        self.tree.as_ref()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

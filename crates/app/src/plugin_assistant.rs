@@ -4082,25 +4082,22 @@ impl AppHandle {
             .answer_contribution_confirmation(request_id, approved)
     }
 
-    pub async fn answer_plugin_policy_confirmation(
+    pub fn answer_plugin_policy_confirmation(
         &self,
-        confirmation_id: &str,
+        confirmation_id: impl AsRef<str>,
         approved: bool,
     ) -> Result<(), AppError> {
-        let handle = self.clone();
-        let confirmation_id = confirmation_id.to_owned();
-        self.on_runtime(async move {
-            handle
-                .0
-                .plugins
-                .answer_policy_confirmation(&confirmation_id, approved)
-        })
-        .await
+        self.0
+            .plugins
+            .answer_policy_confirmation(confirmation_id.as_ref(), approved)
     }
 
-    pub async fn reset_plugin_policy_limits(&self, plugin_id: &str) -> Result<(), AppError> {
+    pub async fn reset_plugin_policy_limits(
+        &self,
+        plugin_id: impl AsRef<str> + Send,
+    ) -> Result<(), AppError> {
         let handle = self.clone();
-        let plugin_id = plugin_id.to_owned();
+        let plugin_id = plugin_id.as_ref().to_owned();
         self.on_runtime(async move {
             let plugin = parse_plugin_id(&plugin_id)?;
             handle
@@ -4114,11 +4111,11 @@ impl AppHandle {
 
     pub async fn set_plugin_assistant_retry_enabled(
         &self,
-        plugin_id: &str,
+        plugin_id: impl AsRef<str> + Send,
         enabled: bool,
     ) -> Result<(), AppError> {
         let handle = self.clone();
-        let plugin_id = plugin_id.to_owned();
+        let plugin_id = plugin_id.as_ref().to_owned();
         self.on_runtime(async move {
             let plugin = parse_plugin_id(&plugin_id)?;
             handle
@@ -4132,11 +4129,11 @@ impl AppHandle {
 
     pub async fn set_plugin_assistant_policy_enabled(
         &self,
-        plugin_id: &str,
+        plugin_id: impl AsRef<str> + Send,
         enabled: bool,
     ) -> Result<(), AppError> {
         let handle = self.clone();
-        let plugin_id = plugin_id.to_owned();
+        let plugin_id = plugin_id.as_ref().to_owned();
         self.on_runtime(async move {
             let plugin = parse_plugin_id(&plugin_id)?;
             handle
@@ -4158,12 +4155,12 @@ impl AppHandle {
 
     pub async fn render_assistant_surface(
         &self,
-        plugin_id: &str,
+        plugin_id: impl AsRef<str> + Send,
         request: plugins::SurfaceRequest,
         cancel: CancellationToken,
     ) -> Result<AssistantSurfaceView, AppError> {
         let handle = self.clone();
-        let plugin_id = plugin_id.to_owned();
+        let plugin_id = plugin_id.as_ref().to_owned();
         self.on_runtime(async move {
             let plugin = parse_plugin_id(&plugin_id)?;
             handle
@@ -4177,15 +4174,16 @@ impl AppHandle {
 
     pub async fn send_assistant_surface_event(
         &self,
-        plugin_id: &str,
-        surface_id: &str,
+        plugin_id: impl AsRef<str> + Send,
+        surface_id: impl AsRef<str> + Send,
         expected_revision: u64,
-        event_json: String,
+        event_json: impl AsRef<str> + Send,
         cancel: CancellationToken,
     ) -> Result<AssistantSurfaceView, AppError> {
         let handle = self.clone();
-        let plugin_id = plugin_id.to_owned();
-        let surface_id = surface_id.to_owned();
+        let plugin_id = plugin_id.as_ref().to_owned();
+        let surface_id = surface_id.as_ref().to_owned();
+        let event_json = event_json.as_ref().to_owned();
         self.on_runtime(async move {
             let plugin = parse_plugin_id(&plugin_id)?;
             handle

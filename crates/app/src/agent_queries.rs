@@ -99,7 +99,10 @@ impl AppHandle {
 
     pub fn session_plugin_audit_summary(&self, session_id: &str) -> SessionPluginAuditSummary {
         let store = PluginAuditStore::new(self.0.data_directory.clone());
-        let mut summary = SessionPluginAuditSummary::default();
+        let mut summary = SessionPluginAuditSummary {
+            truncated: store.session_truncated(session_id),
+            ..SessionPluginAuditSummary::default()
+        };
         for record in store.read_events(session_id) {
             if record.truncated {
                 summary.truncated = true;
@@ -1811,6 +1814,24 @@ mod tests {
             session_id,
             None,
             None,
+            &PluginAuditEvent::PluginUsageExtra {
+                request_id: "req-1".to_owned(),
+                build: "build-1".to_owned(),
+                attempt: 2,
+                plugin_id: "example.assistant-v15".to_owned(),
+                reason: "retry_requested".to_owned(),
+                usage: AuditTokenUsage {
+                    input: 10,
+                    output: 4,
+                    cache_read: 0,
+                    cache_write: 0,
+                },
+            },
+        );
+        store.append_event(
+            session_id,
+            None,
+            None,
             &PluginAuditEvent::PluginRetryFallback {
                 request_id: "req-1".to_owned(),
                 build: "build-1".to_owned(),
@@ -1860,6 +1881,11 @@ mod tests {
             Some("rewritten tool output")
         );
         assert!(handle.session_plugin_audit_blob("invalid").is_none());
+        let truncated = PluginAuditStore::with_blob_quota(harness.data_directory(), 1)
+            .store_blob(session_id, b"tool")
+            .expect("truncated blob");
+        assert!(truncated.truncated);
+        assert!(handle.session_plugin_audit_summary(session_id).truncated);
         harness.shutdown().await.expect("shutdown");
     }
 }
