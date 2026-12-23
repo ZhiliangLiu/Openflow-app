@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use canvas::{
     CanvasDocument, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
@@ -16,6 +16,9 @@ use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePat
 
 use crate::project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
+};
+use crate::platform_entry::{
+    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
 };
 use crate::project_trash::{
     TrashReason, remove_trash_entry_directory, stage_paths_trash,
@@ -434,6 +437,104 @@ impl SemanticImageDropReceipt {
 
     pub fn entities(&self) -> &[crate::SemanticEntityReceipt] {
         &self.entities
+    }
+}
+
+pub const SEAM_PREVIEW: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SeamJoin {
+    Continue,
+    Cut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SeamEdge {
+    First,
+    Last,
+}
+
+impl SeamEdge {
+    fn selector(self) -> project_model::SelectorValue {
+        match self {
+            Self::First => project_model::SelectorValue::First,
+            Self::Last => project_model::SelectorValue::Last,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SeamShot {
+    node: NodeKey,
+    title: String,
+    clip: Option<WorkspacePath>,
+}
+
+impl SeamShot {
+    fn from_row(core: &project_model::SemanticSnapshot, row: &SymbolRow) -> Self {
+        let node = NodeKey::new(row.scope().clone(), row.root().clone());
+        let clip = core
+            .output_media_in(&node)
+            .filter(|(_, media_type)| media_type.is_video())
+            .and_then(|(path, _)| WorkspacePath::parse(path).ok());
+        Self {
+            title: row.display_name().to_owned(),
+            node,
+            clip,
+        }
+    }
+
+    pub fn node(&self) -> &NodeKey {
+        &self.node
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn clip(&self) -> Option<&WorkspacePath> {
+        self.clip.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VideoSeam {
+    outgoing: SeamShot,
+    incoming: SeamShot,
+    join: SeamJoin,
+}
+
+impl VideoSeam {
+    pub fn outgoing(&self) -> &SeamShot {
+        &self.outgoing
+    }
+
+    pub fn incoming(&self) -> &SeamShot {
+        &self.incoming
+    }
+
+    pub fn join(&self) -> SeamJoin {
+        self.join
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SeamFrame {
+    image: Arc<[u8]>,
+    time: Duration,
+}
+
+impl SeamFrame {
+    pub fn image(&self) -> &Arc<[u8]> {
+        &self.image
+    }
+
+    pub fn time(&self) -> Duration {
+        self.time
     }
 }
 
@@ -1299,6 +1400,68 @@ impl AppHandle {
         .await
     }
 
+    pub async fn video_seams(&self, node: NodeKey) -> Result<Vec<VideoSeam>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let snapshot = semantic.snapshot();
+            let core = snapshot.core();
+            let shots = film_ordered_shots(&workspace, core, node.scope()).await?;
+            Ok(seams_of(core, &shots, node.id()))
+        })
+        .await
+    }
+
+    pub async fn video_edge_frame(
+        &self,
+        clip: WorkspacePath,
+        edge: SeamEdge,
+        cancel: CancellationToken,
+    ) -> Result<SeamFrame, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, root) = handle.current_project()?;
+            let digest = workspace.digest_file(&clip, &cancel).await?;
+            let facts =
+                probe_reference_video_facts(&handle, &root, &clip, digest.blake3(), &cancel)
+                    .await?;
+            let location = select_reference_video_frame(Some(edge.selector()), &facts)?;
+            let bytes = extract_reference_video_frame(
+                &handle,
+                &root,
+                &clip,
+                digest.blake3(),
+                location,
+                &cancel,
+            )
+            .await?;
+            Ok(SeamFrame {
+                image: Arc::from(bytes),
+                time: location.presentation_time(),
+            })
+        })
+        .await
+    }
+
+    pub async fn video_edge_time(
+        &self,
+        clip: WorkspacePath,
+        edge: SeamEdge,
+        cancel: CancellationToken,
+    ) -> Result<Duration, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, root) = handle.current_project()?;
+            let digest = workspace.digest_file(&clip, &cancel).await?;
+            let facts =
+                probe_reference_video_facts(&handle, &root, &clip, digest.blake3(), &cancel)
+                    .await?;
+            select_reference_video_frame(Some(edge.selector()), &facts)
+                .map(|location| location.presentation_time())
+        })
+        .await
+    }
+
     pub async fn bind_semantic_generation_input(
         &self,
         request: SemanticInputBindingRequest,
@@ -1367,7 +1530,9 @@ impl AppHandle {
                 let resolved =
                     resolve_binding_target(&snapshot, request.node.scope(), &target)?;
                 ensure_role_matches_target(role, &resolved, target.selector())?;
-                file.inputs = updated_inputs(&file.inputs, role, &request.target);
+                let bound = default_frame_binding(&file.inputs, role, &resolved, &target)
+                    .unwrap_or_else(|| request.target.clone());
+                file.inputs = updated_inputs(&file.inputs, role, &bound);
             }
             let mut patches = Vec::with_capacity(pending.len());
             for (path, file) in pending {
@@ -2591,6 +2756,67 @@ pub(crate) async fn film_ordered_shots<'a>(
         .collect())
 }
 
+fn first_frame_source<'a>(
+    core: &project_model::SemanticSnapshot,
+    shots: &[&'a SymbolRow],
+    incoming: &SymbolRow,
+) -> Option<(&'a SymbolRow, Target)> {
+    let parsed =
+        project_model::parse_generation_node(core.text(incoming.file())?, incoming.revision());
+    parsed
+        .value()?
+        .inputs()
+        .iter()
+        .filter(|binding| {
+            project_model::InputRole::parse(binding.role())
+                == Some(project_model::InputRole::FirstFrame)
+        })
+        .find_map(|binding| {
+            let target = Target::parse(binding.target()).ok()?;
+            let source = shots
+                .iter()
+                .copied()
+                .find(|shot| Some(shot.root()) == target.root() && shot.root() != incoming.root())?;
+            Some((source, target))
+        })
+}
+
+fn seams_of(
+    core: &project_model::SemanticSnapshot,
+    shots: &[&SymbolRow],
+    node: &SymbolId,
+) -> Vec<VideoSeam> {
+    let mut previous = None;
+    let mut seams = Vec::new();
+    for incoming in shots.iter().copied() {
+        let linked = first_frame_source(core, shots, incoming);
+        let film = previous.replace(incoming).filter(|shot: &&SymbolRow| {
+            linked.as_ref().is_none_or(|(source, _)| source.root() != shot.root())
+        });
+        let linked = linked.map(|(source, target)| {
+            let join = if target.selector() == Some(project_model::SelectorValue::Last) {
+                SeamJoin::Continue
+            } else {
+                SeamJoin::Cut
+            };
+            (source, join)
+        });
+        for (outgoing, join) in linked
+            .into_iter()
+            .chain(film.map(|shot| (shot, SeamJoin::Cut)))
+        {
+            if outgoing.root() == node || incoming.root() == node {
+                seams.push(VideoSeam {
+                    outgoing: SeamShot::from_row(core, outgoing),
+                    incoming: SeamShot::from_row(core, incoming),
+                    join,
+                });
+            }
+        }
+    }
+    seams
+}
+
 pub(crate) fn is_generation_node_row(
     snapshot: &SemanticSnapshot,
     scope: &project_model::SymbolScope,
@@ -3027,6 +3253,32 @@ fn selector_is_frame(selector: Option<project_model::SelectorValue>) -> bool {
                 | project_model::SelectorValue::Ratio(_)
         )
     )
+}
+
+fn default_frame_binding(
+    current: &[project_model::InputBinding],
+    role: project_model::InputRole,
+    resolved: &project_model::ResolvedTarget,
+    target: &Target,
+) -> Option<String> {
+    if role != project_model::InputRole::FirstFrame || selector_is_frame(target.selector()) {
+        return None;
+    }
+    let is_video = match resolved.media() {
+        Some(media) => media.media_type() == project_model::MediaType::Video,
+        None => resolved.generation_kind() == Some(GenerationKind::Video),
+    };
+    let already_bound = current.iter().any(|binding| {
+        project_model::InputRole::parse(binding.role()) == Some(role)
+            && Target::parse(binding.target()).is_ok_and(|bound| bound.as_str() == target.as_str())
+    });
+    (is_video && !already_bound).then(|| {
+        target
+            .clone()
+            .with_selector(project_model::SelectorValue::Last)
+            .as_str()
+            .to_owned()
+    })
 }
 
 fn resolve_binding_target(
@@ -3527,6 +3779,149 @@ mod tests {
         for path in &imported {
             assert!(handle.read_project_file(path).await.is_err());
         }
+    }
+
+    fn video_node(id: &str, inputs: &str) -> String {
+        format!(
+            "<video-gen id=\"{id}\" name=\"{id}\">\n  <params model=\"video-preview\" provider=\"studio\" />{inputs}\n  <prompt>Rain.</prompt>\n</video-gen>\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn new_first_frame_bindings_from_video_default_to_the_last_frame() {
+        let (_harness, handle, _canvas) = start_project().await;
+        let bare = "\n  <inputs>\n    <ref role=\"first-frame\" target=\"opening\" />\n  </inputs>";
+        write_new(
+            &handle,
+            "canvases/main/nodes/opening.xml",
+            &video_node("opening", ""),
+        )
+        .await;
+        write_new(
+            &handle,
+            "canvases/main/nodes/still.xml",
+            "<image-gen id=\"still\" name=\"Still\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>Rain.</prompt>\n</image-gen>\n",
+        )
+        .await;
+        write_new(
+            &handle,
+            "canvases/main/nodes/fresh.xml",
+            &video_node("fresh", ""),
+        )
+        .await;
+        write_new(
+            &handle,
+            "canvases/main/nodes/existing.xml",
+            &video_node("existing", bare),
+        )
+        .await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let key = |id: &str| {
+            NodeKey::new(
+                SymbolScope::Canvas(SymbolId::parse("main").expect("main")),
+                SymbolId::parse(id).expect("node"),
+            )
+        };
+        for (role, target, stored) in [
+            ("first-frame", "opening", "opening#last"),
+            ("first-frame", "opening#first", "opening#first"),
+            ("first-frame", "opening#t=2.5s", "opening#t=2.5s"),
+            ("first-frame", "still", "still"),
+            ("last-frame", "opening", "opening"),
+            ("sequence", "opening", "opening"),
+        ] {
+            handle
+                .bind_semantic_generation_input(
+                    SemanticInputBindingRequest::new(key("fresh"), role, target),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("bind input");
+            let text = read_text(&handle, "canvases/main/nodes/fresh.xml").await;
+            assert!(
+                text.contains(&format!("role=\"{role}\" target=\"{stored}\"")),
+                "{role} {target}: {text}"
+            );
+        }
+        for (role, target) in [("sequence", "opening"), ("first-frame", "opening")] {
+            handle
+                .bind_semantic_generation_input(
+                    SemanticInputBindingRequest::new(key("existing"), role, target),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("bind input");
+            let text = read_text(&handle, "canvases/main/nodes/existing.xml").await;
+            assert!(text.contains("role=\"first-frame\" target=\"opening\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn video_seams_pair_frame_links_and_film_neighbours() {
+        let (_harness, handle, _canvas) = start_project().await;
+        let input = |role: &str, target: &str| {
+            format!("\n  <inputs>\n    <ref role=\"{role}\" target=\"{target}\" />\n  </inputs>")
+        };
+        for (id, inputs) in [
+            ("one", String::new()),
+            ("two", input("first-frame", "one#last")),
+            ("three", input("first-frame", "two")),
+            ("four", input("sequence", "three")),
+        ] {
+            write_new(
+                &handle,
+                &format!("canvases/main/nodes/{id}.xml"),
+                &video_node(id, &inputs),
+            )
+            .await;
+        }
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Canvas Test","layout":{"one":{"position":{"x":0,"y":0}},"two":{"position":{"x":400,"y":0}},"three":{"position":{"x":800,"y":0}},"four":{"position":{"x":1200,"y":0}}},"nodes":[]}"#;
+        overwrite_canvas(&handle, "canvases/main/canvas.json", canvas).await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let mut pairs = Vec::new();
+        for id in ["two", "three"] {
+            let seams = handle
+                .video_seams(NodeKey::new(
+                    SymbolScope::Canvas(SymbolId::parse("main").expect("main")),
+                    SymbolId::parse(id).expect("node"),
+                ))
+                .await
+                .expect("video seams");
+            pairs.push(
+                seams
+                    .iter()
+                    .map(|seam| {
+                        (
+                            seam.outgoing().title().to_owned(),
+                            seam.incoming().title().to_owned(),
+                            seam.join(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let pair = |outgoing: &str, incoming: &str, join| {
+            (outgoing.to_owned(), incoming.to_owned(), join)
+        };
+        assert_eq!(
+            pairs,
+            [
+                vec![
+                    pair("one", "two", SeamJoin::Continue),
+                    pair("two", "three", SeamJoin::Cut),
+                ],
+                vec![
+                    pair("two", "three", SeamJoin::Cut),
+                    pair("three", "four", SeamJoin::Cut),
+                ],
+            ]
+        );
     }
 
     #[tokio::test]

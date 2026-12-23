@@ -1,0 +1,85 @@
+_version: 2
+seam_review.title:
+  en: 'Seam inspection'
+  zh-CN: '接缝检查'
+seam_review.loading:
+  en: 'Finding adjacent shots…'
+  zh-CN: '正在查找相邻镜头…'
+seam_review.load_failed:
+  en: 'Adjacent shots could not be read'
+  zh-CN: '无法读取相邻镜头'
+seam_review.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+seam_review.empty_title:
+  en: 'No adjacent shots'
+  zh-CN: '没有相邻镜头'
+seam_review.empty_detail:
+  en: 'Add another video shot to this canvas, or connect a previous shot, then open seam inspection again.'
+  zh-CN: '请在此画布上添加另一个视频镜头，或连接上一镜，然后重新打开接缝检查。'
+seam_review.picker:
+  en: 'Seam to inspect'
+  zh-CN: '要检查的接缝'
+seam_review.pair:
+  en: '%{outgoing} → %{incoming}'
+  zh-CN: '%{outgoing} → %{incoming}'
+seam_review.join.continue:
+  en: 'Continues'
+  zh-CN: '承接'
+seam_review.join.continue_detail:
+  en: 'The incoming shot starts from the last frame of the outgoing shot.'
+  zh-CN: '下一镜以上一镜的尾帧作为起点。'
+seam_review.join.cut:
+  en: 'Cut'
+  zh-CN: '硬切'
+seam_review.join.cut_detail:
+  en: 'The incoming shot does not start from the last frame of the outgoing shot.'
+  zh-CN: '下一镜没有以上一镜的尾帧作为起点。'
+seam_review.outgoing:
+  en: 'Outgoing shot'
+  zh-CN: '上一镜'
+seam_review.incoming:
+  en: 'Incoming shot'
+  zh-CN: '下一镜'
+seam_review.no_result:
+  en: 'No result yet'
+  zh-CN: '尚无结果'
+seam_review.reading_frame:
+  en: 'Reading frame…'
+  zh-CN: '正在读取画面…'
+seam_review.frame.first:
+  en: 'First frame (%{seconds}s)'
+  zh-CN: '首帧 (%{seconds}s)'
+seam_review.frame.last:
+  en: 'Last frame (t=%{seconds}s)'
+  zh-CN: '尾帧 (t=%{seconds}s)'
+seam_review.locate_outgoing:
+  en: 'Locate outgoing shot'
+  zh-CN: '定位上一镜'
+seam_review.locate_incoming:
+  en: 'Locate incoming shot'
+  zh-CN: '定位下一镜'
+seam_review.play:
+  en: 'Play seam'
+  zh-CN: '播放接缝'
+seam_review.play_again:
+  en: 'Play again'
+  zh-CN: '再次播放'
+seam_review.play_needs_results:
+  en: 'Both shots need a result before the seam can play.'
+  zh-CN: '两个镜头都有结果后才能播放接缝。'
+seam_review.play_needs_frame:
+  en: 'The last frame of the outgoing shot must be read first.'
+  zh-CN: '需要先读取上一镜的尾帧。'
+seam_review.playback_failed:
+  en: 'The clips could not be opened. Check that both files are still in the project.'
+  zh-CN: '无法打开片段。请确认两个文件仍在项目中。'
+seam_review.show_frames:
+  en: 'Show frames'
+  zh-CN: '查看画面'
+seam_review.open_assemble_film:
+  en: 'Open Assemble film'
+  zh-CN: '打开拼接成片'
+seam_review.open_prompt_help:
+  en: 'AI help for incoming shot'
+  zh-CN: '为下一镜打开 AI 帮写'
