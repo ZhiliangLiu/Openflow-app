@@ -168,7 +168,7 @@ At `prune_at`, older tool outputs are replaced by short summaries in the request
 4. Tool orchestration is executed by Openflow's registry, router and orchestrator: look up by name, validate the schema against the complete arguments, and verify run permission before entering the host or sandbox. Unknown tools, bad arguments, denied authorization and timed-out read-only tools are returned to the model as structured tool results. Parallelism and ordering are decided by the scheduler, and host tools' `ExecutionMode` maps to its parallel declaration. Calls that need approval or ask a question pause subsequent dispatch while waiting. Approvals and answers bind the project, session, run and call ID, and only `app` can submit user interaction results. The host re-checks current authorization and cancellation before the actual side effect and checks that the approval still matches the original parameters and target.
 5. Persist the assistant's complete call record before dispatching mutations. Continue to the next request only after the results are persisted and committed. When a call record exists but the tool result is missing, keep the original record and restore only the pending-verification state without automatically dispatching that call. Request scope plus call ID guarantees each call is dispatched at most once within a run. End when there are no tool calls. A run has no turn cap and no repeated-failure check. When a reply is cut off by the output limit, its undispatched calls return an error and the model continues; three truncated replies in a row stop the run with `agent.output_truncated`.
 6. Automatic retries of text requests are driven by Openflow's retry logic, and a single vendor client call is sent only once. Retryable errors are the `providers::ProviderError` variants classified as transient network errors, rate limiting or transient service failures. Check cancellation, run ownership and authorization before each retry. A failed assistant fragment (including received text, thinking, tool calls and usage) is persisted as usual as `item` and `openflowUsage`, and `openflowRetriedMessage` is appended when the first event of the next attempt arrives; history projection hides that fragment while the original records and usage are kept. Tools already dispatched are always settled by the original call, and results already on disk continue to enter the context.
-7. When the estimated context approaches `compact_at`, a local compaction task runs as described in [Context budget and compaction](#context-budget-and-compaction). A `compaction` event is emitted during compaction. When the summary is empty, fails or is cancelled, keep the original context. After the summary is persisted as a `compaction` record, update the context projection and keep the complete history.
+7. When the estimated context approaches `compact_at`, a local compaction task runs as described in [Context budget and compaction](#context-budget-and-compaction). A `compaction` event is emitted during compaction. A retryable provider error during a summary request is retried up to three times with the same delays as a normal request. When the summary is empty, still fails or is cancelled, keep the original context. After the summary is persisted as a `compaction` record, update the context projection and keep the complete history.
 8. Finish by delivering `stats` and a single structured run result. `app` registers the task's terminal state. Local errors, user-requested cancellation and genuine execution results are handled separately, and committed session content is kept.
 
 ### Queues and cancellation
@@ -192,26 +192,32 @@ There are four scopes: `Main` (user-initiated main session run), `Child` (sub-se
 
 | Tool | `Main` | `Child` | `Scheduled` | `PromptHelp` |
 |---|---|---|---|---|
-| `exec_command`, `write_stdin` (macOS only, with `ExecutionHost`) | writable workspace sandbox, approval only to leave it | inherits the parent run's sandbox and approval | read-only sandbox, no approval | no |
+| `exec_command`, `write_stdin` (macOS only, with `ExecutionHost`) | writable workspace sandbox, approval only to leave it | inherits the parent run's sandbox and approval; read-only sandbox, no approval when the parent run is unattended | read-only sandbox, no approval | no |
 | `apply_patch` (rejected in plan mode) | yes | yes | yes | no |
 | `view_image` | yes | yes | yes | no |
 | `update_plan` (todo checklist) | yes | yes | yes | no |
 | `spawn_agent` | yes | no | yes | no |
-| `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent`, `list_agents` | yes | yes | yes | no |
+| `send_message`, `wait_agent`, `stop_agent`, `list_agents` | yes | yes | yes | no |
 | `requestInput` | yes | entry team member | no | no |
 | `delegate`, `teamResources` (team member runs) | no | per team definition | no | no |
 | `memory_list`, `memory_read`, `memory_search` (when memory is enabled) | yes | yes | yes | no |
 | `memory_save` | yes | no | yes | no |
 | `memory_delete` | yes, approval each time | no | no | no |
 | `report` | no | yes | no | no |
-| plan and goal tools | yes | no | yes | no |
+| `exit_plan_mode` | yes | no | no | no |
+| goal tools | yes | no | yes | no |
 | `manageAutomation` | yes | no | no | no |
+
+Restrictions follow the ancestry of a sub-session:
+
+- **Unattended runs**: a child spawned from a scheduled run records `"scheduled": true` in `openflowSubAgentInfo`, and every run of that session is unattended, including nested members and later runs. It keeps the `Child` tool set, while commands, patches, images and plugin tool approval use the `Scheduled` permission scope, and questions and approvals are denied. An idle agent woken by an unattended run is also unattended for that run.
+- **Plan mode**: a run is in plan mode when its own session or any ancestor along `parentFile` is, up to the root. Ancestors that are not open are loaded from `SessionStore`; an ancestor that exists but cannot be read counts as plan mode, and a missing one ends the chain.
 
 `PromptHelp` has no built-in tools: `PROMPT_HELP_BUILTIN_TOOLS` is empty and `builtin_tool_names(ToolScope::PromptHelp)` returns it. `run_scope` derives the scope from the session file and returns `ToolScope::PromptHelp` when `SessionFile::prompt_help_node()` is `Some`, before subagent and source checks, so inline Inspector and Assistant runs on a prompt-help session share the same restriction. For `PromptHelp` the host returns only the read-only semantic reading tools (`read`, `ls`, `find`, `grep`, `semantic_query`, `semantic_canvas_query`), `read_skill`, `read_template` and the read-only `propose_prompt`; connector providers return no tools. After collecting the host tools, `run_tools` rejects any tool offered in `PromptHelp` whose `definition().access != ToolAccess::ReadOnly` with `agent.tool_failed`, so a misconfigured host cannot expose a mutation before the user accepts a proposal. No subagent tools are offered in `PromptHelp`.
 
 `update_plan` only maintains the model's own todo list and changes no permissions; as a read-only tool it is also available in plan mode, but the plan is submitted only through `exit_plan_mode`. Explicit compaction, goal start and automation commands return `agent.invalid_command` in sub-sessions. The model is resolved by `ModelResolver`: automation, team members and subagents all obtain `ModelSelection` through the same port given only a provider ID, model ID and optional thinking tier (protocol, connection revision, context window and output limit come from the current provider configuration), and must not use fixed defaults. Thinking tiers are handled per [session naming and thinking tiers](#session-naming-and-thinking-tiers).
 
-User-initiated runs do not go through `RunAdmission`: `app` registers the `Prepared` `RunHandle` itself and then calls `start`. `RunAdmission` serves only `InternalRun`, i.e. scheduling claims and sub-runs.
+User-initiated runs do not go through `RunAdmission`: `app` registers the `Prepared` `RunHandle` itself with `RunHandle::scope()` as the bound scope and then calls `start`. `RunAdmission` serves only `InternalRun`, i.e. scheduling claims and sub-runs.
 
 Session and run state have explicit release points: `AgentRuntime::close_session` is called by the host when a project closes, stops accepting new runs and releases the session document and event senders; already started runs wrap up first. Run registration is strongly referenced only while running, and after the terminal state it is retained as a weak reference until `Done` has been taken by an observer, then released; `stop` on an already released run returns `agent.run_not_found`. The same session can be reopened after closing.
 
@@ -284,9 +290,11 @@ Decisions are stored as the `openflowPromptDecision` custom record with `data: {
 
 ### Teams and subagents
 
-Subagents use the multi-agent v2 tool set: `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent` and `list_agents`, seven tools in total, and lifecycle, mailbox, spawn count and depth limits are decided by Openflow's AgentControl implementation, keeping the old defaults. Openflow adds these conventions:
+Subagents use the multi-agent v2 tool set: `spawn_agent`, `send_message`, `wait_agent`, `stop_agent` and `list_agents`, five tools in total, and lifecycle, mailbox, spawn count and depth limits are decided by Openflow's AgentControl implementation, keeping the old defaults. Openflow adds these conventions:
 
 - `spawn_agent` may take `team`: when omitted, create a general subagent that can continue the conversation; when a team is specified, run as that team's entry member role.
+- `send_message` reaches running and idle agents: a running agent receives the message at its next processing boundary, an idle one is woken and its result is returned.
+- `stop_agent` cancels the current run and records the agent as stopped; `interruptOnly: true` cancels only the active turn without recording it.
 - Subagent states are projected to the interface as `running`, `completed`, `error`, `limited`, `cancelled`, `inputRequired`. When a child session has a pending question, the parent run reports that subagent as `inputRequired` and pauses the rest of the batch.
 - A child session is an independent session file: the parent session records `openflowSubAgent` and the child session records `openflowSubAgentInfo`. Mailbox messages are written into the target session: one `AgentMessage` `item` plus `openflowPeerMessage` (`fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`), where `startsTurn` is true when the recipient should start a turn.
 - A subagent's `Child`-scope tools include `report`: submit a report to the parent session, written as `subAgentReport`, with results and usage merged once per run ID.
@@ -298,11 +306,11 @@ Subagents use the multi-agent v2 tool set: `spawn_agent`, `send_message`, `follo
 |---|---|
 | `name`, `display_name`, `description`, `version` | team identity and display information |
 | `entry` | entry member name |
-| `members` | member table: `description`, `instructions` (file path and body), `delegates` (delegable member names), `tools` (available host or team-private tool names, all by default), `skills`, `knowledge` |
+| `members` | member table: `description`, `instructions` (file path and body), `delegates` (delegable member names), `skills`, `knowledge` |
 | `tools` | team-private tool plugins and their configuration, provided by the host through `ToolProvider` |
 | `resources` | the set of paths members can read and write through `teamResources`: member instruction files, files under `skills/<name>` and `knowledge/<path>` |
 
-Team members map to agent roles: member instructions become an appended system prompt section for the run (declaring that they cannot widen host permissions), `tools` is stored but not yet enforced, `skills` and `knowledge` limit readable material, and the model comes from the member's model selection resolved through `ModelResolver`. At runtime a member automatically gets `teamResources` (`list`, `read`, `write`, limited to that member's authorized paths, with writes through `TeamCatalog::write_resource`), gets `delegate` when it has `delegates` (`tasks[]`, spawns only authorized members, runs concurrently, merges results and usage into the return), and gets `requestInput` when it is the entry member and the caller allows supplementary input.
+Team members map to agent roles: member instructions become an appended system prompt section for the run (declaring that they cannot widen host permissions), a `tools` key in a member definition is preserved but has no effect, `skills` and `knowledge` limit readable material, and the model comes from the member's model selection resolved through `ModelResolver`. At runtime a member automatically gets `teamResources` (`list`, `read`, `write`, limited to that member's authorized paths, with writes through `TeamCatalog::write_resource`), gets `delegate` when it has `delegates` (`tasks[]` with 1 to 16 entries, spawns only authorized members, runs concurrently, merges results and usage into the return), and gets `requestInput` when it is the entry member and the caller allows supplementary input.
 
 ### Automation scheduling, claiming and recovery
 
@@ -762,7 +770,7 @@ pub struct ExecutionEnvironment {
 | `ToolDefinition`, `ToolInvocation`, `ToolContext`, `ToolOutput` | The definition carries the name, model description, parameter schema, `prompt_snippet`, `prompt_guidelines`, execution mode, access category and timeout. A call contains the model call ID and the complete arguments. The context contains the owning run, the authorized session, the cancellation token and the `QuestionSink`, so built-in or host tools can ask questions for the current call. Returns protocol-independent content and result state. |
 | `ImageInput`, `ImageReference` | The input carries the caller-specified image ID, content and MIME, and the output carries the fields needed for a historical attachment reference. Invalid references, digest mismatches and over-limit input use typed errors, and read failures do not modify history. |
 | `QuestionRequest`, `QuestionAnswer` | The request carries ownership, the wait deadline and the form or plan content. The host accepts only the user answer corresponding to the current request. Cancellation or timeout clears the pending item, and a late answer returns invalid. |
-| `InternalRun` | Contains the run ID, authorized workspace and session, source and source-correlation ID. The source distinguishes a sub-run's parent run from a scheduling claim. `RunAdmission` confirms the binding after registering the terminal-state observer and must not wait for the terminal state during binding. A failed binding has its partial registration revoked by the host. |
+| `InternalRun` | Contains the run ID, authorized workspace and session, source, source-correlation ID and `scheduled`. The source distinguishes a sub-run's parent run from a scheduling claim. `scheduled` marks an unattended run, and the host binds such a run as `Scheduled` whatever its source, so the binding matches the scope of its `ExecutionRequest`. `RunAdmission` confirms the binding after registering the terminal-state observer and must not wait for the terminal state during binding. A failed binding has its partial registration revoked by the host. |
 | `PromptResources`, `TeamDefinition`, `Clock` | Resources contain the authorized instructions, skills and memory text. A team contains member roles and readable knowledge material. `Clock` provides wall time and cancellable interval waiting separately, and callers check cancellation and expiry after waiting. |
 | `AgentDependencies` | Register the model stream, model resolution, sessions, attachments, resources, tool provider, team catalog, host environment, host interaction, automation store and clock according to the ports needed. Use shareable trait objects. |
 | `HostEnvironment`, `PromptResources` | `HostEnvironment` gives the process-level default platform, time zone and system prompt (from the `agentSystemPrompt` setting). The same-named fields in `PromptResources` override it when non-empty: precedence is per-load resources, then the host environment, then the built-in default. |

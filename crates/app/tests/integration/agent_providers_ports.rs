@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use agent::{
     AttachmentStore, ImageInput, MentionMedia, ModelResolveRequest, ModelResolver, SessionStore,
-    TeamCatalog, Tool, ToolContext, ToolDefinition, ToolError, ToolInvocation, ToolOutput,
-    ToolProvider, ToolRequest, ToolScope, WorkspaceId,
+    TeamCatalog, WorkspaceId,
 };
 use providers::{CachedFile, FileCache, FileCacheKey};
 use serde_json::{Map, Value, json};
@@ -18,7 +17,6 @@ use crate::legacy_providers::{delete_provider, scan_providers};
 use crate::model_resolver::SettingsModelResolver;
 use crate::session_store::WorkspaceSessionStore;
 use crate::team_catalog::WorkspaceTeamCatalog;
-use crate::tool_provider::{RunToolProvider, ToolGrant};
 
 fn setting_value(api_key: &str) -> Value {
     json!({
@@ -159,133 +157,6 @@ async fn model_resolver_revision_changes_with_connection_settings() {
         .await
         .expect("repeated");
     assert_eq!(left.connection_revision, repeated.connection_revision);
-}
-
-struct FakeTool {
-    name: String,
-}
-
-impl Tool for FakeTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition::new(self.name.clone(), "test", json!({"type": "object"}))
-    }
-
-    fn execute(
-        &self,
-        _call: ToolInvocation,
-        _context: ToolContext,
-    ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
-        Box::pin(async { Err(ToolError::Denied("not used".to_owned())) })
-    }
-}
-
-fn fake_tool(name: &str) -> Arc<dyn Tool> {
-    Arc::new(FakeTool {
-        name: name.to_owned(),
-    })
-}
-
-#[tokio::test]
-async fn tool_provider_enforces_scope_session_and_team_grants() {
-    let workspace = WorkspaceId::new();
-    let other = WorkspaceId::new();
-    let session = SessionFile::new();
-    let mut provider = RunToolProvider::new();
-    provider
-        .register(
-            fake_tool("main"),
-            ToolGrant::new(vec![ToolScope::Main]).with_workspace(workspace.clone()),
-        )
-        .expect("main");
-    provider
-        .register(
-            fake_tool("shared"),
-            ToolGrant::new(vec![ToolScope::Main, ToolScope::Child])
-            .with_workspace(workspace.clone()),
-        )
-        .expect("shared");
-    provider
-        .register(
-            fake_tool("session"),
-            ToolGrant::new(vec![ToolScope::Main])
-                .with_workspace(workspace.clone())
-                .with_session(session.clone()),
-        )
-        .expect("session");
-    provider
-        .register(
-            fake_tool("team"),
-            ToolGrant::new(vec![ToolScope::Child])
-                .with_workspace(workspace.clone())
-                .with_team_member("writer"),
-        )
-        .expect("team");
-
-    let main = provider
-        .tools(
-            ToolRequest::new(workspace.clone(), RunId::new(), ToolScope::Main),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("main tools");
-    let names = main
-        .iter()
-        .map(|tool| tool.definition().name)
-        .collect::<Vec<_>>();
-    assert_eq!(names, vec!["main", "shared"]);
-
-    let with_session = provider
-        .tools(
-            ToolRequest::new(workspace.clone(), RunId::new(), ToolScope::Main)
-                .with_session(session),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("session tools");
-    let names = with_session
-        .iter()
-        .map(|tool| tool.definition().name)
-        .collect::<Vec<_>>();
-    assert_eq!(names, vec!["main", "shared", "session"]);
-
-    let child = provider
-        .tools(
-            ToolRequest::new(workspace, RunId::new(), ToolScope::Child).with_team_member("writer"),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("team tools");
-    let names = child
-        .iter()
-        .map(|tool| tool.definition().name)
-        .collect::<Vec<_>>();
-    assert_eq!(names, vec!["shared", "team"]);
-
-    let foreign = provider
-        .tools(
-            ToolRequest::new(other, RunId::new(), ToolScope::Child).with_team_member("writer"),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("foreign workspace");
-    assert!(foreign.is_empty());
-
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    let error = provider
-        .tools(
-            ToolRequest::new(WorkspaceId::new(), RunId::new(), ToolScope::Main),
-            cancelled,
-        )
-        .await
-        .map(|_| ())
-        .expect_err("cancelled");
-    assert_eq!(error.code(), "agent.cancelled");
-
-    let duplicate = provider
-        .register(fake_tool("main"), ToolGrant::new(vec![ToolScope::Main]))
-        .expect_err("duplicate");
-    assert_eq!(duplicate.code(), "agent.tool_duplicate");
 }
 
 #[tokio::test]

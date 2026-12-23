@@ -261,6 +261,23 @@ impl RunAdmission for AcceptingAdmission {
     }
 }
 
+#[derive(Default)]
+struct RecordingAdmission {
+    runs: Mutex<Vec<InternalRun>>,
+}
+
+impl RunAdmission for RecordingAdmission {
+    fn bind(
+        &self,
+        run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        self.runs.lock().unwrap().push(run);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct EmptyAutomations;
 
 struct EmptyLease;
@@ -723,9 +740,7 @@ async fn tool_scope_registers_builtins_per_run() {
         "updateGoal",
         "spawn_agent",
         "send_message",
-        "followup_task",
         "wait_agent",
-        "interrupt_agent",
         "stop_agent",
         "list_agents",
         "requestInput",
@@ -758,9 +773,7 @@ async fn tool_scope_registers_builtins_per_run() {
     for name in [
         "hostProbe",
         "send_message",
-        "followup_task",
         "wait_agent",
-        "interrupt_agent",
         "stop_agent",
         "list_agents",
         "report",
@@ -1305,9 +1318,7 @@ async fn corrupted_sessions_open_read_only() {
     assert_eq!(store.bytes(&workspace, &file), bytes);
 }
 
-#[tokio::test]
-async fn scheduled_runs_request_scheduled_tools() {
-    let workspace = workspace();
+fn due_automations(workspace: &WorkspaceId) -> Arc<DueAutomations> {
     let record = json!([
         {
             "directory": workspace.as_str(),
@@ -1328,10 +1339,265 @@ async fn scheduled_runs_request_scheduled_tools() {
             }
         }
     ]);
-    let automations = Arc::new(DueAutomations {
+    Arc::new(DueAutomations {
         state: Arc::new(Mutex::new((Some(serde_json::to_vec(&record).unwrap()), 0))),
         workspace: workspace.clone(),
-    });
+    })
+}
+
+fn tool_turn(name: &str, arguments: Value) -> Vec<providers::TextEvent> {
+    vec![
+        providers::TextEvent::ToolCallStarted {
+            block_id: format!("block-{name}"),
+            call_id: format!("call-{name}"),
+            name: name.to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: format!("block-{name}"),
+            call_id: format!("call-{name}"),
+            arguments,
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::ToolCalls,
+        },
+    ]
+}
+
+struct AskTool;
+
+impl Tool for AskTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "hostAsk",
+            "Asks the user",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+        .with_access(ToolAccess::ReadOnly)
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let request = QuestionRequest::new(
+                context.run_id.clone(),
+                context.session.clone(),
+                "title",
+                "question",
+            );
+            context
+                .questions
+                .ask(request, context.cancel.clone())
+                .await?;
+            Ok(ToolOutput::text("answered"))
+        })
+    }
+}
+
+#[derive(Default)]
+struct ScopeRecordingHost {
+    scopes: Mutex<Vec<ToolScope>>,
+}
+
+impl ExecutionHost for ScopeRecordingHost {
+    fn environment<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ExecutionEnvironment, AgentError>> {
+        self.scopes.lock().unwrap().push(request.scope);
+        Box::pin(async { Err(AgentError::SandboxUnavailable) })
+    }
+
+    fn files<'a>(
+        &'a self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>> {
+        Box::pin(async { Err(AgentError::SandboxUnavailable) })
+    }
+
+    fn supports_managed_patch(&self) -> bool {
+        true
+    }
+
+    fn check_managed_paths<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        _paths: Vec<String>,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<(), AgentError>> {
+        self.scopes.lock().unwrap().push(request.scope);
+        Box::pin(async { Err(AgentError::SandboxUnavailable) })
+    }
+}
+
+async fn tool_status(runtime: &AgentRuntime, session: &SessionHandle, name: &str) -> ToolStatus {
+    let (snapshot, _) = runtime.subscribe(session).await.unwrap();
+    snapshot
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            MessagePart::Tool { call, .. } if call.name == name => Some(call.status),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn scheduled_run_children_stay_unattended() {
+    let workspace = workspace();
+    let store = Arc::new(MemorySessions::new());
+    let model = Arc::new(RecordingModel::new(vec![
+        tool_turn("spawn_agent", json!({"name": "child", "task": "child task"})),
+        tool_turn("hostAsk", json!({})),
+        tool_turn(
+            "apply_patch",
+            json!({"patch": "*** Begin Patch\n*** Add File: note.txt\n+text\n*** End Patch"}),
+        ),
+    ]));
+    let tools = Arc::new(RecordingTools::new(vec![Arc::new(AskTool)]));
+    let host = Arc::new(ScopeRecordingHost::default());
+    let admission = Arc::new(RecordingAdmission::default());
+    let mut dependencies = dependencies(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection(),
+        }),
+        store.clone(),
+        due_automations(&workspace),
+        tools.clone(),
+    )
+    .with_execution_host(host.clone());
+    dependencies.admission = admission.clone();
+    let runtime = AgentRuntime::new(dependencies).unwrap();
+    runtime.start_automations().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while model.requests.lock().unwrap().len() < 5 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime
+        .stop_automations(Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let runs = admission.runs.lock().unwrap().clone();
+    assert_eq!(runs.len(), 2);
+    assert!(matches!(runs[1].source, RunSource::SubAgent { .. }));
+    assert!(runs.iter().all(|run| run.scheduled));
+
+    let child_file = store
+        .list(workspace.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|listing| listing.file)
+        .find(|file| {
+            let lines = session_lines(&store, &workspace, file);
+            custom_entries(&lines, "openflowSubAgentInfo")
+                .iter()
+                .any(|entry| entry["data"]["scheduled"] == json!(true))
+        })
+        .expect("scheduled child session");
+    let child = runtime
+        .open_session(workspace.clone(), Some(child_file))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_status(&runtime, &child, "hostAsk").await,
+        ToolStatus::Error
+    );
+    assert!(tools.scopes().contains(&ToolScope::Child));
+    let scopes = host.scopes.lock().unwrap().clone();
+    assert!(!scopes.is_empty());
+    assert!(scopes.iter().all(|scope| *scope == ToolScope::Scheduled));
+}
+
+#[tokio::test]
+async fn unattended_child_wakes_its_parent_as_unattended() {
+    let workspace = workspace();
+    let store = Arc::new(MemorySessions::new());
+    let parent_file = SessionFile::parse("unattended-parent.jsonl").unwrap();
+    let child_file = SessionFile::parse("unattended-child.jsonl").unwrap();
+    let mut child_info: Value =
+        serde_json::from_slice::<Value>(
+            child_session(&child_file, &parent_file)
+                .split(|byte| *byte == b'\n')
+                .nth(1)
+                .unwrap(),
+        )
+        .unwrap();
+    let mut parent_record = child_info.clone();
+    parent_record["customType"] = json!("openflowSubAgent");
+    child_info["data"]["scheduled"] = json!(true);
+    store.insert(
+        &workspace,
+        parent_file.as_str(),
+        format!("{}{parent_record}\n", header("parent-session", None)).into_bytes(),
+    );
+    store.insert(
+        &workspace,
+        child_file.as_str(),
+        format!(
+            "{}{child_info}\n",
+            header("child-session", Some(&parent_file))
+        )
+        .into_bytes(),
+    );
+    let model = Arc::new(RecordingModel::new(vec![
+        tool_turn(
+            "send_message",
+            json!({"target": parent_file.as_str(), "content": "continue"}),
+        ),
+        tool_turn("hostAsk", json!({})),
+    ]));
+    let tools = Arc::new(RecordingTools::new(vec![Arc::new(AskTool)]));
+    let admission = Arc::new(RecordingAdmission::default());
+    let mut dependencies = dependencies(
+        model,
+        Arc::new(FixedResolver {
+            selection: selection(),
+        }),
+        store,
+        Arc::new(EmptyAutomations),
+        tools.clone(),
+    );
+    dependencies.admission = admission.clone();
+    let runtime = AgentRuntime::new(dependencies).unwrap();
+    let child = runtime
+        .open_session(workspace.clone(), Some(child_file))
+        .await
+        .unwrap();
+    let handle = prepared(&runtime, &child, UserMessage::new("child")).await;
+    assert_eq!(handle.scope(), ToolScope::Scheduled);
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let runs = admission.runs.lock().unwrap().clone();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].source, RunSource::User);
+    assert!(runs[0].scheduled);
+    let parent = runtime
+        .open_session(workspace, Some(parent_file))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_status(&runtime, &parent, "hostAsk").await,
+        ToolStatus::Error
+    );
+    assert!(tools.scopes().contains(&ToolScope::Scheduled));
+    assert!(!tools.scopes().contains(&ToolScope::Main));
+}
+
+#[tokio::test]
+async fn scheduled_runs_request_scheduled_tools() {
+    let workspace = workspace();
+    let automations = due_automations(&workspace);
     let tools = Arc::new(RecordingTools::new(vec![Arc::new(ProbeTool {
         name: "hostProbe",
         access: ToolAccess::ReadOnly,
@@ -1367,18 +1633,18 @@ async fn scheduled_runs_request_scheduled_tools() {
     let names = tool_names(&model.last_request());
     for name in [
         "hostProbe",
-        "exit_plan_mode",
         "getGoal",
         "updateGoal",
         "spawn_agent",
         "send_message",
-        "followup_task",
         "wait_agent",
-        "interrupt_agent",
         "stop_agent",
         "list_agents",
     ] {
         assert!(names.contains(name), "scheduled missing {name}");
+    }
+    for name in ["exit_plan_mode", "followup_task", "interrupt_agent"] {
+        assert!(!names.contains(name), "scheduled has {name}");
     }
     assert!(!names.contains("report"));
     assert!(!names.contains("manageAutomation"));

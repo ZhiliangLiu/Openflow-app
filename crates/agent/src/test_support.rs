@@ -569,6 +569,7 @@ pub async fn build_prompt_request_with_teams(
                     task_id: "prompt-task".to_owned(),
                     run_id: "prompt-run".to_owned(),
                 },
+                scheduled: true,
             },
             UserMessage::new(String::new()),
             RunOptions::new(selection.clone()),

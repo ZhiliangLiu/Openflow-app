@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::context::{pruned_tool_result_text, text_units};
 use crate::session::SessionEntry;
 
-pub(crate) const SYSTEM_PROMPT: &str = "You compress a coding-assistant conversation into a structured handoff summary that the same assistant will use to continue the work. Write in the user's language, matching the conversation's language and script. Output only the summary.";
+pub(crate) const SYSTEM_PROMPT: &str = "You compress a creative-assistant conversation into a structured handoff summary that the same assistant will use to continue the work. Write in the user's language, matching the conversation's language and script. Output only the summary.";
 pub(crate) const DEFAULT_INSTRUCTIONS: &str = "Write the summary with exactly these sections. Keep the English headings and write the content in the user's language:
 ## Goal
 ## Constraints & Preferences

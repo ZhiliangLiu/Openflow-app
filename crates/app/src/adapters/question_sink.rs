@@ -44,7 +44,7 @@ impl QuestionSink for AppQuestionSink {
             let Some(active) = self.runs.get(&request.run_id) else {
                 return Err(AgentError::QuestionInvalid);
             };
-            if active.scope == ToolScope::Scheduled {
+            if run_is_unattended(&handle, &active).await {
                 return Err(AgentError::QuestionInvalid);
             }
             let timeout = request.timeout;
@@ -111,24 +111,19 @@ impl QuestionSink for AppQuestionSink {
                 let state = handle.state();
                 state.project.as_ref().map(|project| project.id)
             };
-            let matched = match request.run_id().and_then(|run_id| {
-                self.runs
-                    .for_approval(None, Some(run_id))
-                    .map(|binding| (binding, false))
-            }) {
-                Some(matched) => Some(matched),
+            let matched = match request
+                .run_id()
+                .and_then(|run_id| self.runs.for_approval(None, Some(run_id)))
+            {
+                Some(binding) => Some(binding),
                 None => resolve_approval_binding(&handle, &self.runs, request.call_id()).await,
             };
-            let (active, snapshot_scheduled) = match matched {
-                Some((binding, scheduled)) => (binding, scheduled),
-                None => {
-                    let Some(binding) = self.runs.for_approval(current_project_id, None) else {
-                        return Err(AgentError::ApprovalInvalid);
-                    };
-                    (binding, false)
-                }
+            let Some(active) =
+                matched.or_else(|| self.runs.for_approval(current_project_id, None))
+            else {
+                return Err(AgentError::ApprovalInvalid);
             };
-            if active.scope == ToolScope::Scheduled || snapshot_scheduled {
+            if run_is_unattended(&handle, &active).await {
                 return Ok(AgentApprovalDecision::Denied);
             }
             if current_project_id != Some(active.project_id) {
@@ -169,11 +164,27 @@ impl QuestionSink for AppQuestionSink {
     }
 }
 
+async fn run_is_unattended(handle: &AppHandle, binding: &ActiveRunBinding) -> bool {
+    if binding.scope == ToolScope::Scheduled {
+        return true;
+    }
+    let Ok(manager) = AgentManager::for_handle(handle) else {
+        return false;
+    };
+    manager
+        .runtime()
+        .subscribe(&binding.session)
+        .await
+        .is_ok_and(|(snapshot, _)| {
+            snapshot.run_id.as_ref() == Some(&binding.run_id) && snapshot.scheduled
+        })
+}
+
 async fn resolve_approval_binding(
     handle: &AppHandle,
     runs: &RunRegistry,
     call_id: &str,
-) -> Option<(ActiveRunBinding, bool)> {
+) -> Option<ActiveRunBinding> {
     let manager = AgentManager::for_handle(handle).ok()?;
     for binding in runs.active_bindings() {
         let Ok((snapshot, _)) = manager.runtime().subscribe(&binding.session).await else {
@@ -182,8 +193,7 @@ async fn resolve_approval_binding(
         if snapshot.run_id.as_ref() == Some(&binding.run_id)
             && snapshot_has_running_call(&snapshot, call_id)
         {
-            let resolved = runs.for_approval(None, Some(&binding.run_id))?;
-            return Some((resolved, snapshot.scheduled));
+            return runs.for_approval(None, Some(&binding.run_id));
         }
     }
     None

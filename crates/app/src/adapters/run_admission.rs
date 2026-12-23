@@ -497,7 +497,11 @@ impl RunAdmission for AppRunAdmission {
                     }
                 }
             };
-            let scope = resolve_bound_scope(scope, run_session.prompt_help_node().is_some());
+            let scope = resolve_bound_scope(
+                scope,
+                run.scheduled,
+                run_session.prompt_help_node().is_some(),
+            );
             let prompt_help = prompt_help_run_context(&handle, &run.session, None);
             let cancel_callback = {
                 let token = cancel.clone();
@@ -781,11 +785,7 @@ impl AgentManager {
         let handle = self.app_handle()?;
         let run_id = run_handle.id().clone();
         let prompt_help = prompt_help.or_else(|| prompt_help_run_context(&handle, &session, None));
-        let scope = if session.file().prompt_help_node().is_some() {
-            ToolScope::PromptHelp
-        } else {
-            ToolScope::Main
-        };
+        let scope = run_handle.scope();
         let on_cancel = {
             let runtime = self.runtime.clone();
             let runtime_handle = handle.0.runtime.clone();
@@ -1550,8 +1550,13 @@ fn resolve_child_scope(parent: ToolScope) -> ToolScope {
     }
 }
 
-fn resolve_bound_scope(scope: ToolScope, has_prompt_help_node: bool) -> ToolScope {
+fn resolve_bound_scope(
+    scope: ToolScope,
+    scheduled: bool,
+    has_prompt_help_node: bool,
+) -> ToolScope {
     match scope {
+        _ if scheduled => ToolScope::Scheduled,
         ToolScope::Scheduled => ToolScope::Scheduled,
         _ if has_prompt_help_node => ToolScope::PromptHelp,
         other => other,
@@ -1565,14 +1570,27 @@ mod tests {
     #[test]
     fn scheduled_scope_is_not_overwritten_by_prompt_help_node() {
         assert_eq!(
-            resolve_bound_scope(ToolScope::Scheduled, true),
+            resolve_bound_scope(ToolScope::Scheduled, false, true),
             ToolScope::Scheduled
         );
         assert_eq!(
-            resolve_bound_scope(ToolScope::Main, true),
+            resolve_bound_scope(ToolScope::Main, false, true),
             ToolScope::PromptHelp
         );
-        assert_eq!(resolve_bound_scope(ToolScope::Main, false), ToolScope::Main);
+        assert_eq!(
+            resolve_bound_scope(ToolScope::Main, false, false),
+            ToolScope::Main
+        );
+    }
+
+    #[test]
+    fn unattended_runs_bind_as_scheduled_for_every_source_scope() {
+        for scope in [ToolScope::Main, ToolScope::Child, ToolScope::Scheduled] {
+            assert_eq!(
+                resolve_bound_scope(scope, true, false),
+                ToolScope::Scheduled
+            );
+        }
     }
 
     #[test]
