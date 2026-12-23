@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -13,10 +13,17 @@ use app::{
     PromptHelpTurn, PromptProposalStatus, RenameSubject, RunOptions, RunOutcome, SettingsPatch,
     SymbolId, Target, UserMessage, WorkspacePath,
 };
+use futures::future::BoxFuture;
 use media::contracts::{
     FakeMediaFactsBackend, FrameSchedule, MediaFacts, MediaFactsBackend, MediaType,
 };
 use media::playback::PixelSize;
+use providers::{
+    InputRoleSpec, KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest,
+    MediaSubmission, ModelParameterSchema, PluginContext, PriceRequest, ProviderBalance,
+    ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType, ProviderPrice,
+    ProviderTaskData, ReferenceRole,
+};
 use serde_json::{Value, json};
 use types::CancellationToken;
 
@@ -1360,5 +1367,351 @@ async fn a_prompt_is_outdated_until_it_or_its_clip_is_newer_than_the_source_clip
     assert_eq!(source("closing").await.as_deref(), Some("Opening"));
     set_age(&directory, "canvases/main/nodes/closing.xml", Duration::ZERO);
     assert_eq!(source("closing").await, None);
+    app.shutdown().await.expect("shutdown");
+}
+
+async fn write_video_node(handle: &app::AppHandle, id: &str, provider: &str, model: &str) {
+    let xml = format!(
+        "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"{provider}\" model=\"{model}\" />\n  <prompt>Rain.</prompt>\n</video-gen>\n"
+    );
+    handle
+        .write_project_file(
+            &WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml")).expect("node path"),
+            &xml,
+            None,
+        )
+        .await
+        .expect("write video node");
+}
+
+async fn run_refine_turn(
+    handle: &app::AppHandle,
+    selection: &app::ModelSelection,
+    node: &str,
+) -> app::SessionHandle {
+    let node = SymbolId::parse(node).expect("node id");
+    let session = handle
+        .open_prompt_help_session(node.clone())
+        .await
+        .expect("session");
+    let task = handle
+        .send_agent_message(
+            AgentMessage::new(
+                session.clone(),
+                UserMessage::new("Refine"),
+                RunOptions::new(selection.clone()),
+            )
+            .with_prompt_help(PromptHelpTurn::new(
+                node,
+                "Rain.".to_owned(),
+                PromptHelpIntent::Refine,
+            )),
+        )
+        .await
+        .expect("send");
+    assert_eq!(
+        task.result().await.expect("run").outcome(),
+        &RunOutcome::Completed
+    );
+    session
+}
+
+fn format_rules(request: &str) -> Option<(String, String)> {
+    let decoded = request_text(request);
+    let (_, section) = decoded.split_once("\n<format_rules reference=\"")?;
+    let (reference, section) = section.split_once("\" scope=\"builtin\">\n")?;
+    let (body, _) = section.split_once("\n</format_rules>")?;
+    let body = body
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    Some((reference.to_owned(), body))
+}
+
+#[tokio::test]
+async fn prompt_help_injects_the_format_rules_of_the_node_model() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start((0..4).map(|_| sse_text_response("ok")).collect());
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    prepare_project(&handle, &temp).await;
+    for (id, model) in [
+        ("minimax", "MiniMax-H3"),
+        ("omni", "gemini-omni-1.2-flash"),
+        ("other", "video-preview"),
+    ] {
+        write_video_node(&handle, id, "studio", model).await;
+    }
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    for node in ["minimax", "omni", "other", "shot"] {
+        run_refine_turn(&handle, &selection, node).await;
+    }
+    let requests = server.recorded_requests();
+    let (reference, minimax) = format_rules(&requests[0]).expect("minimax rules");
+    assert_eq!(reference, "references/methods/formatRules/minimaxH3.md");
+    assert!(minimax.len() <= 10_240, "{} bytes", minimax.len());
+    assert!(minimax.contains("## 6. Frame lines"));
+    assert!(!minimax.contains("openflow:prompt-help-cutoff"));
+    assert!(!minimax.contains("## 8. Capacity"));
+    assert_eq!(
+        format_rules(&requests[1]).expect("omni rules"),
+        (
+            "references/methods/formatRules/geminiOmni.md".to_owned(),
+            include_str!(
+                "../../../../resources/skills/workflow/references/methods/formatRules/geminiOmni.md"
+            )
+            .to_owned()
+        )
+    );
+    let (reference, _) = format_rules(&requests[2]).expect("generic rules");
+    assert_eq!(reference, "references/methods/formatRules/generic.md");
+    assert_eq!(format_rules(&requests[3]), None);
+    assert!(request_text(&requests[0]).contains("do not call read_skill to read that file again"));
+    app.shutdown().await.expect("shutdown");
+}
+
+fn storyboard_document(id: &str) -> String {
+    format!(
+        "---\nid: {id}\nkind: storyboard\nname: {id}\n---\n\n\
+         | 镜号 | 片段/生成方式 | 时长 | 接上一镜 | 画面任务 | 镜头 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+         | S01 | clip / 文生 | 3s | 开场 | 看懂她在等人 | 中景 | 她坐着 | 她抬头 | 她看向右侧 | 雨声 | |\n\
+         | S02 | clip10 / 文生 | 3s | 切镜头 | 看懂他来了 | 近景 | 他站着 | 他走近 | 他停下 | 雨声 | |\n"
+    )
+}
+
+#[tokio::test]
+async fn prompt_help_adds_only_the_unambiguous_storyboard_rows_of_the_clip() {
+    let temp = tempfile::tempdir().expect("temp");
+    let task = "看懂她在等人";
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-leak",
+            "propose_prompt",
+            json!({"prompt": format!("雨夜，{task}，她抬头。")}),
+        ),
+        sse_text_response("ok"),
+        sse_text_response("ok"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    create_prompt_project(&handle, &temp).await;
+    write_video_node(&handle, "clip", "studio", "video-preview").await;
+    let write_document = async |id: &str| {
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("docs/{id}.md")).expect("document path"),
+                &storyboard_document(id),
+                None,
+            )
+            .await
+            .expect("write storyboard");
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+    };
+    write_document("ep01").await;
+    let session = run_refine_turn(&handle, &selection, "clip").await;
+    let request = request_text(&server.recorded_requests()[0]);
+    assert!(request.contains("<storyboard_rows doc=\"ep01\">\n<storyboard_row shot=\"S01\""));
+    assert!(request.contains(&format!("visual_task=\"{task}\"")));
+    assert_eq!(request.matches(task).count(), 1);
+    assert!(!request.contains("看懂他来了"));
+    let results = proposal_results(&handle, &session).await;
+    assert_eq!(results["call-leak"].0, "invalid");
+    assert_eq!(results["call-leak"].1, ["app.prompt_help_visual_task"]);
+
+    write_document("ep02").await;
+    run_refine_turn(&handle, &selection, "clip").await;
+    let requests = server.recorded_requests();
+    let request = request_text(requests.last().expect("second turn"));
+    assert!(!request.contains("<storyboard_rows"));
+    app.shutdown().await.expect("shutdown");
+}
+
+async fn proposal_results(
+    handle: &app::AppHandle,
+    session: &app::SessionHandle,
+) -> BTreeMap<String, (String, Vec<String>)> {
+    let (snapshot, _) = handle
+        .subscribe_agent_session(session)
+        .await
+        .expect("session snapshot");
+    snapshot
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            app::MessagePart::Tool { call, .. } if call.name == "propose_prompt" => {
+                let result: Value =
+                    serde_json::from_str(call.result.as_deref()?).expect("proposal result");
+                let codes = result["diagnostics"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|diagnostic| diagnostic["code"].as_str().map(str::to_owned))
+                    .collect();
+                Some((
+                    call.id.clone(),
+                    (result["status"].as_str()?.to_owned(), codes),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+struct FakeVideoProvider {
+    model: &'static str,
+}
+
+impl MediaProviderPlugin for FakeVideoProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        let mut descriptor = ProviderDescriptor::new("fake", "fake", "1");
+        descriptor.models = vec![ProviderModel::new(
+            self.model,
+            self.model,
+            ProviderModelType::Video,
+        )];
+        descriptor
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        (model_id == self.model).then(|| {
+            ModelParameterSchema::new("fake", self.model, "fake", providers::MediaType::Video)
+                .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 9))
+                .with_input_role(InputRoleSpec::new(ReferenceRole::FirstFrame, 1))
+        })
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "fake-adapter-1"
+    }
+
+    fn generate(
+        &self,
+        _request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        Box::pin(async { Err(ProviderError::unsupported("not used by this test")) })
+    }
+
+    fn resume(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        Box::pin(async { Err(ProviderError::unsupported("not used by this test")) })
+    }
+
+    fn cancel(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async { Ok(ProviderBalance::new(0.0, "credits", KeyBalance::Unlimited)) })
+    }
+}
+
+fn six_key_prompt(reference: &str) -> String {
+    format!(
+        "subject_definitions:\n<Subject 1> is the man in {reference}, in a blue robe.\n\n\
+         summary:\n[reference generation] <Subject 1> speaks one line.\n\n\
+         retention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - face and robe.\n\n\
+         detailed_description:\n[Shot 1] Live-action. <Subject 1> (S1) says, <d>[Chinese] 末班车走了。</d>\n\n\
+         overall_soundscape:\nRain.\n\n\
+         non_diegetic_music:\nN/A"
+    )
+}
+
+#[tokio::test]
+async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
+    let temp = tempfile::tempdir().expect("temp");
+    let plain = "integrated_multimodal_description: [Shot 1] Rain.\n\noverall_soundscape: Rain.\n\nnon_diegetic_music: N/A";
+    let frame_line =
+        "For the target video, at 0.00 seconds into the target video, Picture 1 is fully referenced.";
+    let cases: [(&str, String, &[&str]); 5] = [
+        ("call-valid", six_key_prompt("@{linxiao#image}"), &[]),
+        (
+            "call-bare",
+            six_key_prompt("@{linxiao}"),
+            &["app.prompt_help_english_body"],
+        ),
+        (
+            "call-chinese",
+            plain.replace("[Shot 1] Rain.", "[Shot 1] 雨夜。"),
+            &["app.prompt_help_english_body"],
+        ),
+        (
+            "call-marker",
+            plain.replace("[Shot 1] Rain.", "[Shot 1] The man in <Picture 1> waits."),
+            &["app.prompt_help_native_marker"],
+        ),
+        (
+            "call-frame",
+            format!("{frame_line}\n\n{plain}"),
+            &["app.prompt_help_frame_line"],
+        ),
+    ];
+    let mut responses = cases
+        .iter()
+        .map(|(id, prompt, _)| {
+            sse_tool_call_response(id, "propose_prompt", json!({"prompt": prompt}))
+        })
+        .collect::<Vec<_>>();
+    responses.push(sse_text_response("done"));
+    let server = FakeProviderServer::start(responses);
+    let facts = Arc::new(FakeMediaFactsBackend::new());
+    let ports = app::PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(Arc::new(FakeVideoProvider {
+            model: "minimax-h3",
+        }));
+    let (mut app, handle) = common::start_app_with_ports(&temp, ports).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let (directory, _) = prepare_project(&handle, &temp).await;
+    facts.set_facts(
+        std::fs::canonicalize(directory)
+            .expect("project directory")
+            .join("media/imports/young.png"),
+        MediaFacts::new()
+            .with_media_type(MediaType::Image)
+            .with_size_bytes(11)
+            .with_dimensions(PixelSize(64, 64)),
+    );
+    write_video_node(&handle, "clip", "fake", "minimax-h3").await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let session = run_refine_turn(&handle, &selection, "clip").await;
+    let results = proposal_results(&handle, &session).await;
+    for (id, _, expected) in &cases {
+        let (status, codes) = results.get(*id).expect("proposal result");
+        assert_eq!(
+            status,
+            if expected.is_empty() { "valid" } else { "invalid" },
+            "{id}: {codes:?}"
+        );
+        assert_eq!(codes, expected, "{id}");
+    }
     app.shutdown().await.expect("shutdown");
 }

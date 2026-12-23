@@ -7,6 +7,7 @@ pub mod graph;
 pub mod language;
 mod manifest;
 pub mod schema;
+pub mod storyboard;
 pub mod syntax;
 
 pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
@@ -48,6 +49,9 @@ pub use entity_media_edit::{
     EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,
     remove_entity_variant_media, rename_entity_variant_media, reorder_entity_variant_media,
     reorder_entity_variant_media_span,
+};
+pub use storyboard::{
+    StoryboardRow, parse_storyboard_rows, storyboard_clip_rows, storyboard_rows_digest,
 };
 pub use syntax::{
     Address, ExpectedToken, FrameIndex, Identifier, IdentifierRole, MAX_IDENTIFIER_BYTES,
