@@ -824,9 +824,6 @@ agent.context.plugin_injected:
 agent.plugin.checking:
   en: 'Checking with plugins…'
   zh-CN: '插件检查中'
-agent.plugin.retrying:
-  en: 'Retrying with plugin (attempt %{attempt})'
-  zh-CN: '插件重试中（第 %{attempt} 次）'
 agent.plugin.overlay_modified:
   en: 'Model request view modified by %{plugin} (this request only, not saved to history)'
   zh-CN: '模型请求视图已由 %{plugin} 修改（仅本次请求，未写入历史）'

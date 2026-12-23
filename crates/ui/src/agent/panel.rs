@@ -1602,6 +1602,7 @@ struct SurfaceEntry {
     view: Option<app::AssistantSurfaceView>,
     inputs: HashMap<String, Entity<InputState>>,
     input_values: HashMap<String, String>,
+    pending_input: Option<String>,
     error: Option<SharedString>,
     loading: bool,
 }
@@ -1955,7 +1956,13 @@ impl AgentPanel {
                         this.refresh_questions(cx);
                         cx.notify();
                     }
-                    AppStateEvent::SettingsChanged => this.load_models(cx),
+                    AppStateEvent::SettingsChanged => {
+                        this.load_models(cx);
+                        this.refresh_assistant_surfaces(cx);
+                    }
+                    AppStateEvent::PluginActivityChanged { .. } => {
+                        this.refresh_assistant_surfaces(cx);
+                    }
                     AppStateEvent::PluginsChanged
                     | AppStateEvent::PluginSettingsChanged { .. } => {
                         this.refresh_plugin_commands(cx);
@@ -1981,7 +1988,6 @@ impl AgentPanel {
                     | AppStateEvent::LocalModelsChanged
                     | AppStateEvent::RepositoryChanged
                     | AppStateEvent::TrashChanged
-                    | AppStateEvent::PluginActivityChanged { .. }
                     | AppStateEvent::PluginNodeStatusChanged { .. }
                     | AppStateEvent::UpdateChanged
                     | AppStateEvent::OpenGenerationNode => {}
@@ -2394,7 +2400,6 @@ impl AgentPanel {
         let open_message = self.open_message_surface.clone();
         let sidebar = self.sidebar_surfaces.clone();
         let composer = self.composer_surfaces.clone();
-        let message = self.message_surfaces.clone();
         self.surface_entries.retain(|key, _| match key.slot {
             app::AssistantSurfaceSlot::SidebarPage => {
                 sidebar.iter().any(|descriptor| surface_descriptor_matches_key(descriptor, key))
@@ -2451,6 +2456,7 @@ impl AgentPanel {
             let entry = self.surface_entries.entry(key.clone()).or_default();
             entry.loading = true;
             entry.error = None;
+            entry.pending_input = None;
         }
         let request = app::SurfaceRequest {
             surface_id: key.surface_id.clone(),
@@ -2503,9 +2509,11 @@ impl AgentPanel {
                 if let Some(tree) = view.tree() {
                     self.sync_surface_inputs(&key, tree, &mut entry, window, cx);
                 }
+                entry.pending_input = None;
                 entry.view = Some(view);
             }
             Err(error) => {
+                entry.pending_input = None;
                 entry.error = Some(SharedString::from(localize_error(&error).message));
             }
         }
@@ -2536,7 +2544,10 @@ impl AgentPanel {
             entry.input_values.insert(id_key.clone(), tree_value.clone());
             if let Some(input) = entry.inputs.get(&id_key).cloned() {
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
-                if !focused && input.read(cx).value().as_ref() != tree_value.as_str() {
+                let committed = entry.pending_input.as_deref() == Some(id_key.as_str());
+                if (committed || !focused)
+                    && input.read(cx).value().as_ref() != tree_value.as_str()
+                {
                     input.update(cx, |state, cx| {
                         state.set_value(tree_value.clone(), window, cx);
                     });
@@ -2591,6 +2602,8 @@ impl AgentPanel {
         }
         let revision = view.revision();
         let event_json = surface_event_json(revision, &draft);
+        let pending_input = (draft.kind == app::UiEventKind::Commit)
+            .then(|| draft.component.as_str().to_owned());
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.surface_generation;
         let window_handle = self.window_handle;
@@ -2601,6 +2614,7 @@ impl AgentPanel {
         if let Some(entry) = self.surface_entries.get_mut(&key) {
             entry.loading = true;
             entry.error = None;
+            entry.pending_input = pending_input;
         }
         if is_accessory {
             self.sync_composer_surfaces(cx);
@@ -9439,22 +9453,9 @@ impl AgentPanel {
                 )
                 .into_owned(),
             );
-            let latest_attempt = self
-                .plugin_audit
-                .retries
-                .iter()
-                .map(|retry| retry.attempt)
-                .max()
-                .unwrap_or(0);
-            let tip = SharedString::from(
-                t!("agent.plugin.retrying", attempt = latest_attempt).into_owned(),
-            );
             column = column.child(
                 h_flex()
                     .id("agent-plugin-extra-usage")
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(tip.clone()).build(window, cx)
-                    })
                     .child(
                         StatusBadge::new(StatusTone::Warning, label)
                             .variant(StatusBadgeVariant::Soft)
@@ -14933,5 +14934,25 @@ mod tests {
             );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn surface_event_json_carries_revision_component_kind_and_value() {
+        let draft = crate::plugin_ui::PluginUiEventDraft {
+            component: app::UiId::parse("surface.save").expect("component id"),
+            kind: app::UiEventKind::Commit,
+            value: app::UiEventValue::Text("balanced".to_owned()),
+        };
+        let event: serde_json::Value =
+            serde_json::from_str(&super::surface_event_json(7, &draft)).expect("event json");
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "revision": 7,
+                "id": "surface.save",
+                "kind": "commit",
+                "value": "balanced",
+            })
+        );
     }
 }
