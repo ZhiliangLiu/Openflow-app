@@ -1330,23 +1330,18 @@ fn find_unique<L: PatchLine>(
         }
         return Err(MatchFailure::NotFound);
     }
-    if let Some(hint) = start_line_hint {
-        let hinted_start = hint.max(from);
-        if hinted_start.saturating_add(expected.len()) <= lines.len() {
-            for mode in LINE_MATCH_MODES {
-                if matches_at(lines, expected, hinted_start, mode) {
-                    return Ok(hinted_start);
-                }
+    let hinted_start = start_line_hint
+        .map(|hint| hint.max(from))
+        .filter(|start| start.saturating_add(expected.len()) <= lines.len());
+    for mode in LINE_MATCH_MODES {
+        if let Some(start) = hinted_start {
+            if matches_at(lines, expected, start, mode) {
+                return Ok(start);
             }
-            for mode in LINE_MATCH_MODES {
-                if let Some(position) = find_unique_with_mode(lines, expected, hinted_start, mode)?
-                {
-                    return Ok(position);
-                }
+            if let Some(position) = find_unique_with_mode(lines, expected, start, mode)? {
+                return Ok(position);
             }
         }
-    }
-    for mode in LINE_MATCH_MODES {
         if let Some(position) = find_unique_with_mode(lines, expected, from, mode)? {
             return Ok(position);
         }
@@ -1623,6 +1618,14 @@ mod tests {
                 first_match_line: 1,
             }
         );
+    }
+
+    #[test]
+    fn exact_match_wins_over_a_fuzzy_match_at_a_drifted_hint() {
+        let lines = split_text_lines("hello\nother\n  hello  \n");
+        assert_eq!(find_unique(&lines, &["hello"], 0, false, Some(2)), Ok(0));
+        let lines = split_text_lines("first\nother\n  hello  \n");
+        assert_eq!(find_unique(&lines, &["hello"], 0, false, Some(2)), Ok(2));
     }
 
     #[test]

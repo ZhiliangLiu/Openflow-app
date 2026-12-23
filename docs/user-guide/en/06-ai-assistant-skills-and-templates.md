@@ -46,7 +46,7 @@ Choosing a mode takes effect immediately for the active conversation and is save
 
 Sandboxed commands can write only to the project folder and a temporary folder, cannot change canvas files, `openflow.toml` or `results`, have no network access, and cannot read the keys, settings and logs Openflow saves (`credentials.json`, the media connections folder, `settings.json` and `logs`). In your home folder they also cannot read `.ssh`, `.aws`, `.gnupg`, `.netrc`, `.config/gh`, `.npmrc`, `.pypirc`, `.docker`, `.kube`, `.git-credentials`, `.config/gcloud`, `.azure`, `.claude`, `.codex`, `.zsh_history`, `.bash_history`, `Library/Keychains` and `Library/Application Support`. A project stored inside one of these folders stays usable. Project edits do not ask each time because you can undo them.
 
-Safety boundaries always take precedence over the selected mode: Plan mode keeps read-only restrictions regardless of `Full access`, and scheduled automation runs never receive unsandboxed execution automatically, preserving their sandbox isolation.
+Safety boundaries always take precedence over the selected mode: Plan mode keeps read-only restrictions regardless of `Full access`, and scheduled automation runs never receive unsandboxed execution automatically, preserving their sandbox isolation. Sub-agents follow the same limits at every level: while the main conversation is in Plan mode they are read-only too, and sub-agents started by a scheduled automation keep its read-only sandbox and cannot ask you questions or request approval, even if you continue their conversation later.
 
 ### Thinking and Tool Rows
 

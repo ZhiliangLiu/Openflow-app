@@ -2488,9 +2488,10 @@ impl SemanticCanvasTool {
 
 impl Tool for SemanticCanvasTool {
     fn definition(&self) -> ToolDefinition {
-        let (name, parameters) = match self.operation {
+        let (name, description, parameters) = match self.operation {
             SemanticCanvasOperation::AddNode => (
                 "addCanvasNode",
+                "Add a media, note, or previz card to a semantic canvas; create a generation node by writing canvases/<canvas>/nodes/<id>.xml instead.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2509,6 +2510,7 @@ impl Tool for SemanticCanvasTool {
             ),
             SemanticCanvasOperation::UpdateNode => (
                 "updateCanvasNode",
+                "Update the data of a media, note, or previz card on a semantic canvas.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2525,6 +2527,7 @@ impl Tool for SemanticCanvasTool {
             ),
             SemanticCanvasOperation::DeleteNodes => (
                 "deleteCanvasNodes",
+                "Remove cards from a semantic canvas by id.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2536,6 +2539,7 @@ impl Tool for SemanticCanvasTool {
             ),
             SemanticCanvasOperation::MoveNodes => (
                 "moveCanvasNodes",
+                "Move cards on a semantic canvas to new positions.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2558,6 +2562,7 @@ impl Tool for SemanticCanvasTool {
             ),
             SemanticCanvasOperation::SetViewport => (
                 "setCanvasViewport",
+                "Set the position and zoom of a semantic canvas viewport.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2572,7 +2577,7 @@ impl Tool for SemanticCanvasTool {
         };
         ToolDefinition::new(
             name,
-            "Apply a layout change to a semantic canvas. Generation node files are cards whose id is the node id and are never added or mounted as ref cards: create a generation node by writing canvases/<canvas>/nodes/<id>.xml, and it appears on the canvas automatically. Global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards. addCanvasNode and updateCanvasNode only accept media, note, and previz cards.",
+            description,
             parameters,
         )
         .with_access(ToolAccess::Mutating)

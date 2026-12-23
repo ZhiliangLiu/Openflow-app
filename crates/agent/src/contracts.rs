@@ -409,8 +409,6 @@ pub struct TeamMember {
     pub instructions_content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delegates: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -441,11 +439,6 @@ impl TeamMember {
 
     pub fn with_delegates(mut self, delegates: Vec<String>) -> Self {
         self.delegates = delegates;
-        self
-    }
-
-    pub fn with_tools(mut self, tools: Vec<String>) -> Self {
-        self.tools = Some(tools);
         self
     }
 
@@ -3677,8 +3670,8 @@ mod tests {
         assert_eq!(director.instructions, "members/director.md");
         assert_eq!(director.delegates, vec!["writer", "reviewer"]);
         assert_eq!(
-            director.tools,
-            Some(vec!["read".to_owned(), "ls".to_owned()])
+            director.extra.get("tools"),
+            Some(&json!(["read", "ls"]))
         );
         assert_eq!(director.skills, vec!["storyboard"]);
         assert_eq!(director.knowledge, vec!["continuity.md"]);

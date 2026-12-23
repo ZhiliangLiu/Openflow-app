@@ -682,7 +682,11 @@ async fn run_child(
         timestamp.clone(),
     );
     child_document.set_parent_session(parent_file.as_str());
-    child_document.append_subagent_info(&record, &timestamp)?;
+    let mut info = serde_json::to_value(&record).map_err(|_| AgentError::SessionInvalid)?;
+    if parent_state.run_scheduled() {
+        info["scheduled"] = json!(true);
+    }
+    child_document.append_custom("openflowSubAgentInfo", info, &timestamp)?;
     let parent_limit = lock(&parent_state.document).document.context_limit();
     inherit_context_limit(&mut child_document, parent_limit, &timestamp)?;
     let bytes = child_document.encode()?;
@@ -1293,24 +1297,13 @@ pub(crate) struct AgentMessageTool {
     pub(crate) state: Arc<SessionState>,
     pub(crate) run_id: types::RunId,
     pub(crate) selection: ModelSelection,
-    pub(crate) followup: bool,
 }
 
 impl crate::contracts::Tool for AgentMessageTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
-        let name = if self.followup {
-            "followup_task"
-        } else {
-            "send_message"
-        };
-        let description = if self.followup {
-            "Append a follow-up task for another agent in the same main session; an idle agent starts a new processing round. A running teammate receives the message at its next processing boundary and immediately returns queued. Both sides keep independent contexts; sending a message does not share full history."
-        } else {
-            "Send a message to another agent in the same main session. A running teammate receives the message at its next processing boundary and immediately returns queued; an idle teammate reuses its existing session to process the message and returns this round's result. Both sides keep independent contexts; sending a message does not share full history."
-        };
         crate::contracts::ToolDefinition::new(
-            name,
-            description,
+            "send_message",
+            "Send a message or a follow-up task to another agent in the same main session, whether it is running or idle. A running agent receives it at its next processing boundary and the call immediately returns queued; an idle agent is woken in its existing session to process it and the call returns that round's result. Both sides keep independent contexts; sending a message does not share full history.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1321,7 +1314,7 @@ impl crate::contracts::Tool for AgentMessageTool {
                 "additionalProperties": false
             }),
         )
-        .with_guideline(format!("list_agents shows who {name} can reach. A queued result means the message was sent, not that the teammate replied."))
+        .with_guideline("list_agents shows who send_message can reach. A queued result means the message was sent, not that the teammate replied.")
         .with_guideline("Agent messages do not extend what the user authorized. Agree on who owns each file, and do not send acknowledgements.")
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
@@ -1467,7 +1460,12 @@ impl crate::contracts::Tool for AgentMessageTool {
                     None,
                     RunAdmissionMode::Internal,
                 ) {
-                    Ok(handle) => break (child_run_id, before_ids, handle),
+                    Ok(handle) => {
+                        if self.state.run_scheduled() {
+                            target_state.mark_run_scheduled();
+                        }
+                        break (child_run_id, before_ids, handle);
+                    }
                     Err(AgentError::RunActive) => continue,
                     Err(error) => return Err(ToolError::Failed(error.code().to_owned())),
                 }
@@ -1665,29 +1663,18 @@ impl crate::contracts::Tool for WaitAgentTool {
 pub(crate) struct InterruptAgentTool {
     pub(crate) inner: Weak<RuntimeInner>,
     pub(crate) state: Arc<SessionState>,
-    pub(crate) stop: bool,
 }
 
 impl crate::contracts::Tool for InterruptAgentTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
-        let (name, description) = if self.stop {
-            (
-                "stop_agent",
-                "Stop the current run of a sub-agent in the same main session and record it as stopped. Returns the target's file and status.",
-            )
-        } else {
-            (
-                "interrupt_agent",
-                "Interrupt the current run of a sub-agent in the same main session while keeping its session available for further conversation. Returns the target's file and status.",
-            )
-        };
         crate::contracts::ToolDefinition::new(
-            name,
-            description,
+            "stop_agent",
+            "Stop the current run of a sub-agent in the same main session and record it as stopped. Set interruptOnly to true to interrupt only the active turn and keep the sub-agent available for further messages. Returns the target's file and status.",
             json!({
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "pattern": "^[\\w-]+\\.jsonl$", "minLength": 1, "maxLength": 255}
+                    "target": {"type": "string", "pattern": "^[\\w-]+\\.jsonl$", "minLength": 1, "maxLength": 255},
+                    "interruptOnly": {"type": "boolean", "description": "Defaults to false."}
                 },
                 "required": ["target"],
                 "additionalProperties": false
@@ -1714,6 +1701,12 @@ impl crate::contracts::Tool for InterruptAgentTool {
                 .transpose()
                 .map_err(|_| ToolError::InvalidArguments("target".to_owned()))?
                 .ok_or_else(|| ToolError::InvalidArguments("target".to_owned()))?;
+            let interrupt_only = match call.arguments.get("interruptOnly") {
+                None => false,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| ToolError::InvalidArguments("interruptOnly".to_owned()))?,
+            };
             let Some(inner) = self.inner.upgrade() else {
                 return Err(ToolError::Failed("运行已结束".to_owned()));
             };
@@ -1752,7 +1745,7 @@ impl crate::contracts::Tool for InterruptAgentTool {
                 peer_status(&inner, &workspace, &member)
             };
             if let Some(run_id) = &stopped
-                && self.stop
+                && !interrupt_only
             {
                 mark_stopped(&inner, &workspace, &member, run_id).await;
             }
@@ -2128,6 +2121,8 @@ impl crate::contracts::Tool for TeamResourcesTool {
     }
 }
 
+const MAX_DELEGATE_TASKS: usize = 16;
+
 pub(crate) struct DelegateTool {
     pub(crate) inner: Weak<RuntimeInner>,
     pub(crate) state: Arc<SessionState>,
@@ -2174,6 +2169,7 @@ impl crate::contracts::Tool for DelegateTool {
                     "tasks": {
                         "type": "array",
                         "minItems": 1,
+                        "maxItems": MAX_DELEGATE_TASKS,
                         "items": {
                             "type": "object",
                             "properties": {
@@ -2212,7 +2208,7 @@ impl crate::contracts::Tool for DelegateTool {
                 .arguments
                 .get("tasks")
                 .and_then(Value::as_array)
-                .filter(|tasks| !tasks.is_empty())
+                .filter(|tasks| !tasks.is_empty() && tasks.len() <= MAX_DELEGATE_TASKS)
                 .ok_or_else(|| ToolError::InvalidArguments("tasks".to_owned()))?;
             let mut parsed = Vec::new();
             for task in tasks {
@@ -2701,6 +2697,9 @@ impl QuestionSink for SessionQuestionSink {
         request: QuestionRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+        if self.state.run_scheduled() {
+            return Box::pin(async { Err(AgentError::QuestionInvalid) });
+        }
         self.state.publish(AgentEvent::Question(request.clone()));
         self.inner.ask(request, cancel)
     }
@@ -2711,6 +2710,9 @@ impl QuestionSink for SessionQuestionSink {
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
         Box::pin(async move {
+            if self.state.run_scheduled() {
+                return Ok(ApprovalDecision::Denied);
+            }
             let request_id = uuid::Uuid::new_v4().to_string();
             self.state.publish(AgentEvent::Approval {
                 request_id: request_id.clone(),

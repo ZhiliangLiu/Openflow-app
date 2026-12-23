@@ -26,7 +26,7 @@ use crate::stream_gate_v1_5::{
     AttemptGateBuffer, GateEventIdentity, GateOutcome, SharedGateConfig, StreamGateEvaluation,
     evaluate_stream_gate, select_replay_fallback,
 };
-const RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
+pub(crate) const RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -591,7 +591,7 @@ impl RuntimeInner {
         event_time: Instant,
         turn: &mut Turn,
         progress: &mut StreamProgress,
-    ) {
+    ) -> Result<(), AgentError> {
         progress.last_event = Some(event_time);
         progress.released |= match &event {
             providers::TextEvent::TextDelta { text, .. }
@@ -669,6 +669,7 @@ impl RuntimeInner {
                 name,
             } => {
                 let block_id = format!("{turn_index}:{block_id}");
+                check_tool_block_owner(turn, &block_id, &call_id)?;
                 finish_active_thinking(turn, event_time, None);
                 ensure_call(turn, &call_id, &name, Value::Null);
                 let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
@@ -712,13 +713,8 @@ impl RuntimeInner {
                 arguments,
             } => {
                 let block_id = format!("{turn_index}:{block_id}");
+                let name = finished_tool_name(turn, &block_id, &call_id)?;
                 finish_active_thinking(turn, event_time, None);
-                let name = turn
-                    .calls
-                    .iter()
-                    .find(|call| call.id == call_id)
-                    .map(|call| call.name.clone())
-                    .unwrap_or_default();
                 ensure_call(turn, &call_id, &name, arguments.clone());
                 if let Some(call) = turn.calls.iter_mut().find(|call| call.id == call_id) {
                     call.arguments = arguments.clone();
@@ -763,6 +759,7 @@ impl RuntimeInner {
             }
             _ => {}
         }
+        Ok(())
     }
 
     async fn evaluate_gate(
@@ -987,7 +984,11 @@ impl RuntimeInner {
                         held.arrived_at,
                         turn,
                         progress,
-                    );
+                    )
+                    .map_err(|error| ConsumeOutcome::Failed {
+                        error,
+                        released: progress.released,
+                    })?;
                 }
                 Ok(())
             }
@@ -1097,7 +1098,7 @@ impl RuntimeInner {
                                 released: progress.released,
                             };
                         }
-                        self.apply_stream_event(
+                        if let Err(error) = self.apply_stream_event(
                             state,
                             run_id,
                             task_id,
@@ -1106,7 +1107,12 @@ impl RuntimeInner {
                             now,
                             turn,
                             &mut progress,
-                        );
+                        ) {
+                            return ConsumeOutcome::Failed {
+                                error,
+                                released: progress.released,
+                            };
+                        }
                         (false, false)
                     }
                 }
@@ -1421,6 +1427,35 @@ fn finish_thinking_block(block: &mut TurnBlock, now: Instant) {
     }
 }
 
+fn check_tool_block_owner(turn: &Turn, block_id: &str, call_id: &str) -> Result<(), AgentError> {
+    let reused = turn.blocks.iter().any(|block| {
+        block.id == block_id
+            && block.kind == TurnBlockKind::ToolCall
+            && !block.call_id.is_empty()
+            && block.call_id != call_id
+    });
+    if reused {
+        return Err(AgentError::Provider(providers::ProviderError::bad_response(
+            "tool call block is reused by another call",
+        )));
+    }
+    Ok(())
+}
+
+fn finished_tool_name(turn: &Turn, block_id: &str, call_id: &str) -> Result<String, AgentError> {
+    check_tool_block_owner(turn, block_id, call_id)?;
+    turn.calls
+        .iter()
+        .find(|call| call.id == call_id)
+        .map(|call| call.name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| {
+            AgentError::Provider(providers::ProviderError::bad_response(
+                "tool call finished without a name",
+            ))
+        })
+}
+
 fn ensure_block(turn: &mut Turn, id: &str, kind: TurnBlockKind, name: &str) -> usize {
     if let Some(position) = turn
         .blocks
@@ -1714,14 +1749,14 @@ fn bounded_annotations(value: Value) -> Value {
     }
 }
 
-fn retry_delay(attempt: usize, retry_after: Option<Duration>) -> Option<Duration> {
+pub(crate) fn retry_delay(attempt: usize, retry_after: Option<Duration>) -> Option<Duration> {
     let delay = retry_after.unwrap_or_else(|| {
         Duration::from_millis(RETRY_DELAYS_MS[attempt.min(RETRY_DELAYS_MS.len() - 1)])
     });
     (delay <= MAX_RETRY_DELAY).then_some(delay)
 }
 
-fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {
+pub(crate) fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {
     match error {
         providers::ProviderError::RateLimited {
             retry_after_seconds: Some(seconds),
@@ -1746,5 +1781,34 @@ mod tests {
         assert!(turn.blocks[position].thinking_started.is_none());
         finish_active_thinking(&mut turn, now + Duration::from_secs(1), None);
         assert_eq!(turn.blocks[position].duration_ms, Some(350));
+    }
+
+    #[test]
+    fn finished_tool_calls_reject_reused_blocks_and_missing_names() {
+        let bad_response = |result: Result<String, AgentError>| {
+            matches!(
+                result,
+                Err(AgentError::Provider(
+                    providers::ProviderError::BadResponse { .. }
+                ))
+            )
+        };
+        let mut turn = Turn::default();
+        assert!(bad_response(finished_tool_name(&turn, "0:a", "call-a")));
+        ensure_call(&mut turn, "call-a", "echo", Value::Null);
+        ensure_call(&mut turn, "call-b", "echo", Value::Null);
+        ensure_call(&mut turn, "call-blank", " ", Value::Null);
+        let position = ensure_block(&mut turn, "0:a", TurnBlockKind::ToolCall, "echo");
+        turn.blocks[position].call_id = "call-a".to_owned();
+        assert_eq!(
+            finished_tool_name(&turn, "0:a", "call-a"),
+            Ok("echo".to_owned())
+        );
+        assert_eq!(
+            finished_tool_name(&turn, "0:b", "call-b"),
+            Ok("echo".to_owned())
+        );
+        assert!(bad_response(finished_tool_name(&turn, "0:a", "call-b")));
+        assert!(bad_response(finished_tool_name(&turn, "0:c", "call-blank")));
     }
 }

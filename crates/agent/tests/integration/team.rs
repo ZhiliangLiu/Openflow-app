@@ -987,6 +987,163 @@ async fn team_entry_delegates_to_members_that_get_their_own_tools() {
 }
 
 #[tokio::test]
+async fn delegate_rejects_more_than_sixteen_tasks() {
+    let tasks = vec![json!({"member": "writer", "task": "write"}); 17];
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_call(
+            "block-team",
+            "team-1",
+            "spawn_agent",
+            json!({"task": "make a board", "team": "storyboardTeam"}),
+        ),
+        tool_call(
+            "block-delegate",
+            "delegate-1",
+            "delegate",
+            json!({"tasks": tasks}),
+        ),
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        Arc::new(StoryboardTeams::default()),
+        sessions.clone(),
+        Vec::new(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let outcome = drive(&runtime, &session, "use the storyboard team").await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(sessions.files.lock().unwrap().len(), 2);
+}
+
+#[derive(Default)]
+struct MutatingTool {
+    executions: AtomicU64,
+}
+
+impl Tool for MutatingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new("mutate", "Test mutation", json!({"type": "object"}))
+            .with_access(ToolAccess::Mutating)
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        self.executions.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(ToolOutput::text("mutated")) })
+    }
+}
+
+#[tokio::test]
+async fn plan_mode_reaches_members_delegated_by_a_team_entry() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_call(
+            "block-team",
+            "team-1",
+            "spawn_agent",
+            json!({"task": "make a board", "team": "storyboardTeam"}),
+        ),
+        tool_call(
+            "block-delegate",
+            "delegate-1",
+            "delegate",
+            json!({"tasks": [{"member": "writer", "task": "write shot one"}]}),
+        ),
+        tool_call("block-mutate", "mutate-1", "mutate", json!({})),
+    ]));
+    let tool = Arc::new(MutatingTool::default());
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(StoryboardTeams::default()),
+        sessions.clone(),
+        vec![tool.clone()],
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    runtime
+        .apply(&session, AgentCommand::Plan { enabled: true })
+        .await
+        .unwrap();
+    let outcome = drive(&runtime, &session, "plan the board").await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(model.requests.lock().unwrap().len(), 6);
+    assert_eq!(tool.executions.load(Ordering::SeqCst), 0);
+    assert!(sessions.files.lock().unwrap().values().any(|(bytes, _)| {
+        String::from_utf8_lossy(bytes).contains("计划模式只能使用只读工具")
+    }));
+}
+
+async fn grandchild_mutations(root_parent: Option<&str>, plan_active: bool) -> u64 {
+    let sessions = Arc::new(MemorySessions::new());
+    let workspace = workspace();
+    let mut root_records = vec![("openflowPlanMode", json!(plan_active))];
+    if let Some(parent) = root_parent {
+        root_records.push((
+            "openflowSubAgentInfo",
+            subagent_info("root.jsonl", parent, "root"),
+        ));
+    }
+    sessions.seed(
+        &workspace,
+        "root.jsonl",
+        session_bytes("root", root_parent, root_records),
+    );
+    for (file, parent) in [
+        ("child.jsonl", "root.jsonl"),
+        ("grandchild.jsonl", "child.jsonl"),
+    ] {
+        let name = file.trim_end_matches(".jsonl");
+        sessions.seed(
+            &workspace,
+            file,
+            session_bytes(
+                name,
+                Some(parent),
+                vec![("openflowSubAgentInfo", subagent_info(file, parent, name))],
+            ),
+        );
+    }
+    let tool = Arc::new(MutatingTool::default());
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(ScriptedModel::new(vec![tool_call(
+            "block-mutate",
+            "mutate-1",
+            "mutate",
+            json!({}),
+        )])),
+        Arc::new(StoryboardTeams::default()),
+        sessions,
+        vec![tool.clone()],
+    ))
+    .unwrap();
+    let grandchild = runtime
+        .open_session(
+            workspace,
+            Some(SessionFile::parse("grandchild.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let outcome = drive(&runtime, &grandchild, "mutate").await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    tool.executions.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn plan_mode_is_read_from_stored_ancestors_and_survives_ancestry_loops() {
+    assert_eq!(grandchild_mutations(None, true).await, 0);
+    assert_eq!(grandchild_mutations(None, false).await, 1);
+    assert_eq!(
+        grandchild_mutations(Some("grandchild.jsonl"), false).await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn report_rejects_forged_parent_relationship() {
     let sessions = Arc::new(MemorySessions::new());
     let workspace = workspace();
@@ -1200,7 +1357,7 @@ async fn peer_messages_round_trip_between_siblings() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-reply".to_owned(),
                 call_id: "reply-1".to_owned(),
-                name: "followup_task".to_owned(),
+                name: "send_message".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-reply".to_owned(),
@@ -1293,7 +1450,7 @@ async fn peer_messages_round_trip_between_siblings() {
         .unwrap();
     let (sibling_snapshot, _) = runtime.subscribe(&sibling).await.unwrap();
     let followup: Value = serde_json::from_str(
-        tool_results(&sibling_snapshot, "followup_task")[0]
+        tool_results(&sibling_snapshot, "send_message")[0]
             .result
             .as_deref()
             .unwrap_or_default(),
@@ -1410,8 +1567,8 @@ impl ModelStream for ControlModel {
                     0 => tool_call(
                         "block-interrupt",
                         "interrupt-1",
-                        "interrupt_agent",
-                        json!({"target": "child-a.jsonl"}),
+                        "stop_agent",
+                        json!({"target": "child-a.jsonl", "interruptOnly": true}),
                     ),
                     1 => tool_call(
                         "block-stop",
@@ -1584,7 +1741,7 @@ async fn wait_agent_returns_when_child_is_idle() {
 }
 
 #[tokio::test]
-async fn interrupt_agent_and_stop_agent_stop_running_children() {
+async fn stop_agent_interrupts_or_permanently_stops_running_children() {
     let sessions = Arc::new(MemorySessions::new());
     let workspace = workspace();
     seed_tree(&sessions, &workspace, &["child-a.jsonl", "child-b.jsonl"]);
@@ -1630,7 +1787,7 @@ async fn interrupt_agent_and_stop_agent_stop_running_children() {
     assert!(matches!(stopped_b, RunOutcome::Cancelled));
     let (snapshot, _) = runtime.subscribe(&root).await.unwrap();
     let interrupted: Value = serde_json::from_str(
-        tool_results(&snapshot, "interrupt_agent")[0]
+        tool_results(&snapshot, "stop_agent")[0]
             .result
             .as_deref()
             .unwrap_or_default(),
@@ -1639,7 +1796,7 @@ async fn interrupt_agent_and_stop_agent_stop_running_children() {
     assert_eq!(interrupted["file"], "child-a.jsonl");
     assert_eq!(interrupted["status"], "cancelled");
     let stopped: Value = serde_json::from_str(
-        tool_results(&snapshot, "stop_agent")[0]
+        tool_results(&snapshot, "stop_agent")[1]
             .result
             .as_deref()
             .unwrap_or_default(),
@@ -1649,6 +1806,9 @@ async fn interrupt_agent_and_stop_agent_stop_running_children() {
     assert_eq!(stopped["status"], "cancelled");
     assert!(snapshot.sub_agents.iter().any(|agent| {
         agent.file.as_str() == "child-b.jsonl" && agent.status == SubAgentStatus::Cancelled
+    }));
+    assert!(!snapshot.sub_agents.iter().any(|agent| {
+        agent.file.as_str() == "child-a.jsonl" && agent.status == SubAgentStatus::Cancelled
     }));
 }
 

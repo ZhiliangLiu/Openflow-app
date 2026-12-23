@@ -1073,6 +1073,90 @@ async fn context_overflow_compacts_and_retries_without_a_duplicate_assistant() {
 }
 
 #[tokio::test]
+async fn compaction_retries_transient_provider_errors() {
+    let (clock, sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![text("a1", "first"), stop()],
+        vec![text("a2", "second"), stop()],
+        vec![Step::Error(providers::ProviderError::request_too_large(
+            providers::RequestBudget::Upstream,
+            100_000,
+            None,
+            None,
+        ))],
+        vec![network_error()],
+        vec![text("c1", "discarded"), rate_limited(7)],
+        vec![text("c2", "summary"), stop()],
+        vec![text("b2", "final"), stop()],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    for content in ["first", "second", "third"] {
+        let handle = prepared(&runtime, &session, &long_prompt(content)).await;
+        handle.start().unwrap();
+        assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    }
+    assert_eq!(model.calls(), 7);
+    assert_eq!(
+        *sleeps.lock().unwrap(),
+        [Duration::from_secs(2), Duration::from_secs(7)]
+    );
+    let stored = sessions.bytes(&workspace, session.file());
+    assert!(!String::from_utf8_lossy(&stored).contains("discarded"));
+}
+
+#[tokio::test]
+async fn malformed_tool_call_events_fail_the_run_without_another_request() {
+    let started = |call_id: &str| {
+        Step::Event(providers::TextEvent::ToolCallStarted {
+            block_id: "block".to_owned(),
+            call_id: call_id.to_owned(),
+            name: "echo".to_owned(),
+        })
+    };
+    let finished = |call_id: &str| {
+        Step::Event(providers::TextEvent::ToolCallFinished {
+            block_id: "block".to_owned(),
+            call_id: call_id.to_owned(),
+            arguments: serde_json::json!({"text": "world"}),
+        })
+    };
+    for steps in [
+        vec![finished("call-1")],
+        vec![started("call-1"), finished("call-1"), started("call-2")],
+        vec![started("call-1"), finished("call-2")],
+    ] {
+        let (clock, _sleeps) = ImmediateClock::new();
+        let model = Arc::new(ScriptedModel::new(vec![steps]));
+        let runtime = AgentRuntime::new(dependencies(
+            model.clone(),
+            Arc::new(clock),
+            vec![Arc::new(EchoTool)],
+            Arc::new(MemorySessions::new()),
+        ))
+        .unwrap();
+        let session = runtime.open_session(workspace(), None).await.unwrap();
+        let handle = prepared(&runtime, &session, "hi").await;
+        handle.start().unwrap();
+        assert!(matches!(
+            completed(&handle).await,
+            RunOutcome::Failed(AgentError::Provider(
+                providers::ProviderError::BadResponse { .. }
+            ))
+        ));
+        assert_eq!(model.calls(), 1);
+    }
+}
+
+#[tokio::test]
 async fn local_request_too_large_compacts_and_retries_after_stream_error() {
     let (clock, _sleeps) = ImmediateClock::new();
     let sessions = Arc::new(MemorySessions::new());

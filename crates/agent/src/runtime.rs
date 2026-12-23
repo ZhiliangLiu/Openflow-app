@@ -45,7 +45,7 @@ use crate::memory::{
     MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
 };
 use crate::modes;
-use crate::turn::{Turn, TurnCall};
+use crate::turn::{RETRY_DELAYS_MS, Turn, TurnCall, provider_retry_after, retry_delay};
 
 use crate::session::{
     CompactionAnchor, SessionDocument, SessionEntry, SubAgentRecord, new_session_document, now_iso,
@@ -79,9 +79,7 @@ const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "updateGoal",
     "spawn_agent",
     "send_message",
-    "followup_task",
     "wait_agent",
-    "interrupt_agent",
     "stop_agent",
     "list_agents",
     "manageAutomation",
@@ -98,9 +96,7 @@ const CHILD_BUILTIN_TOOLS: &[&str] = &[
     "view_image",
     "update_plan",
     "send_message",
-    "followup_task",
     "wait_agent",
-    "interrupt_agent",
     "stop_agent",
     "list_agents",
     "report",
@@ -114,14 +110,11 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "apply_patch",
     "view_image",
     "update_plan",
-    "exit_plan_mode",
     "getGoal",
     "updateGoal",
     "spawn_agent",
     "send_message",
-    "followup_task",
     "wait_agent",
-    "interrupt_agent",
     "stop_agent",
     "list_agents",
     "memory_list",
@@ -358,6 +351,25 @@ impl SessionState {
             commit_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             close_cancel: types::CancellationToken::new(),
+        }
+    }
+
+    pub(crate) fn run_scheduled(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|active| active.scheduled)
+    }
+
+    pub(crate) fn mark_run_scheduled(&self) {
+        if let Some(active) = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+        {
+            active.scheduled = true;
         }
     }
 
@@ -2659,6 +2671,8 @@ impl RuntimeInner {
             state.set_project_epoch(frozen.epoch().to_owned());
         }
         self.prune_runs();
+        let scheduled = matches!(internal.source, RunSource::Automation { .. })
+            || spawned_by_scheduled_run(&state);
         let mut active = state
             .active
             .lock()
@@ -2671,7 +2685,6 @@ impl RuntimeInner {
         }
         let run_id = internal.run_id.clone();
         let control = Arc::new(RunControl::new(run_id.clone(), &state));
-        let scheduled = matches!(internal.source, RunSource::Automation { .. });
         let source = internal.source.clone();
         let context_window = options
             .selection
@@ -4407,7 +4420,7 @@ impl RuntimeInner {
         cancel: &types::CancellationToken,
         task_id: &str,
     ) -> Option<RunOutcome> {
-        let plan_active = self.plan_active_for(state);
+        let plan_active = self.plan_active_for(state).await;
         let mut index = 0usize;
         while index < turn.calls.len() {
             let mode = tools
@@ -4579,7 +4592,7 @@ impl RuntimeInner {
                     .as_ref()
                     .map(|active| active.source.clone())
                     .unwrap_or(RunSource::User);
-                Self::run_scope(state, &source)
+                permission_scope(state, Self::run_scope(state, &source))
             };
             match crate::codex_tools::plugin_tool_approval(
                 definition.access,
@@ -4961,48 +4974,95 @@ impl RuntimeInner {
             return ToolScope::Child;
         }
         match source {
+            RunSource::User if state.run_scheduled() => ToolScope::Scheduled,
             RunSource::User => ToolScope::Main,
             RunSource::SubAgent { .. } => ToolScope::Child,
             RunSource::Automation { .. } => ToolScope::Scheduled,
         }
     }
 
-    fn plan_active_for(&self, state: &SessionState) -> bool {
-        let (plan_active, parent_file) = {
-            let document = state
-                .document
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let parent_file = document
-                .document
-                .subagent_info()
-                .and_then(|info| info.get("parentFile")?.as_str().map(str::to_owned));
-            (document.document.plan_active(), parent_file)
-        };
-        if plan_active {
-            return true;
-        }
-        let Some(parent_file) = parent_file else {
-            return false;
-        };
-        let Ok(parent_file) = crate::contracts::SessionFile::parse(&parent_file) else {
-            return false;
-        };
-        let key = SessionKey::from_parts(state.handle.workspace(), &parent_file);
-        let parent = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
-            .cloned();
-        parent.is_some_and(|parent| {
-            parent
-                .document
+    async fn plan_active_for(&self, state: &SessionState) -> bool {
+        let workspace = state.handle.workspace();
+        let mut visited = HashSet::from([SessionKey::new(&state.handle)]);
+        let (mut plan_active, mut parent_file) = plan_and_parent(state);
+        while !plan_active {
+            let Some(file) =
+                parent_file.and_then(|file| crate::contracts::SessionFile::parse(&file).ok())
+            else {
+                return false;
+            };
+            let key = SessionKey::from_parts(workspace, &file);
+            if !visited.insert(key.clone()) {
+                return false;
+            }
+            let cached = self
+                .sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .document
-                .plan_active()
-        })
+                .get(&key)
+                .cloned();
+            (plan_active, parent_file) = match cached {
+                Some(ancestor) => plan_and_parent(&ancestor),
+                None => {
+                    let loaded = self
+                        .dependencies
+                        .sessions
+                        .load(workspace.clone(), file)
+                        .await
+                        .and_then(|stored| SessionDocument::parse(&stored.bytes));
+                    match loaded {
+                        Ok(document) => (document.plan_active(), parent_file_of(&document)),
+                        Err(AgentError::SessionNotFound) => return false,
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = error.code(),
+                                "agent.plan_ancestor_unavailable"
+                            );
+                            return true;
+                        }
+                    }
+                }
+            };
+        }
+        true
+    }
+}
+
+fn parent_file_of(document: &SessionDocument) -> Option<String> {
+    document
+        .subagent_info()?
+        .get("parentFile")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn plan_and_parent(state: &SessionState) -> (bool, Option<String>) {
+    let loaded = state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    (
+        loaded.document.plan_active(),
+        parent_file_of(&loaded.document),
+    )
+}
+
+fn spawned_by_scheduled_run(state: &SessionState) -> bool {
+    state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .document
+        .subagent_info()
+        .and_then(|info| info.get("scheduled")?.as_bool())
+        .unwrap_or(false)
+}
+
+fn permission_scope(state: &SessionState, scope: ToolScope) -> ToolScope {
+    if state.run_scheduled() {
+        ToolScope::Scheduled
+    } else {
+        scope
     }
 }
 
@@ -5026,6 +5086,7 @@ fn builtin_tool(
     name: &str,
 ) -> Option<Arc<dyn crate::contracts::Tool>> {
     let host = inner.dependencies.execution_host().cloned();
+    let permission_scope = permission_scope(state, scope);
     match name {
         "exec_command" if cfg!(target_os = "macos") => host.map(|host| {
             Arc::new(
@@ -5034,7 +5095,7 @@ fn builtin_tool(
                     timed_questions(inner.dependencies.questions.clone(), state),
                     state.handle.workspace().clone(),
                     run_id.clone(),
-                    scope,
+                    permission_scope,
                     inner.command_sessions.clone(),
                 )
                 .with_approval_policies(
@@ -5057,7 +5118,7 @@ fn builtin_tool(
                     host,
                     state.handle.workspace().clone(),
                     run_id.clone(),
-                    scope,
+                    permission_scope,
                 )) as Arc<dyn crate::contracts::Tool>
             })
         }
@@ -5066,7 +5127,7 @@ fn builtin_tool(
                 host,
                 state.handle.workspace().clone(),
                 run_id.clone(),
-                scope,
+                permission_scope,
             )) as Arc<dyn crate::contracts::Tool>
         }),
         "update_plan" => Some(Arc::new(UpdatePlanTool::new(
@@ -5096,28 +5157,14 @@ fn builtin_tool(
             state: state.clone(),
             run_id: run_id.clone(),
             selection: selection.clone(),
-            followup: false,
-        })),
-        "followup_task" => Some(Arc::new(AgentMessageTool {
-            inner: Arc::downgrade(inner),
-            state: state.clone(),
-            run_id: run_id.clone(),
-            selection: selection.clone(),
-            followup: true,
         })),
         "wait_agent" => Some(Arc::new(WaitAgentTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
         })),
-        "interrupt_agent" => Some(Arc::new(InterruptAgentTool {
-            inner: Arc::downgrade(inner),
-            state: state.clone(),
-            stop: false,
-        })),
         "stop_agent" => Some(Arc::new(InterruptAgentTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
-            stop: true,
         })),
         "list_agents" => Some(Arc::new(ListAgentsTool {
             inner: Arc::downgrade(inner),
@@ -5422,6 +5469,49 @@ impl RuntimeInner {
         Ok(true)
     }
 
+    async fn stream_compaction_summary(
+        &self,
+        selection: &ModelSelection,
+        request: providers::TextRequest,
+        usage: &mut providers::TokenUsage,
+        cancel: &types::CancellationToken,
+    ) -> Result<
+        (String, Option<providers::FinishReason>),
+        (&'static str, providers::ProviderError),
+    > {
+        let mut stream = self
+            .dependencies
+            .model
+            .stream(selection.clone(), request, cancel.clone())
+            .await
+            .map_err(|error| ("request", error))?;
+        let mut summary = String::new();
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return Err(("stream", providers::ProviderError::Cancelled));
+                }
+                item = stream.next() => item,
+            };
+            match item {
+                Some(Ok(providers::TextEvent::TextDelta { text, .. })) => summary.push_str(&text),
+                Some(Ok(providers::TextEvent::Usage(value))) => {
+                    usage.input = usage.input.saturating_add(value.input);
+                    usage.output = usage.output.saturating_add(value.output);
+                    usage.cache_read = usage.cache_read.saturating_add(value.cache_read);
+                    usage.cache_write = usage.cache_write.saturating_add(value.cache_write);
+                }
+                Some(Ok(providers::TextEvent::Finished { reason })) => {
+                    return Ok((summary, Some(reason)));
+                }
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return Err(("stream", error)),
+                None => return Ok((summary, None)),
+            }
+        }
+    }
+
     pub(crate) async fn compact_run(
         &self,
         state: &Arc<SessionState>,
@@ -5601,62 +5691,44 @@ impl RuntimeInner {
             .with_system(compaction::SYSTEM_PROMPT.to_owned())
             .with_max_output_tokens(summary_out)
             .with_session_id(state.handle.session_id().as_str());
-            let mut stream = match self
-                .dependencies
-                .model
-                .stream(selection.clone(), request, cancel.clone())
-                .await
-            {
-                Ok(stream) => stream,
-                Err(error) => {
-                    if cancel.is_cancelled() {
-                        return Err(AgentError::Cancelled);
-                    }
+            let mut attempt = 0;
+            let (chunk_summary, finished) = loop {
+                let (reason, error) = match self
+                    .stream_compaction_summary(selection, request.clone(), &mut usage, cancel)
+                    .await
+                {
+                    Ok(summary) => break summary,
+                    Err(failure) => failure,
+                };
+                if cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
+                let delay = (error.retryable() && attempt < RETRY_DELAYS_MS.len())
+                    .then(|| retry_delay(attempt, provider_retry_after(&error)))
+                    .flatten();
+                let Some(delay) = delay else {
                     logging::warn!(
-                        reason = "request",
+                        reason,
                         error.code = error.code(),
                         "agent.compaction_failed"
                     );
                     return Ok(Compaction::Failed);
+                };
+                logging::debug!(
+                    attempt,
+                    wait_ms = delay.as_millis(),
+                    provider_id = %selection.provider_id,
+                    model_id = %selection.model_id,
+                    error.code = error.code(),
+                    "agent.request_retry"
+                );
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                    _ = self.dependencies.clock.sleep(delay, cancel.clone()) => {}
                 }
+                attempt += 1;
             };
-            let mut chunk_summary = String::new();
-            let mut finished = None;
-            while let Some(item) = tokio::select! {
-                _ = cancel.cancelled() => return Err(AgentError::Cancelled),
-                item = stream.next() => item,
-            } {
-                if cancel.is_cancelled() {
-                    return Err(AgentError::Cancelled);
-                }
-                match item {
-                    Ok(providers::TextEvent::TextDelta { text, .. }) => {
-                        chunk_summary.push_str(&text);
-                    }
-                    Ok(providers::TextEvent::Usage(value)) => {
-                        usage.input = usage.input.saturating_add(value.input);
-                        usage.output = usage.output.saturating_add(value.output);
-                        usage.cache_read = usage.cache_read.saturating_add(value.cache_read);
-                        usage.cache_write = usage.cache_write.saturating_add(value.cache_write);
-                    }
-                    Ok(providers::TextEvent::Finished { reason }) => {
-                        finished = Some(reason);
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        if cancel.is_cancelled() {
-                            return Err(AgentError::Cancelled);
-                        }
-                        logging::warn!(
-                            reason = "stream",
-                            error.code = error.code(),
-                            "agent.compaction_failed"
-                        );
-                        return Ok(Compaction::Failed);
-                    }
-                }
-            }
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
@@ -7759,9 +7831,7 @@ mod scope_tests {
                 "updateGoal",
                 "spawn_agent",
                 "send_message",
-                "followup_task",
                 "wait_agent",
-                "interrupt_agent",
                 "stop_agent",
                 "list_agents",
                 "manageAutomation",
@@ -7781,9 +7851,7 @@ mod scope_tests {
                 "view_image",
                 "update_plan",
                 "send_message",
-                "followup_task",
                 "wait_agent",
-                "interrupt_agent",
                 "stop_agent",
                 "list_agents",
                 "report",
@@ -7800,14 +7868,11 @@ mod scope_tests {
                 "apply_patch",
                 "view_image",
                 "update_plan",
-                "exit_plan_mode",
                 "getGoal",
                 "updateGoal",
                 "spawn_agent",
                 "send_message",
-                "followup_task",
                 "wait_agent",
-                "interrupt_agent",
                 "stop_agent",
                 "list_agents",
                 "memory_list",

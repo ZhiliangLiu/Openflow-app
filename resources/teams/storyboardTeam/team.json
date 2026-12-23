@@ -11,21 +11,18 @@
       "description": "Defines the creative boundaries, assigns writing and review tasks, and delivers a unified plan.",
       "instructions": "members/director.md",
       "delegates": ["writer", "reviewer"],
-      "tools": ["read", "ls"],
       "skills": ["storyboard"],
       "knowledge": ["continuity.md"]
     },
     "writer": {
       "description": "Writes a written storyboard from a defined plot, characters, and duration constraints.",
       "instructions": "members/writer.md",
-      "tools": ["read", "ls"],
       "skills": ["storyboard"],
       "knowledge": ["continuity.md"]
     },
     "reviewer": {
       "description": "Checks plot coverage, shot feasibility, and continuity of characters and scenes.",
       "instructions": "members/reviewer.md",
-      "tools": ["read", "ls"],
       "knowledge": ["continuity.md"]
     }
   }
