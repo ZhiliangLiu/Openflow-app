@@ -630,6 +630,32 @@ mod tests {
     }
 
     #[test]
+    fn media_edits_keep_the_variant_anchor_before_the_media() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>短发</desc>\n    <anchor lang=\"en\">short dark hair</anchor>\n  </variant>\n</entity>\n";
+        let inserted = insert_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "media/imports/a.png",
+            "Portrait",
+            EntityMediaPlacement::SetPrimary,
+        )
+        .expect("insert succeeds");
+        assert!(inserted.updated_xml().contains(
+            "    <anchor lang=\"en\">short dark hair</anchor>\n    <media id=\"image-1\""
+        ));
+        let removed = remove_entity_variant_media(
+            inserted.updated_xml(),
+            "entities/linxiao.xml",
+            "default",
+            &["image-1".to_owned()],
+        )
+        .expect("remove succeeds");
+        assert_eq!(removed, source);
+    }
+
+    #[test]
     fn append_on_empty_variant_becomes_primary_and_rejects_duplicate_id() {
         let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n  </variant>\n</entity>\n";
         let first = insert_entity_variant_media(

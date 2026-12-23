@@ -1800,7 +1800,10 @@ fn resolve_view_reference(
     if matches!(
         target.selector(),
         Some(
-            SelectorValue::Name | SelectorValue::Summary | SelectorValue::Desc
+            SelectorValue::Name
+                | SelectorValue::Summary
+                | SelectorValue::Desc
+                | SelectorValue::Anchor
         )
     ) {
         let selector = target.selector().map(selector_text).unwrap_or_default();
@@ -4347,6 +4350,7 @@ mod tests {
             "keyframe07#name",
             "alice/winter#name",
             "alice/winter#desc",
+            "alice/winter#anchor",
             "media:imports/alice-winter.png#name",
         ] {
             let text_selector =

@@ -22,6 +22,7 @@ metadata:
 | `#name` | Display name; in image/video prompts a Character's `#name` is only for quoted dialogue (text prompts allow it; outside quotes warns) |
 | `#summary` | Entity or document summary |
 | `#desc` | Entity or variant description |
+| `#anchor` | English visual anchor (`<anchor lang="en">`) of an entity or variant; without one it expands the description and emits the warning `project_model.ref.anchor_missing` |
 | `#image` | Primary image of an entity, variant, image/video media, or image/video generation node; on a video this is its first frame |
 | `#output` | Adopted output of a generation node (media or text output) |
 | `#first` | First displayed frame of a video |
@@ -59,7 +60,9 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 ## Selector choice
 
 - `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it when the prompt should reference the entity by description without attaching its media.
+- `@{<entity>#anchor}` or `@{<entity>/<variant>#anchor}` does the same with the English anchor; use it in an English prompt body when the look should be described without attaching media.
 - Bare `@{<entity>}` or `@{<entity>/<variant>}` binds the primary media and expands text: in image/video prompts a Character entity compiles to the model's native slot marker followed by the visual description with no name, while text prompts and non-character entities keep the name and description.
+- Video models that take an English prompt body (MiniMax H3/Hailuo, Gemini Omni/Veo) expand a bare reference to the slot marker (Gemini Omni/Veo show none) followed by the variant's English anchor, with no display name or `<desc>`, for every entity kind. A variant without an English anchor expands as described above, so add the anchor when `<desc>` is not in English; see `protocol/entity`.
 - In image/video prompts a bare Character reference compiles to the marker plus visual description with no name; a Character's `#name` is for text prompts and quoted dialogue only and warns outside quotes. For prompt-writing anchor phrasing, see `image-prompting` and `workflow` reference `references/methods/promptWriting.md`.
 - `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` binds only the primary image; see `protocol/gen-node` for `<inputs>` and `protocol/canvas` for derived cards and the reference rail.
 

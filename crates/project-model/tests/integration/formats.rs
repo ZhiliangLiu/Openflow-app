@@ -238,6 +238,79 @@ fn entity_requires_exactly_one_desc() -> TestResult {
 }
 
 #[test]
+fn entity_variant_anchors_round_trip_and_stay_optional() -> TestResult {
+    let source = r#"<entity id="hero" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发。</desc>
+    <anchor lang="en">a woman with a low ponytail
+      &amp; a grey wool coat</anchor>
+    <anchor lang="ja">黒髪の女性</anchor>
+    <media id="front" src="media/imports/hero.png" />
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>白发。</desc>
+    <anchor lang="en">  </anchor>
+  </variant>
+</entity>
+"#;
+    let parsed = parse_entity(source, "revision-1");
+    assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+    let entity = parsed.value().ok_or("entity missing")?;
+    let base = entity.base_variant().ok_or("base variant missing")?;
+    let english = "a woman with a low ponytail\n      & a grey wool coat";
+    assert_eq!(base.english_anchor(), Some(english));
+    assert_eq!(base.anchor("ja"), Some("黒髪の女性"));
+    assert_eq!(base.anchor("fr"), None);
+    assert_eq!(entity.variants()[1].english_anchor(), None);
+    assert_eq!(
+        entity.to_xml(),
+        source.replace("    <anchor lang=\"en\">  </anchor>\n", "")
+    );
+    let built = Variant::base("少年").with_anchor("en", english);
+    assert_eq!(built.english_anchor(), Some(english));
+
+    let plain = fixture("entity-valid.xml")?;
+    let parsed = parse_entity(&plain, "revision-1");
+    let entity = parsed.value().ok_or("entity missing")?;
+    assert!(
+        entity
+            .variants()
+            .iter()
+            .all(|variant| variant.english_anchor().is_none())
+    );
+    assert!(!entity.to_xml().contains("<anchor"));
+    Ok(())
+}
+
+#[test]
+fn entity_rejects_invalid_variant_anchors() -> TestResult {
+    for (anchors, field, reported) in [
+        (
+            r#"<anchor lang="en">a</anchor><anchor lang=" en ">b</anchor>"#,
+            "variant.anchor.lang",
+            " en ",
+        ),
+        (r#"<anchor lang=" ">a</anchor>"#, "variant.anchor.lang", " "),
+        ("<anchor>a</anchor>", "variant.anchor.lang", ""),
+        (
+            r#"<anchor lang="en">a <b>c</b></anchor>"#,
+            "variant.anchor",
+            "<b>c</b>",
+        ),
+    ] {
+        let source = format!(
+            r#"<entity id="hero" kind="character" name="Hero"><variant id="default" name="Base"><desc>d</desc>{anchors}</variant></entity>"#
+        );
+        let parsed = parse_entity(&source, "revision-1");
+        assert!(!parsed.is_valid(), "{anchors}");
+        let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
+        assert_eq!(field_of(&diagnostic)?, field);
+        assert_eq!(source_slice(&source, diagnostic.range())?, reported);
+    }
+    Ok(())
+}
+
+#[test]
 fn entity_rejects_duplicate_aliases_after_normalization() -> TestResult {
     let source = fixture("entity-duplicate-alias.xml")?;
     let parsed = parse_entity(&source, "revision-1");

@@ -240,6 +240,7 @@ fn check_selector(selector: &Selector<'_>, expected: &Value) -> Result<(), Box<d
         "name" => SelectorValue::Name,
         "summary" => SelectorValue::Summary,
         "desc" => SelectorValue::Desc,
+        "anchor" => SelectorValue::Anchor,
         "image" => SelectorValue::Image,
         "output" => SelectorValue::Output,
         "first" => SelectorValue::First,

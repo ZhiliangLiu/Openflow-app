@@ -455,6 +455,9 @@ fn parse_entity_source(
     let entity_details = SymbolDetails {
         summary: entity.summary().map(str::to_owned),
         description: base_variant.map(|variant| variant.description().to_owned()),
+        anchor_en: base_variant
+            .and_then(|variant| variant.english_anchor())
+            .map(str::to_owned),
         media_source: base_media.map(|media| media.source().to_owned()),
         media_type: base_media.map(|media| media_type_of(media.source())),
         entity_kind: Some(entity.kind()),
@@ -486,6 +489,7 @@ fn parse_entity_source(
         let variant_media = variant.primary_media();
         let variant_details = SymbolDetails {
             description: Some(variant.description().to_owned()),
+            anchor_en: variant.english_anchor().map(str::to_owned),
             media_source: variant_media.map(|media| media.source().to_owned()),
             media_type: variant_media.map(|media| media_type_of(media.source())),
             entity_kind: Some(entity.kind()),
@@ -542,7 +546,8 @@ fn parse_entity_source(
     let mut budget = MAX_REFERENCE_COUNT;
     let description_ranges = variant_nodes
         .iter()
-        .filter_map(|node| child_elements(*node, "desc").first().copied())
+        .flat_map(|node| node.children())
+        .filter(|child| matches!(child.tag_name().name(), "desc" | "anchor"))
         .flat_map(|node| text_ranges(&node, offset))
         .collect::<Vec<_>>();
     collect_references(
@@ -2101,6 +2106,7 @@ pub enum SelectorLabel {
     Name,
     Summary,
     Description,
+    Anchor,
     Image,
     Output,
     FirstFrame,
@@ -2148,6 +2154,7 @@ pub struct ResolvedTarget {
     pub(crate) selector_label: Option<SelectorLabel>,
     pub(crate) summary: Option<String>,
     pub(crate) description: Option<String>,
+    pub(crate) anchor_en: Option<String>,
     pub(crate) output_text: Option<String>,
     pub(crate) media: Option<ResolvedMedia>,
     pub(crate) audio_media: Option<ResolvedMedia>,
@@ -2192,6 +2199,10 @@ impl ResolvedTarget {
         self.description.as_deref()
     }
 
+    pub fn anchor_en(&self) -> Option<&str> {
+        self.anchor_en.as_deref()
+    }
+
     pub fn output_text(&self) -> Option<&str> {
         self.output_text.as_deref()
     }
@@ -2234,6 +2245,7 @@ fn selector_label(selector: SelectorValue) -> SelectorLabel {
         SelectorValue::Name => SelectorLabel::Name,
         SelectorValue::Summary => SelectorLabel::Summary,
         SelectorValue::Desc => SelectorLabel::Description,
+        SelectorValue::Anchor => SelectorLabel::Anchor,
         SelectorValue::Image => SelectorLabel::Image,
         SelectorValue::Output => SelectorLabel::Output,
         SelectorValue::First => SelectorLabel::FirstFrame,
@@ -2252,7 +2264,10 @@ fn selector_label(selector: SelectorValue) -> SelectorLabel {
 fn selector_is_text(selector: SelectorValue) -> bool {
     matches!(
         selector,
-        SelectorValue::Name | SelectorValue::Summary | SelectorValue::Desc
+        SelectorValue::Name
+            | SelectorValue::Summary
+            | SelectorValue::Desc
+            | SelectorValue::Anchor
     )
 }
 
@@ -2280,6 +2295,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
             SelectorValue::Name
             | SelectorValue::Summary
             | SelectorValue::Desc
+            | SelectorValue::Anchor
             | SelectorValue::Image => Ok(()),
             SelectorValue::Output
             | SelectorValue::First
@@ -2290,7 +2306,10 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
             | SelectorValue::Unknown => Err(forbidden()),
         },
         SymbolCategory::Variant => match selector {
-            SelectorValue::Name | SelectorValue::Desc | SelectorValue::Image => Ok(()),
+            SelectorValue::Name
+            | SelectorValue::Desc
+            | SelectorValue::Anchor
+            | SelectorValue::Image => Ok(()),
             SelectorValue::Summary
             | SelectorValue::Output
             | SelectorValue::First
@@ -2316,6 +2335,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
                 }
                 SelectorValue::Summary
                 | SelectorValue::Desc
+                | SelectorValue::Anchor
                 | SelectorValue::Output
                 | SelectorValue::Image
                 | SelectorValue::First
@@ -2347,6 +2367,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
                 }
                 SelectorValue::Summary
                 | SelectorValue::Desc
+                | SelectorValue::Anchor
                 | SelectorValue::Image
                 | SelectorValue::First
                 | SelectorValue::Last
@@ -2359,6 +2380,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
         SymbolCategory::Document => match selector {
             SelectorValue::Name | SelectorValue::Summary => Ok(()),
             SelectorValue::Desc
+            | SelectorValue::Anchor
             | SelectorValue::Image
             | SelectorValue::Output
             | SelectorValue::First
@@ -2372,6 +2394,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
             SelectorValue::Name => Ok(()),
             SelectorValue::Summary
             | SelectorValue::Desc
+            | SelectorValue::Anchor
             | SelectorValue::Image
             | SelectorValue::Output
             | SelectorValue::First
@@ -2385,6 +2408,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
             SelectorValue::Name => Ok(()),
             SelectorValue::Summary
             | SelectorValue::Desc
+            | SelectorValue::Anchor
             | SelectorValue::Image
             | SelectorValue::Output
             | SelectorValue::First
@@ -2457,6 +2481,7 @@ fn resolve_media_path(
         selector_label: selector.map(selector_label),
         summary: None,
         description: None,
+        anchor_en: None,
         output_text: None,
         media: Some(ResolvedMedia {
             path: path.to_owned(),
@@ -2769,6 +2794,7 @@ pub(crate) fn resolve_internal_in_scope(
                 SelectorValue::Name
                 | SelectorValue::Summary
                 | SelectorValue::Desc
+                | SelectorValue::Anchor
                 | SelectorValue::Unknown,
             )
             | None => {
@@ -2862,6 +2888,7 @@ pub(crate) fn resolve_internal_in_scope(
         selector_label: selector.map(selector_label),
         summary: row.summary().map(str::to_owned),
         description: row.description().map(str::to_owned),
+        anchor_en: row.anchor_en().map(str::to_owned),
         output_text,
         media,
         audio_media,
@@ -3245,6 +3272,7 @@ pub struct ModelSchema {
     pub(crate) language_parameter: Option<String>,
     pub(crate) provider_schema_digest: Option<String>,
     pub(crate) prompt_markers: PromptMarkerPolicy,
+    pub(crate) prefer_english_anchor: bool,
     schema_digest_cache: OnceLock<String>,
 }
 
@@ -3265,6 +3293,7 @@ impl PartialEq for ModelSchema {
             && self.language_parameter == other.language_parameter
             && self.provider_schema_digest == other.provider_schema_digest
             && self.prompt_markers == other.prompt_markers
+            && self.prefer_english_anchor == other.prefer_english_anchor
     }
 }
 
@@ -3288,6 +3317,7 @@ impl ModelSchema {
             language_parameter: None,
             provider_schema_digest: None,
             prompt_markers: PromptMarkerPolicy::default(),
+            prefer_english_anchor: false,
             schema_digest_cache: OnceLock::new(),
         }
     }
@@ -3361,6 +3391,11 @@ impl ModelSchema {
     pub fn with_prompt_markers(mut self, image: bool, video: bool, audio: bool) -> Self {
         self.prompt_markers = PromptMarkerPolicy { image, video, audio };
         self.schema_digest_cache = OnceLock::new();
+        self
+    }
+
+    pub fn with_prefer_english_anchor(mut self, value: bool) -> Self {
+        self.prefer_english_anchor = value;
         self
     }
 
@@ -3530,6 +3565,10 @@ impl ModelSchema {
             MediaType::Audio => self.prompt_markers.audio,
             MediaType::Other => false,
         }
+    }
+
+    pub fn prefer_english_anchor(&self) -> bool {
+        self.prefer_english_anchor
     }
 
     pub fn accepts(&self, role: InputRole) -> bool {
@@ -4146,6 +4185,7 @@ fn transform_for_type(selector: Option<SelectorValue>, media_type: MediaType) ->
             SelectorValue::Name
             | SelectorValue::Summary
             | SelectorValue::Desc
+            | SelectorValue::Anchor
             | SelectorValue::Output
             | SelectorValue::Unknown,
         )
@@ -4533,11 +4573,28 @@ fn description_or_name(target: &ResolvedTarget) -> String {
     }
 }
 
-fn append_character_visual_text(
+fn preferred_english_anchor<'a>(
+    target: &'a ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+) -> Option<&'a str> {
+    if model.prefer_english_anchor() && matches!(consumer, Consumer::VideoPrompt) {
+        target.anchor_en()
+    } else {
+        None
+    }
+}
+
+fn append_visual_text(
     effect: &mut ReferenceEffect,
     target: &ResolvedTarget,
+    english_anchor: Option<&str>,
     marker_expected: bool,
 ) {
+    if let Some(anchor) = english_anchor {
+        effect.push_text(anchor);
+        return;
+    }
     let description = target.description().unwrap_or_default();
     if !description.is_empty() {
         effect.push_text(description.to_owned());
@@ -4610,6 +4667,13 @@ fn field_text(target: &ResolvedTarget, selector: SelectorValue) -> Option<String
         SelectorValue::Name => Some(target.display_name().to_owned()),
         SelectorValue::Summary => Some(target.summary().unwrap_or_default().to_owned()),
         SelectorValue::Desc => Some(target.description().unwrap_or_default().to_owned()),
+        SelectorValue::Anchor => Some(
+            target
+                .anchor_en()
+                .or_else(|| target.description())
+                .unwrap_or_default()
+                .to_owned(),
+        ),
         SelectorValue::Output => target.output_text().map(str::to_owned),
         SelectorValue::Image
         | SelectorValue::First
@@ -4619,6 +4683,26 @@ fn field_text(target: &ResolvedTarget, selector: SelectorValue) -> Option<String
         | SelectorValue::Ratio(_)
         | SelectorValue::Unknown => None,
     }
+}
+
+fn push_field_text(
+    effect: &mut ReferenceEffect,
+    target: &ResolvedTarget,
+    selector: SelectorValue,
+) -> bool {
+    let Some(text) = field_text(target, selector) else {
+        return false;
+    };
+    effect.push_text(text);
+    if selector == SelectorValue::Anchor && target.anchor_en().is_none() {
+        effect.push_diagnostic_detail(
+            DiagnosticCode::ANCHOR_MISSING,
+            Severity::Warning,
+            Some(target.display_name()),
+            Some("<anchor lang=\"en\"> on the selected variant"),
+        );
+    }
+    true
 }
 
 fn chat_card(target: &ResolvedTarget) -> String {
@@ -4651,9 +4735,8 @@ fn input_effect(
     let mut effect = ReferenceEffect::default();
     if role == InputRole::SystemContext {
         if let Some(selector) = selector
-            && let Some(text) = field_text(target, selector)
+            && push_field_text(&mut effect, target, selector)
         {
-            effect.push_text(text);
             return effect;
         }
         if matches!(
@@ -4860,6 +4943,7 @@ fn reference_effect_with_mode(
                 Some(
                     SelectorValue::Summary
                     | SelectorValue::Desc
+                    | SelectorValue::Anchor
                     | SelectorValue::Image
                     | SelectorValue::Output
                     | SelectorValue::First
@@ -4884,9 +4968,7 @@ fn reference_effect_with_mode(
     }
     if let Some(selector) = selector {
         if selector_is_text(selector) {
-            if let Some(text) = field_text(target, selector) {
-                effect.push_text(text);
-            }
+            push_field_text(&mut effect, target, selector);
             return effect;
         }
         if selector == SelectorValue::Output {
@@ -4983,12 +5065,14 @@ fn reference_effect_with_mode(
             let character_visual = selector.is_none()
                 && matches!(consumer, Consumer::ImagePrompt | Consumer::VideoPrompt)
                 && target.entity_kind() == Some(EntityKind::Character);
-            if !character_visual {
+            let english_anchor = preferred_english_anchor(target, &consumer, model);
+            let text_after_marker = character_visual || english_anchor.is_some();
+            if !text_after_marker {
                 effect.push_text(entity_text(target));
             }
             if !implicit_media_allowed(&consumer, model) {
-                if character_visual {
-                    append_character_visual_text(&mut effect, target, false);
+                if text_after_marker {
+                    append_visual_text(&mut effect, target, english_anchor, false);
                 }
                 return effect;
             }
@@ -4998,8 +5082,8 @@ fn reference_effect_with_mode(
                     .media()
                     .is_some_and(|media| !media.media_type().is_audio())
             {
-                if character_visual {
-                    append_character_visual_text(&mut effect, target, false);
+                if text_after_marker {
+                    append_visual_text(&mut effect, target, english_anchor, false);
                 }
                 return effect;
             }
@@ -5063,8 +5147,8 @@ fn reference_effect_with_mode(
                     "media on the selected variant",
                 );
             }
-            if character_visual {
-                append_character_visual_text(&mut effect, target, marker_expected);
+            if text_after_marker {
+                append_visual_text(&mut effect, target, english_anchor, marker_expected);
             }
             effect
         }
@@ -5333,6 +5417,20 @@ impl CompilePlan {
 
     pub fn slots(&self) -> &[BoundSlot] {
         &self.slots
+    }
+
+    pub fn ordered_image_slots(&self) -> Vec<&BoundSlot> {
+        let mut slots = self
+            .slots
+            .iter()
+            .filter(|slot| slot.role.media_type() == Some(MediaType::Image))
+            .collect::<Vec<_>>();
+        slots.sort_by_key(|slot| match slot.role {
+            InputRole::FirstFrame => 0,
+            InputRole::LastFrame => 1,
+            _ => 2,
+        });
+        slots
     }
 
     pub fn params(&self) -> &TypedParams {
@@ -6143,6 +6241,7 @@ fn validate_frame_media(
             SelectorValue::Name
             | SelectorValue::Summary
             | SelectorValue::Desc
+            | SelectorValue::Anchor
             | SelectorValue::Image
             | SelectorValue::Output
             | SelectorValue::Unknown => MediaFactCategory::Duration,
@@ -7051,7 +7150,9 @@ fn compile_with_prompt(
                     | SymbolCategory::Section
             );
         if dedupe_bare_text && !seen.insert(resolved.address().to_owned()) {
-            if image_or_video && resolved.entity_kind() == Some(EntityKind::Character) {
+            if let Some(anchor) = preferred_english_anchor(&resolved, &consumer, schema) {
+                fragments.push(CompiledFragment::Text(anchor.to_owned()));
+            } else if image_or_video && resolved.entity_kind() == Some(EntityKind::Character) {
                 if let Some(description) = resolved
                     .description()
                     .filter(|description| !description.is_empty())

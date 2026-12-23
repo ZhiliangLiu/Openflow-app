@@ -1375,6 +1375,143 @@ fn location_and_prop_bare_references_keep_name_and_description() {
     );
 }
 
+fn anchored(entity: &str, anchor: &str) -> String {
+    entity.replacen(
+        "</desc>\n",
+        &format!("</desc>\n    <anchor lang=\"en\">{anchor}</anchor>\n"),
+        1,
+    )
+}
+
+fn anchored_video_plan(entity: &str, prompt: &str, schema: &ModelSchema) -> CompilePlan {
+    let node = format!(
+        r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" duration="4" />
+  <prompt>{prompt}</prompt>
+</video-gen>
+"#
+    );
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/subject.xml", entity))
+            .with_file(file_delta("canvases/main/nodes/clip.xml", &node)),
+    );
+    ready_plan(&snapshot, "clip", schema, &MediaFacts::new())
+}
+
+#[test]
+fn english_body_video_models_expand_the_english_anchor_without_chinese_text() {
+    let english = video_schema().with_prefer_english_anchor(true);
+    for (entity, id) in [
+        (entity_xml(), "linxiao"),
+        (location_xml(), "inn"),
+        (style_xml(), "ink"),
+    ] {
+        let entity = anchored(entity, "an english look");
+        let prompt = format!("Rain. @{{{id}}} waits, then @{{{id}}} leaves.");
+        let plan = anchored_video_plan(&entity, &prompt, &english);
+        assert_eq!(
+            compiled_prompt_text(&plan),
+            "Rain. {slot:0}an english look waits, then an english look leaves.",
+            "{id}"
+        );
+        assert_eq!(plan.slots().len(), 1);
+        let unpreferred = anchored_video_plan(&entity, &prompt, &video_schema());
+        assert!(!compiled_prompt_text(&unpreferred).contains("an english look"));
+    }
+}
+
+#[test]
+fn english_body_video_models_keep_the_fallback_and_fingerprint_without_an_anchor() {
+    let english = video_schema().with_prefer_english_anchor(true);
+    for (entity, id) in [(entity_xml(), "linxiao"), (location_xml(), "inn")] {
+        let prompt = format!("@{{{id}}} waits.");
+        let plain = anchored_video_plan(entity, &prompt, &video_schema());
+        let preferred = anchored_video_plan(entity, &prompt, &english);
+        assert_eq!(plain.prompt(), preferred.prompt());
+        assert_eq!(plain.fingerprint(), preferred.fingerprint());
+    }
+}
+
+#[test]
+fn editing_the_english_anchor_changes_the_fingerprint() {
+    let english = video_schema().with_prefer_english_anchor(true);
+    let first = anchored(entity_xml(), "a man in a blue robe");
+    let second = anchored(entity_xml(), "a man in a red robe");
+    for prompt in ["@{linxiao} waits.", "@{linxiao#anchor} waits."] {
+        assert_ne!(
+            anchored_video_plan(&first, prompt, &english).fingerprint(),
+            anchored_video_plan(&second, prompt, &english).fingerprint(),
+            "{prompt}"
+        );
+    }
+}
+
+#[test]
+fn anchor_selector_expands_text_only_and_warns_when_the_anchor_is_missing() {
+    let entity = anchored(entity_xml(), "a man in a blue robe");
+    for prompt in ["@{linxiao#anchor}", "@{linxiao/default#anchor}"] {
+        let plan = anchored_video_plan(&entity, prompt, &video_schema());
+        assert_eq!(compiled_prompt_text(&plan), "a man in a blue robe");
+        assert!(plan.slots().is_empty());
+        assert!(
+            plan.diagnostics()
+                .iter()
+                .all(|diagnostic| diagnostic.code() != DiagnosticCode::ANCHOR_MISSING)
+        );
+    }
+    let fallback = anchored_video_plan(&entity, "@{linxiao/elder#anchor}", &video_schema());
+    assert_eq!(compiled_prompt_text(&fallback), "须发花白。");
+    assert!(fallback.slots().is_empty());
+    let warning = fallback
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == DiagnosticCode::ANCHOR_MISSING)
+        .expect("the missing anchor emits a warning");
+    assert_eq!(warning.severity(), Severity::Warning);
+}
+
+#[test]
+fn ordered_image_slots_put_frames_before_references() {
+    let node = r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" duration="4" />
+  <inputs>
+    <ref role="reference-image" target="media:imports/one.png" />
+    <ref role="last-frame" target="media:imports/last.png" />
+    <ref role="reference-video" target="media:imports/motion.mp4" />
+    <ref role="reference-image" target="media:imports/two.png" />
+    <ref role="first-frame" target="media:imports/first.png" />
+  </inputs>
+  <prompt>Rain.</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/clip.xml", node)),
+    );
+    let schema = video_schema().with_capacity(4, 1, 0);
+    let plan = ready_plan(&snapshot, "clip", &schema, &MediaFacts::new());
+    assert_eq!(plan.slots().len(), 5);
+    let paths = plan
+        .ordered_image_slots()
+        .into_iter()
+        .filter_map(|slot| match slot.source() {
+            SlotSource::Media { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "media/imports/first.png",
+            "media/imports/last.png",
+            "media/imports/one.png",
+            "media/imports/two.png",
+        ]
+    );
+}
+
 #[test]
 fn text_prompt_bare_character_keeps_name() {
     let node = r#"<text-gen id="writer" name="Writer">
