@@ -3258,7 +3258,7 @@ fn native_marker_ranges(prompt: &str, rules: &PromptRules) -> Vec<Range<usize>> 
     .filter(|template| template.starts_with(['<', '{']))
     .chain(CONTROL_STRINGS.map(str::to_owned))
     .collect::<BTreeSet<_>>();
-    let frame_pictures = if rules.syntax == PromptSlotSyntax::picture_tag() {
+    let frame_pictures = if rules.minimax_h3 || rules.syntax == PromptSlotSyntax::picture_tag() {
         usize::from(rules.first_frame) + usize::from(rules.last_frame)
     } else {
         0
@@ -5184,6 +5184,9 @@ mod tests {
         );
         let rules = prompt_rules("MiniMax-H3", true, false);
         assert_eq!(found_codes(&prompt, &rules, None), no_findings());
+        let mut custom_syntax = rules.clone();
+        custom_syntax.syntax = PromptSlotSyntax::ref_brace();
+        assert_eq!(found_codes(&prompt, &custom_syntax, None), no_findings());
         assert_eq!(
             found_codes(&prompt.replace("in <Picture 1>", "in <Picture 2>"), &rules, None),
             [finding("native_marker", "error")]
