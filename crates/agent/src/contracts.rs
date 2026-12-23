@@ -2451,6 +2451,7 @@ pub struct InternalRun {
     pub workspace: WorkspaceId,
     pub session: SessionHandle,
     pub source: RunSource,
+    pub scheduled: bool,
 }
 
 pub trait RunAdmission: Send + Sync {

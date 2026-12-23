@@ -261,6 +261,23 @@ impl RunAdmission for AcceptingAdmission {
     }
 }
 
+#[derive(Default)]
+struct RecordingAdmission {
+    runs: Mutex<Vec<InternalRun>>,
+}
+
+impl RunAdmission for RecordingAdmission {
+    fn bind(
+        &self,
+        run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        self.runs.lock().unwrap().push(run);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct EmptyAutomations;
 
 struct EmptyLease;
@@ -1444,19 +1461,19 @@ async fn scheduled_run_children_stay_unattended() {
     ]));
     let tools = Arc::new(RecordingTools::new(vec![Arc::new(AskTool)]));
     let host = Arc::new(ScopeRecordingHost::default());
-    let runtime = AgentRuntime::new(
-        dependencies(
-            model.clone(),
-            Arc::new(FixedResolver {
-                selection: selection(),
-            }),
-            store.clone(),
-            due_automations(&workspace),
-            tools.clone(),
-        )
-        .with_execution_host(host.clone()),
+    let admission = Arc::new(RecordingAdmission::default());
+    let mut dependencies = dependencies(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection(),
+        }),
+        store.clone(),
+        due_automations(&workspace),
+        tools.clone(),
     )
-    .unwrap();
+    .with_execution_host(host.clone());
+    dependencies.admission = admission.clone();
+    let runtime = AgentRuntime::new(dependencies).unwrap();
     runtime.start_automations().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while model.requests.lock().unwrap().len() < 5 {
@@ -1469,6 +1486,11 @@ async fn scheduled_run_children_stay_unattended() {
         .stop_automations(Duration::from_secs(5))
         .await
         .unwrap();
+
+    let runs = admission.runs.lock().unwrap().clone();
+    assert_eq!(runs.len(), 2);
+    assert!(matches!(runs[1].source, RunSource::SubAgent { .. }));
+    assert!(runs.iter().all(|run| run.scheduled));
 
     let child_file = store
         .list(workspace.clone())
@@ -1536,7 +1558,8 @@ async fn unattended_child_wakes_its_parent_as_unattended() {
         tool_turn("hostAsk", json!({})),
     ]));
     let tools = Arc::new(RecordingTools::new(vec![Arc::new(AskTool)]));
-    let runtime = AgentRuntime::new(dependencies(
+    let admission = Arc::new(RecordingAdmission::default());
+    let mut dependencies = dependencies(
         model,
         Arc::new(FixedResolver {
             selection: selection(),
@@ -1544,16 +1567,21 @@ async fn unattended_child_wakes_its_parent_as_unattended() {
         store,
         Arc::new(EmptyAutomations),
         tools.clone(),
-    ))
-    .unwrap();
+    );
+    dependencies.admission = admission.clone();
+    let runtime = AgentRuntime::new(dependencies).unwrap();
     let child = runtime
         .open_session(workspace.clone(), Some(child_file))
         .await
         .unwrap();
-    assert!(matches!(
-        run_message(&runtime, &child, UserMessage::new("child")).await,
-        RunOutcome::Completed
-    ));
+    let handle = prepared(&runtime, &child, UserMessage::new("child")).await;
+    assert_eq!(handle.scope(), ToolScope::Scheduled);
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let runs = admission.runs.lock().unwrap().clone();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].source, RunSource::User);
+    assert!(runs[0].scheduled);
     let parent = runtime
         .open_session(workspace, Some(parent_file))
         .await

@@ -959,6 +959,7 @@ async fn start_claimed(
             task_id: task.id.clone(),
             run_id: run.id.clone(),
         },
+        scheduled: true,
     };
     let message = automation_message(&task).with_automation(automation_source(&task, &run.id));
     let run_handle = match inner.clone().prepare(

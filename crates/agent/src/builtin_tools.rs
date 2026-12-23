@@ -789,6 +789,7 @@ async fn run_child(
         source: RunSource::SubAgent {
             parent_run_id: parent_run_id.clone(),
         },
+        scheduled: parent_state.run_scheduled(),
     };
     let options = RunOptions::new(selection.clone());
     let run_handle = match inner.prepare(
@@ -1449,6 +1450,7 @@ impl crate::contracts::Tool for AgentMessageTool {
                     workspace: workspace.clone(),
                     session: target_handle.clone(),
                     source,
+                    scheduled: self.state.run_scheduled(),
                 };
                 let options = RunOptions::new(self.selection.clone());
                 match inner.prepare(
@@ -1460,12 +1462,7 @@ impl crate::contracts::Tool for AgentMessageTool {
                     None,
                     RunAdmissionMode::Internal,
                 ) {
-                    Ok(handle) => {
-                        if self.state.run_scheduled() {
-                            target_state.mark_run_scheduled();
-                        }
-                        break (child_run_id, before_ids, handle);
-                    }
+                    Ok(handle) => break (child_run_id, before_ids, handle),
                     Err(AgentError::RunActive) => continue,
                     Err(error) => return Err(ToolError::Failed(error.code().to_owned())),
                 }

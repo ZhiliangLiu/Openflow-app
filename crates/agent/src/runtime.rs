@@ -362,17 +362,6 @@ impl SessionState {
             .is_some_and(|active| active.scheduled)
     }
 
-    pub(crate) fn mark_run_scheduled(&self) {
-        if let Some(active) = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_mut()
-        {
-            active.scheduled = true;
-        }
-    }
-
     fn record_approval_wait(&self, call_id: &str, elapsed: Duration) {
         let elapsed_ms = duration_ms(elapsed);
         let mut waits = self
@@ -910,6 +899,7 @@ struct RewindCommit {
 
 pub struct RunHandle {
     id: types::RunId,
+    scope: ToolScope,
     control: Arc<RunControl>,
     start: Arc<dyn Fn() -> Result<(), AgentError> + Send + Sync>,
 }
@@ -917,6 +907,10 @@ pub struct RunHandle {
 impl RunHandle {
     pub fn id(&self) -> &types::RunId {
         &self.id
+    }
+
+    pub fn scope(&self) -> ToolScope {
+        self.scope
     }
 
     pub fn start(&self) -> Result<(), AgentError> {
@@ -1488,6 +1482,7 @@ impl AgentRuntime {
             workspace: session.workspace().clone(),
             session: session.clone(),
             source: RunSource::User,
+            scheduled: false,
         };
         self.inner
             .prepare_with_text_attachments(
@@ -1888,6 +1883,7 @@ impl AgentRuntime {
                     workspace: session.workspace().clone(),
                     session: session.clone(),
                     source: RunSource::User,
+                    scheduled: false,
                 };
                 self.inner
                     .prepare_with_text_attachments(
@@ -1982,6 +1978,7 @@ impl AgentRuntime {
                     workspace: session.workspace().clone(),
                     session: session.clone(),
                     source: RunSource::User,
+                    scheduled: false,
                 };
                 self.inner
                     .prepare_with_text_attachments(
@@ -2041,6 +2038,7 @@ impl AgentRuntime {
                     workspace: session.workspace().clone(),
                     session: session.clone(),
                     source: RunSource::User,
+                    scheduled: false,
                 };
                 self.prepare(
                     state,
@@ -2139,6 +2137,7 @@ impl AgentRuntime {
                     workspace: session.workspace().clone(),
                     session: session.clone(),
                     source: RunSource::User,
+                    scheduled: false,
                 };
                 self.prepare(
                     state,
@@ -2644,7 +2643,7 @@ impl RuntimeInner {
     pub(crate) fn prepare_with_text_attachments(
         self: &Arc<Self>,
         state: Arc<SessionState>,
-        internal: InternalRun,
+        mut internal: InternalRun,
         message: UserMessage,
         text_attachments: BTreeMap<String, String>,
         options: RunOptions,
@@ -2671,8 +2670,8 @@ impl RuntimeInner {
             state.set_project_epoch(frozen.epoch().to_owned());
         }
         self.prune_runs();
-        let scheduled = matches!(internal.source, RunSource::Automation { .. })
-            || spawned_by_scheduled_run(&state);
+        internal.scheduled |= spawned_by_scheduled_run(&state);
+        let scheduled = internal.scheduled;
         let mut active = state
             .active
             .lock()
@@ -2710,6 +2709,7 @@ impl RuntimeInner {
             plugin_context_built: AtomicBool::new(false),
         });
         drop(active);
+        let scope = permission_scope(&state, Self::run_scope(&state, &internal.source));
         *state
             .terminal
             .lock()
@@ -2747,6 +2747,7 @@ impl RuntimeInner {
         });
         Ok(RunHandle {
             id: run_id,
+            scope,
             control,
             start,
         })
