@@ -3126,7 +3126,7 @@ fn validate_http_url(value: &str) -> Result<Url, ConnectorError> {
 }
 
 pub fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim_end_matches('.');
+    let host = host.strip_suffix('.').unwrap_or(host);
     let address = host
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
@@ -3134,8 +3134,11 @@ pub fn is_loopback_host(host: &str) -> bool {
     match address.parse::<IpAddr>() {
         Ok(address) => address.is_loopback(),
         Err(_) => {
-            let domain = host.to_ascii_lowercase();
-            domain == "localhost" || domain.ends_with(".localhost")
+            let mut labels = host.rsplit('.');
+            labels
+                .next()
+                .is_some_and(|label| label.eq_ignore_ascii_case("localhost"))
+                && labels.all(|label| !label.is_empty())
         }
     }
 }
@@ -3764,6 +3767,25 @@ mod tests {
                 loopback,
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn loopback_host_accepts_bare_addresses_and_rejects_malformed_names() {
+        for (host, loopback) in [
+            ("LocalHost.", true),
+            ("127.255.255.254", true),
+            ("::1", true),
+            ("128.0.0.1", false),
+            ("::2", false),
+            ("[2001:db8::1]", false),
+            ("", false),
+            (".", false),
+            (".localhost", false),
+            ("a..localhost", false),
+            ("localhost..", false),
+        ] {
+            assert_eq!(is_loopback_host(host), loopback, "{host}");
         }
     }
 
