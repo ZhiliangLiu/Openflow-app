@@ -1,5 +1,6 @@
 pub mod assemble_film;
 pub mod compiler;
+pub mod continuity_ledger;
 pub mod contracts;
 pub mod creative_ops;
 pub mod entity_media_edit;
@@ -19,6 +20,14 @@ pub use compiler::{
     SlotSource, SlotTransform, SourceCategory, TextPromptPolicy, TypedParams, classify_path,
     classify_project_path, compile, compile_for_preview, compile_prompt_for_preview,
     compile_with_mode, parse_source, parse_source_in_scope, reference_effect, resolve, resolve_in_scope, update_snapshot,
+};
+pub use continuity_ledger::{
+    CONTINUITY_LEDGER_PATH, ContinuityAttribute, ContinuityCheckReport, ContinuityCheckVerdict,
+    ContinuityEventStatus, ContinuityFinding, ContinuityImpactItem, ContinuityImpactReport,
+    ContinuityLedger, ContinuityLedgerError, ContinuityOperation, ContinuityStateEvent,
+    EntityContinuityState, ImpactSubject, ImpactTier, InformationGap, MaterializedContinuityView,
+    append_continuity_events, compute_impact_of, derive_info_gap_matrix, derive_state_at,
+    parse_continuity_ledger, run_continuity_check, script_scene_ids,
 };
 pub use contracts::*;
 pub use creative_ops::CanvasSelectionPrompt;

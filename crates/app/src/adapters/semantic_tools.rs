@@ -27,6 +27,9 @@ use workspace::{
     EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
 };
 
+use crate::adapters::continuity_tools::{
+    ContinuityCheckTool, ContinuityImpactOfTool, ContinuityLedgerAppendTool, ContinuityStateAtTool,
+};
 use crate::adapters::execution_host::collect_agent_diagnostics;
 use crate::platform_entry::{
     LANGUAGE_MODEL_FRAME_EDGE, ReferenceCrop, crop_reference_image,
@@ -128,7 +131,11 @@ impl SemanticToolRun {
             .ok_or_else(|| ToolError::Failed("app.shutdown_in_progress".to_owned()))
     }
 
-    fn verify_active(&self, context: &ToolContext, mutating: bool) -> Result<(), ToolError> {
+    pub(crate) fn verify_active(
+        &self,
+        context: &ToolContext,
+        mutating: bool,
+    ) -> Result<(), ToolError> {
         if context.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
@@ -159,7 +166,7 @@ impl SemanticToolRun {
         Ok(())
     }
 
-    fn snapshot(&self) -> Result<Arc<SemanticSnapshot>, ToolError> {
+    pub(crate) fn snapshot(&self) -> Result<Arc<SemanticSnapshot>, ToolError> {
         let handle = self.app_handle()?;
         let semantic = handle
             .semantic_project()
@@ -178,7 +185,7 @@ impl SemanticToolRun {
         AgentTurnKey::new(context.run_id.clone(), message)
     }
 
-    fn workspace(&self) -> Result<Workspace, ToolError> {
+    pub(crate) fn workspace(&self) -> Result<Workspace, ToolError> {
         let handle = self.app_handle()?;
         let (workspace, _) = handle
             .semantic_workspace()
@@ -315,6 +322,9 @@ pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Too
         Arc::new(SemanticQueryTool::new(Arc::clone(&run))),
         Arc::new(SemanticCanvasQueryTool::new(Arc::clone(&run))),
         Arc::new(ViewReferenceTool::new(Arc::clone(&run))),
+        Arc::new(ContinuityStateAtTool::new(Arc::clone(&run))),
+        Arc::new(ContinuityImpactOfTool::new(Arc::clone(&run))),
+        Arc::new(ContinuityCheckTool::new(Arc::clone(&run))),
     ];
     if !run.read_only {
         tools.extend([
@@ -341,6 +351,7 @@ pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Too
                 Arc::clone(&run),
                 SemanticCanvasOperation::SetViewport,
             )),
+            Arc::new(ContinuityLedgerAppendTool::new(Arc::clone(&run))),
         ]);
     }
     tools
@@ -3865,7 +3876,7 @@ fn deny_private_read(path: &WorkspacePath) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn workspace_tool_error(error: WorkspaceError) -> ToolError {
+pub(crate) fn workspace_tool_error(error: WorkspaceError) -> ToolError {
     match error {
         WorkspaceError::Cancelled => ToolError::Cancelled,
         other => ToolError::Failed(other.code().as_str().to_owned()),
