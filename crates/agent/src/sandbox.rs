@@ -1,10 +1,14 @@
 use std::path::{Path, PathBuf};
 
+use crate::codex::{
+    SEATBELT_BASE_POLICY as BASE_POLICY, SEATBELT_PREFERENCES_POLICY as PREFERENCES_POLICY,
+};
 use crate::contracts::ExecutionEnvironment;
 
 pub(crate) const MACOS_PATH_TO_SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
-use crate::codex::SEATBELT_BASE_POLICY as BASE_POLICY;
-use crate::codex::SEATBELT_PREFERENCES_POLICY as PREFERENCES_POLICY;
+
+const HERE_DOCUMENT_POLICY: &str =
+    "(allow file-write* (regex #\"^/private/tmp(/(sh-thd|zsh)[^/]*)?$\"))\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SandboxPolicy {
@@ -26,6 +30,7 @@ pub(crate) fn build_profile(policy: SandboxPolicy, environment: &ExecutionEnviro
     profile.push_str("(deny network*)\n");
     let temporary = canonical(&environment.temporary_directory);
     profile.push_str(&format!("(allow file-write* (subpath {}))\n", quote(&temporary)));
+    profile.push_str(HERE_DOCUMENT_POLICY);
     match policy {
         SandboxPolicy::ReadOnly => {}
         SandboxPolicy::WorkspaceWrite => {

@@ -399,9 +399,9 @@ mod tests {
     #[test]
     fn truncate_utf8_bytes_respects_char_boundaries() {
         let text = "a你b";
-        assert_eq!(truncate_utf8_bytes(text, 4), ("a", true));
-        assert_eq!(truncate_utf8_bytes(text, 5), ("a你", true));
-        assert_eq!(truncate_utf8_bytes(text, 6), ("a你b", false));
+        assert_eq!(truncate_utf8_bytes(text, 3), ("a", true));
+        assert_eq!(truncate_utf8_bytes(text, 4), ("a你", true));
+        assert_eq!(truncate_utf8_bytes(text, 5), ("a你b", false));
         let emoji = "😀😀";
         assert_eq!(truncate_utf8_bytes(emoji, 5), ("😀", true));
         assert_eq!(truncate_utf8_bytes("", 0), ("", false));

@@ -22,6 +22,10 @@ impl Fixture {
     }
 
     fn run(&self, read_only: bool, script: &str) -> Output {
+        self.run_with("/bin/sh", read_only, script)
+    }
+
+    fn run_with(&self, shell: &str, read_only: bool, script: &str) -> Output {
         let temporary = self.outside.path().join("tmp");
         let environment = ExecutionEnvironment::new(
             self.root.path().to_path_buf(),
@@ -33,7 +37,7 @@ impl Fixture {
             .arg("-p")
             .arg(sandbox_profile(&environment, read_only))
             .arg("--")
-            .arg("/bin/sh")
+            .arg(shell)
             .arg("-c")
             .arg(script)
             .env("TMPDIR", temporary)
@@ -62,9 +66,11 @@ fn writes_stay_inside_the_root_and_outside_protected_paths() {
 #[test]
 fn read_only_commands_can_use_here_documents_but_not_write_the_project() {
     let fixture = Fixture::new();
-    let output = fixture.run(true, "cat <<'EOF' 2>/dev/null\nhello\nEOF");
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");
+    for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+        let output = fixture.run_with(shell, true, "cat <<'EOF'\nhello\nEOF");
+        assert!(output.status.success(), "{shell}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");
+    }
     fixture.assert_write_denied(true, &fixture.root.path().join("read-only.txt"));
 }
 
