@@ -500,7 +500,11 @@ fn chat_messages(
     if let Some(system) = request.system.as_ref().filter(|system| !system.is_empty()) {
         messages.push(json!({ "role": "system", "content": system }));
     }
+    let mut pending_tool_images = Vec::new();
     for message in &request.messages {
+        if message.role != MessageRole::Tool {
+            flush_chat_tool_images(&mut messages, &mut pending_tool_images);
+        }
         match message.role {
             MessageRole::User => {
                 messages.push(json!({
@@ -574,18 +578,25 @@ fn chat_messages(
                             "tool_call_id": id,
                             "content": text,
                         }));
-                        if !images.is_empty() {
-                            messages.push(json!({
-                                "role": "user",
-                                "content": chat_image_content(images, config, files)?,
-                            }));
+                        for image in images {
+                            pending_tool_images.push(chat_image(image, config, files)?);
                         }
                     }
                 }
             }
         }
     }
+    flush_chat_tool_images(&mut messages, &mut pending_tool_images);
     Ok(messages)
+}
+
+fn flush_chat_tool_images(messages: &mut Vec<Value>, pending_images: &mut Vec<Value>) {
+    if !pending_images.is_empty() {
+        messages.push(json!({
+            "role": "user",
+            "content": std::mem::take(pending_images),
+        }));
+    }
 }
 
 fn chat_content(
@@ -630,18 +641,6 @@ fn chat_image(
         "type": "image_url",
         "image_url": { "url": media_data_url(input, config)? }
     }))
-}
-
-fn chat_image_content(
-    images: &[MediaInput],
-    config: &ProviderConfig,
-    files: Option<&DeepSeekFiles>,
-) -> Result<Value, ProviderError> {
-    let mut parts = Vec::new();
-    for image in images {
-        parts.push(chat_image(image, config, files)?);
-    }
-    Ok(Value::Array(parts))
 }
 
 fn apply_chat_thinking(
@@ -1051,10 +1050,10 @@ fn anthropic_messages(
     let mut messages = Vec::new();
     for message in &request.messages {
         match message.role {
-            MessageRole::User => messages.push(json!({
-                "role": "user",
-                "content": anthropic_content(config, &message.blocks, false, files)?,
-            })),
+            MessageRole::User => push_anthropic_user_blocks(
+                &mut messages,
+                anthropic_content(config, &message.blocks, false, files)?,
+            ),
             MessageRole::Assistant => {
                 let content = anthropic_content(config, &message.blocks, true, files)?;
                 if !content.is_empty() {
@@ -1094,13 +1093,25 @@ fn anthropic_messages(
                         }));
                     }
                 }
-                if !content.is_empty() {
-                    messages.push(json!({ "role": "user", "content": content }));
-                }
+                push_anthropic_user_blocks(&mut messages, content);
             }
         }
     }
     Ok(messages)
+}
+
+fn push_anthropic_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
+    if let Some(last) = messages.last_mut()
+        && last.get("role").and_then(Value::as_str) == Some("user")
+        && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut)
+    {
+        content.extend(blocks);
+        return;
+    }
+    messages.push(json!({ "role": "user", "content": blocks }));
 }
 
 fn anthropic_content(
@@ -4163,9 +4174,98 @@ mod tests {
             ],
         );
         let messages = anthropic_messages(&config, &request, None).unwrap();
+        assert_eq!(
+            messages,
+            vec![json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "first" },
+                    { "type": "text", "text": "continue" },
+                ],
+            })]
+        );
+    }
+
+    fn parallel_tool_result_messages() -> Vec<Message> {
+        vec![
+            Message::new(
+                MessageRole::Assistant,
+                vec![
+                    MessageBlock::tool_call("call_1", "view_reference", json!({})),
+                    MessageBlock::tool_call("call_2", "view_reference", json!({})),
+                ],
+            ),
+            Message::new(
+                MessageRole::Tool,
+                vec![MessageBlock::tool_result(
+                    "call_1",
+                    "first",
+                    vec![MediaInput::bytes("image/png", vec![1, 2, 3])],
+                    false,
+                )],
+            ),
+            Message::new(
+                MessageRole::Tool,
+                vec![MessageBlock::tool_result(
+                    "call_2",
+                    "second",
+                    vec![MediaInput::bytes("image/png", vec![4, 5, 6])],
+                    false,
+                )],
+            ),
+        ]
+    }
+
+    #[test]
+    fn chat_messages_places_parallel_tool_images_after_all_tool_results() {
+        let config = thinking_config(Protocol::OpenAiCompletions);
+        let compat = thinking_compat(None, false);
+        let mut conversation = parallel_tool_result_messages();
+        let expected_images = json!({
+            "role": "user",
+            "content": [
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AQID" } },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,BAUG" } },
+            ],
+        });
+
+        let request = TextRequest::new("fixture", conversation.clone());
+        let messages = chat_messages(&config, &request, &compat, None).unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[2]["tool_call_id"], "call_2");
+        assert_eq!(messages[3], expected_images);
+
+        conversation.push(Message::new(
+            MessageRole::User,
+            vec![MessageBlock::text("continue")],
+        ));
+        let request = TextRequest::new("fixture", conversation);
+        let messages = chat_messages(&config, &request, &compat, None).unwrap();
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[3], expected_images);
+        assert_eq!(messages[4], json!({ "role": "user", "content": "continue" }));
+    }
+
+    #[test]
+    fn anthropic_messages_merges_tool_results_and_following_user_message() {
+        let config = thinking_config(Protocol::AnthropicMessages);
+        let mut conversation = parallel_tool_result_messages();
+        conversation.push(Message::new(
+            MessageRole::User,
+            vec![MessageBlock::text("continue")],
+        ));
+        let request = TextRequest::new("fixture", conversation);
+        let messages = anthropic_messages(&config, &request, None).unwrap();
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["role"], "assistant");
         assert_eq!(messages[1]["role"], "user");
+        let content = messages[1]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["tool_use_id"], "call_1");
+        assert_eq!(content[1]["tool_use_id"], "call_2");
+        assert_eq!(content[2], json!({ "type": "text", "text": "continue" }));
     }
 
     #[test]

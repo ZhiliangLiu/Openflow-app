@@ -521,6 +521,44 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
 }
 
 #[tokio::test]
+async fn frozen_context_leaves_user_images_to_the_message_itself() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_directory, shot) = prepare_project(&handle, &temp).await;
+    let source = temp.path().join("user.png");
+    std::fs::write(
+        &source,
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7],
+    )
+    .expect("user image");
+    let attachment = handle.import_attachment(source).await.expect("attachment");
+    let attachment_path = attachment.path().to_owned();
+    let message = UserMessage::new("Look at this").with_attachments(vec![attachment]);
+    let context = handle.agent_project_context();
+
+    let chat = handle.open_agent_session(None).await.expect("open session");
+    let frozen = context
+        .freeze(chat, message.clone(), CancellationToken::new())
+        .await
+        .expect("freeze chat")
+        .expect("chat context");
+    assert!(frozen.images().is_empty());
+
+    let prompt_help = handle
+        .open_prompt_help_session(shot)
+        .await
+        .expect("open prompt help session");
+    let frozen = context
+        .freeze(prompt_help, message, CancellationToken::new())
+        .await
+        .expect("freeze prompt help")
+        .expect("prompt help context");
+    assert_eq!(frozen.images().len(), 1);
+    assert_ne!(frozen.images()[0].path, attachment_path);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn prompt_help_proposals_validate_accept_as_one_undo_step_and_discard() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(vec![
