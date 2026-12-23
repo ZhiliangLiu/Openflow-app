@@ -1792,11 +1792,19 @@ fn clean_omitted_markers(prompt: &str) -> String {
 
 fn clean_omitted_marker_line(line: &str) -> String {
     let mut output = String::with_capacity(line.len());
-    for character in line.trim_matches([' ', '\t', '\r']).chars() {
-        if character == ' ' && output.ends_with([' ', '(']) {
+    let mut characters = line.trim_matches([' ', '\t', '\r']).chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == ' ' && output.ends_with([' ', '(', '（', '[', '【', '{', '“', '‘', '《']) {
             continue;
         }
-        if matches!(character, ',' | '.' | ';' | ':' | '!' | '?' | ')') && output.ends_with(' ') {
+        let closes_text = match character {
+            ',' | ';' | '!' | '?' | ')' => true,
+            '.' | ':' => !characters
+                .peek()
+                .is_some_and(|next| is_word_character(*next)),
+            _ => false,
+        };
+        if closes_text && output.ends_with(' ') {
             output.pop();
         }
         output.push(character);
@@ -4409,6 +4417,14 @@ mod tests {
             "A woman walks, then stops.\n\n(a grey coat) Really? Yes!\nEnd; done: ok"
         );
         assert_eq!(clean_omitted_markers("她  走 ，停下。"), "她 走 ，停下。");
+        assert_eq!(
+            clean_omitted_markers("“ a woman” （ 黑发） [ a coat] \"yes\" \"no\""),
+            "“a woman” （黑发） [a coat] \"yes\" \"no\""
+        );
+        assert_eq!(
+            clean_omitted_markers("zoom at .5x until :30 , then stop ."),
+            "zoom at .5x until :30, then stop."
+        );
     }
 
     #[test]
