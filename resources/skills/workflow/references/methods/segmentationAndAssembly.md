@@ -2,7 +2,7 @@
 
 For S0 duration estimation and S4 shot splitting: how many generations a story needs, how many shots each holds, at which second it cuts, and how the pieces join across clips. How each shot's picture is decided and how blocks are ordered are not covered here.
 
-This method owns form, duration and clip count, segment and shot boundaries, shot cards, single-versus-multiple-shot decisions, cut-point discipline, planned start and end states, assembly structure, and constants. Continuity owners: skill `continuity` (story events, states, flashbacks, approved changes, actual-versus-intent conflicts; adjacent pose, contact, camera motion, handover state, next opening pose) and skill `visual-review` (inspecting actual frames and sampled clips); skill `long-video-chaining` owns multi-segment tail-frame and first-frame decisions. Load them directly when their dimension is in scope; pointers are conditional.
+The 11-column storyboard table belongs to skill `storyboard-shot`. This method owns form, duration and clip count, segment and shot boundaries, shot cards, single-versus-multiple-shot decisions, cut-point discipline, planned start and end states, assembly structure, and constants. Continuity owners: skill `continuity` (story events, states, flashbacks, approved changes, actual-versus-intent conflicts; adjacent pose, contact, camera motion, handover state, next opening pose) and skill `visual-review` (inspecting actual frames and sampled clips); skill `long-video-chaining` owns multi-segment tail-frame and first-frame decisions. Load them directly when their dimension is in scope; pointers are conditional.
 
 ## 1. Decide the form first
 
@@ -24,18 +24,18 @@ If the beats are below the range, usually some scene was written as one sentence
 
 Record four durations separately: time the story needs, the model's per-generation cap, total duration of generated material, and final edit duration.
 
-**Storyboard the whole episode first, then group into clips.** Estimate each shot's seconds scene by scene and write the episode storyboard, then group into clips by the per-generation cap; do not first decide "6 clips × 15 seconds" and spread content evenly. **After the storyboard, add up shots once**; if total differs from episode duration by more than ten percent, delete or merge shots on the spot. Once clip grouping is fixed, return to the asset table and resolve items pending on clip count.
+**Storyboard the whole episode first, then group into clips.** Estimate each shot's seconds scene by scene and write the episode storyboard, then group rows into clips at the boundaries of section 3; do not first decide "6 clips × 15 seconds" and spread content evenly. **After the storyboard, add up shots once**; if total differs from episode duration by more than ten percent, delete or merge shots on the spot. Once clip grouping is fixed, return to the asset table and resolve items pending on clip count.
 
-**Clip count = ⌈total duration ÷ per-generation cap⌉.** The cap follows the chosen model's capability (platform UI or model docs); changing models changes only the cap, not the formula. This is a budget formula, not a quality formula.
+**Minimum clip count = ⌈total duration ÷ per-generation cap⌉.** Use it for the budget; the real count follows from the storyboard and is usually higher. The cap follows the chosen model's capability (platform UI or model docs); changing models changes only the cap, not the formula.
 
-- Fill the first n−1 clips to the cap and let the last take the remainder; if the remainder is shorter than the model's per-generation minimum (commonly 4 seconds), switch to even division.
-- Split only at the cap: 70 seconds at a 30-second cap is 30 + 30 + 10, not 25 + 25 + 20—every extra cut rebuilds the world.
-- When a clip is under the cap, fill it with real content—reverse shots, detail inserts, environment coverage, a brief pause—not slowed action.
-- Set generation duration to what the clip needs, write shot changes in the body, and do not rely on automatic multi-shot switching.
+- The action and dialogue of its rows set a clip's duration, not the cap. A clip shorter than the cap is normal; stretching it leaves the model time to invent something.
+- Keep rows that share one continuous moment in one clip while they fit under the cap, because every extra clip rebuilds the world.
+- When a clip falls below the model's per-generation minimum (commonly 4 seconds), merge it with a neighboring row or add real content—a reaction, a detail insert, a brief pause—not slowed action.
+- Set generation duration to the sum of the clip's rows, write shot changes in the body, and do not rely on automatic multi-shot switching.
 
 ## 3. A segment is the generation unit, a shot is the viewing unit
 
-A scene carries continuous drama; a segment is one generation; a shot is the viewing unit inside a segment. One segment may hold several shots sharing one prompt, one video node, and one generation; do not create one node per storyboard row.
+A scene carries continuous drama; a segment, or clip, is one generation; a shot is the viewing unit inside it. **One clip = one generation node = 1–N storyboard rows**: rows with the same node ID in `片段/生成方式` share one prompt and one generation, so do not create one node per row by default.
 
 **Choose segment boundaries at four places**: an action result, a turn-taking reaction, an information reveal, a change of stage goal. Do not mechanically fill the cap; keep a complete handover, contact, or decisive reaction inside one generation where possible (end after B finishes reading and looks up, not at "the hand has just touched the letter" jumping to "already read").
 
@@ -43,9 +43,16 @@ A scene carries continuous drama; a segment is one generation; a shot is the vie
 
 ## 4. Shot card: what each shot must answer
 
-A shot fills four columns: **Material** (location, interior/exterior, time, everyone in frame and state, props, action in 1–3 sentences, original dialogue, seconds); **Direction** (goal in one sentence; task—what the character does to get what they want, one verb: interrogate, expose, humiliate; change—what changes from start to end; blocking; performance); **Camera** (shot size, focal length, camera position, movement); **Editing** (cut-point seconds, relationship to preceding and following shots).
+The four groups below are a way to think about the 11 storyboard columns, not a second table:
 
-Material and camera can be filled from the material; **an incomplete direction column is the real problem**—without a goal or task, this prompt cannot be written. **Every shot must answer "what changed"**: one sentence for start, one for end (the storyboard's opening and ending state); if the same, cut the shot. **One speaker, one split point**: one person speaks one line per shot and the answer goes into the next shot. Two-person exchanges use shot–reverse-shot: put both camera positions in the same clip's cut-point table instead of squeezing two lines into one shot.
+| Group | Columns | What it settles |
+|---|---|---|
+| **Material** | 开始状态, 画面与动作, 台词/声音, 关联资产 | Place and time, everyone in frame and their state, props, action in 1–3 sentences, original dialogue |
+| **Direction** | 画面任务, 结束状态 | The goal in one sentence; what the character does to get it, one verb (interrogate, expose, humiliate); what changes from start to end |
+| **Camera** | 镜头 | Shot size, angle, movement |
+| **Editing** | 镜号, 片段/生成方式, 时长, 接上一镜 | Which clip holds the shot, how long it runs, how it joins its neighbors |
+
+Material and camera can be filled from the material; **an incomplete direction group is the real problem**—without a goal or task, this prompt cannot be written. **Every shot must answer "what changed"**: one sentence for start, one for end (the storyboard's opening and ending state); if the same, cut the shot. **One speaker, one split point**: one person speaks one line per shot and the answer goes into the next shot. Two-person exchanges use shot–reverse-shot: put both camera positions in the same clip as two rows instead of squeezing two lines into one shot.
 
 ## 5. Some things need a content change, not a prompt change
 
@@ -57,19 +64,19 @@ First ask "can one camera position shoot it?". If yes and none of the reasons be
 
 ## 7. Cut-point discipline
 
-- **List every cut point in absolute seconds**: "hard cut at 0.0 s / 3.5 s / 6.5 s"; every second outside the table will be invented by the model. Add the lock: "every camera change is in this cut-point table and lands on its second."
+- **Fix every cut point before writing**: the row durations of a clip give its cut seconds (3.5 s + 3 s + 1.5 s puts cuts at 3.5 s and 6.5 s), and a cut that is not planned will be invented by the model. How a cut or a time inside a shot is written follows the active format file under `references/methods/formatRules/`.
 - **Cut in the middle of an action, on the frame where it is not yet complete**; cutting at a still point looks like a jump. Serialized drama's episode-end cliffhanger stops at the peak of suspense (hand suspended mid-air, half a truth revealed, pupils contracted and held for 0.5 seconds for editing margin) and writes no deflating closing beat; group the key cliffhanger shot separately from the preceding transition so hook strength can be revised alone.
-- **Rest at the tail, not at the head**: action completes 0.5 seconds before the end, and the action of a clip that follows another starts with its first frame. Assemble film (`拼接成片`) joins whole clips and cannot trim, so a rest on both sides of a join stands still for a second. Leave 0.5 seconds at the head only in the film's first clip, or in every clip when the user will trim them in an external editor.
-- Do not describe cut points with "then / next / afterwards"; write no fades, dissolves, or transition effects, only hard cuts.
+- **Rest at the tail, not at the head**: action completes 0.5 seconds before the end, and the action of a clip that follows another starts with its first frame. Assemble film (`拼接成片`) joins whole clips and cannot trim, so a rest on both sides of a join stands still for a second. Leave 0.5 seconds at the head only in the film's first clip, or in every clip when the user will trim them in an external editor. **Exception: the opening shot of episode 1 in a vertical short drama or AI comic drama has no rest at the head**; its action or conflict is already under way in frame 0, because viewers decide in the first second whether to stay.
+- Write no fades, dissolves, or transition effects, only hard cuts.
 
 ## 8. Start and end state: the first second full, the ending fixed
 
-Without a fixed start state, the model spends budget on a pretty empty shot and brings characters in late and randomly placed. Every clip needs an **opening state** paragraph: everyone already present and in position, who is where, facing what, what is in their hands, what is already moving, followed by the lock sentence "all subjects are in position; no one else enters frame afterwards." (When the plot requires an entrance, state the second and direction.)
+Without a fixed start state, the model spends budget on a pretty empty shot and brings characters in late and randomly placed. Every clip needs an **opening state**: everyone already present and in position, who is where, facing what, what is in their hands, what is already moving, followed by the lock sentence "all subjects are in position; no one else enters frame afterwards." (When the plot requires an entrance, state its moment and direction.) A clip with a bound first frame follows the input-mode rule of skill `video-prompting`: that picture already shows the opening, so the prompt only anchors it.
 
 Every clip also needs an **ending state**, written in the same terms as the opening: who is where, facing what, what is in their hands, who touches whom and where. The action completes before the tail margin of section 7 and that pose is held to the final frame; when the next clip cuts on the action, state the phase the movement has reached instead. The next clip opens from this frame, and an unstated ending lets the model turn people, let go, or start something new.
 
 - When an adopted opening image or previous clip exists, inspect the actual frame first with skill `visual-review` (reuse visible correctly mapped images; request only missing or ambiguous frames) and skill `continuity` for state matching, then write opening pose and state from that visible state; if no real media exists, write the planned state and mark it planned.
-- The first shot of a multi-shot clip may use 0.5–1 second of settling: wider shot, everyone in position, no dialogue, no action.
+- The first shot of a multi-shot clip inside the film may use 0.5–1 second of settling: wider shot, everyone in position, no dialogue, no action. The episode 1 opening of section 7 never does.
 - When continuing from the previous scene, write the tail of the previous scene's dialogue into the start of this paragraph so lip sync and tone connect.
 - For a single person with no coordination, text alone is enough; for multi-person coordination where blocking must be reproduced, a separate blocking diagram on a white background (figures and legend only, no grid or texture) may be produced—a diagram, not a first frame, and not a scene reference.
 - For story events, persistent/temporary states, flashbacks, approved changes, and actual-versus-intent conflicts, use skill `continuity`.

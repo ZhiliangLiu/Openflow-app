@@ -41,7 +41,7 @@ Supported document kinds:
 | Kind | Typical Content |
 | :--- | :--- |
 | `script` | Screenplay scenes, action lines, and character dialogue |
-| `storyboard` | Shot breakdown tables with framing, camera motion, how each shot joins the one before, its opening and ending state, audio, and `@{...}` asset references |
+| `storyboard` | Shot breakdown tables: which clip each shot belongs to, how it joins the one before, what the viewer has to understand, camera, opening and ending state, audio, and `@{...}` asset references |
 | `lore` | World-building, timelines, factions, and continuity bibles |
 | `notes` | Production checklists, meeting notes, and scratchpads |
 
@@ -53,6 +53,26 @@ The `Rich text` editor supports full structured writing with native CJK IME comp
 - **Inline marks**: Bold (`Cmd/Ctrl+B`), italic, strikethrough, inline code, and links.
 - **Blocks & lists**: Bullet lists, ordered lists, interactive task lists, blockquotes, fenced code blocks, and text alignment controls.
 - **Complex tables**: Insert tables for shot lists or dialogue breakdowns, then add or delete rows and columns and merge or split cells directly in the editor.
+
+### Storyboard Table Columns
+
+The built-in `Storyboard table` template and the Assistant use the same 11 columns, in this order:
+
+| Column | What to write |
+| :--- | :--- |
+| `镜号` (shot number) | The shot, for example `S01` |
+| `片段/生成方式` (clip / input mode) | The video node ID and how the clip is generated, for example `shot02 / 首帧`. Rows with the same node ID are shots of one clip, made in one generation. Modes: `文生` (text only), `首帧` (first frame), `首尾帧` (first and last frame), `参考图` (reference images), `参考视频` (reference video) |
+| `时长` (duration) | Seconds of this shot; the rows of one clip add up to the length of its video node |
+| `接上一镜` (join) | How the shot follows the one before: `接着演`, `切镜头`, or `跳时间` (see [Standalone Creative Skills](06-ai-assistant-skills-and-templates.md#standalone-creative-skills)) |
+| `画面任务` (viewing task) | What the viewer has to understand, at most 15 characters. Mark an opening hook with `开场钩子` and an episode-end cliffhanger with `集尾断点`. This is a note for you and is not copied into the video prompt |
+| `镜头` (camera) | Shot size and angle, then the movement, for example `中景/侧面 · 固定` |
+| `开始状态` (opening state) | Position, facing, hands, and contact of each person in the first second |
+| `画面与动作` (picture and action) | What visibly happens |
+| `结束状态` (ending state) | The same facts in the last second; the next shot opens from them |
+| `台词/声音` (dialogue / sound) | Spoken lines in their original language, or ambient sound |
+| `关联资产` (assets) | `@{...}` references to the Library |
+
+Write the node ID as plain text: documents cannot reference generation nodes. A table with other columns still opens and can be edited; ask the Assistant to convert it when you want the new layout.
 
 ## The `@` Reference Picker and Inline Pills
 

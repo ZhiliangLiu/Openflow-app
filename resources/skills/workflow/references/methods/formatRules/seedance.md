@@ -193,7 +193,7 @@ Total duration about 10 s. Shot count 2. Cut count 1.
 
 ## 13. Pre-handoff self-check
 
-Check item by item before handing off each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery and source-versus-compiled checks belong to skill `video-prompting`; continuity, dialogue timing, scale, and generated-media reviews belong to `continuity`, `references/methods/sound.md`, `references/methods/shotDesign.md`, and `visual-review`.
+Check every item yourself before handing off each prompt, and fix what fails. In the reply name only the items that still fail or could not be checked, each with its reason, and keep the check out of the prompt body. General delivery and source-versus-compiled checks belong to skill `video-prompting`; continuity, dialogue timing, scale, and generated-media reviews belong to `continuity`, `references/methods/sound.md`, `references/methods/shotDesign.md`, and `visual-review`.
 
 - [ ] The 13 blocks appear in fixed order with `【】` labels in one language matching the project content language; required blocks are present and every omitted optional block leaves no empty heading
 - [ ] The prompt body, labels, and fixed sentences use one content language (default Chinese); dialogue, lyrics, and on-screen text keep their original language and text

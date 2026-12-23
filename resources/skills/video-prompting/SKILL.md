@@ -26,6 +26,13 @@ The video model sees only this prompt and the bound media, and fills whatever is
 8. **Count and place**: number of people and key props, the landmark each person stands by, light direction.
 9. **Sound**: the line this shot has in the script, even when the request names only the action, because a shot filmed with closed lips has to be generated again to get it; who says it while other lips stay closed; and the ambient sound.
 
+**The input mode decides how much of this goes into the prompt.**
+
+- No frame input: write everything above.
+- `first-frame`: do not describe again the appearance, set or composition that frame 0 already shows, because a second description competes with the picture. Name each person once by visual role and starting pose, then write motion, camera, sound and ending.
+- What frame 0 cannot carry is still written: elements that newly enter, a person or object that reappears after being hidden, and body contacts.
+- `first-frame` with `last-frame`: write the path from one picture to the other.
+
 Contact written out, because a bare `hugs` tends to be filmed face to face:
 
 > Side-on medium shot, both people face frame left. The woman in the grey coat stands at the center with her back to the man in the navy sweater. He stands directly behind her, his chest against her upper back; both his arms reach around her waist from the sides and his hands cross over her stomach. Her back stays against his chest and both keep facing frame left, held through the last second.
@@ -41,6 +48,7 @@ Read the format file that matches the node's model before writing (load `workflo
 | Seedance | `references/methods/formatRules/seedance.md` |
 | MiniMax H3 | `references/methods/formatRules/minimaxH3.md` |
 | Gemini Omni | `references/methods/formatRules/geminiOmni.md` |
+| Any other or plugin model | `references/methods/formatRules/generic.md` |
 
 Each node follows its own model's format, so one film may mix them. A new prompt uses the full format even when the neighboring prompts are shorter or in another language: take people, place and state from them, not their style. Write in the language the format file sets (English for MiniMax H3 and Gemini Omni), otherwise in the project content language; spoken lines and on-screen text keep their original language, and a small edit keeps the language the prompt already has.
 
@@ -51,7 +59,7 @@ Camera, lighting, blocking, performance and motion belong to `shot-craft`; promp
 1. **Recover the story.** Read the storyboard row with its opening and ending state, the neighboring beats, and the last relevant appearance of each character and prop even when nonadjacent (`getCanvas` for same-canvas nodes, `semantic_query` for script, storyboard, entity and node IDs, `read` for files). Use `continuity` while drafting when lasting states, flashbacks or approved changes affect the shot.
 2. **Look at the actual frames.** View the relevant adopted clips and the adopted opening still with `view_reference`, as `visual-review` describes; never claim inspection from text or metadata. Match contacts and grip, direction and velocity, camera framing and axis, gaze, and the ending the next shot assumes.
 3. **Reconcile intent with footage.** Write from what was actually filmed when it is valid. When it differs from the storyboard, let the user choose between matching it and an approved repair; an identity drift, extra prop or plot mistake never becomes canon by itself (`continuity`).
-4. **Write a sealed prompt.** Restate state, action, contacts, camera, light and sound in full; "continue from the previous clip" and "same as above" mean nothing to a model that sees one prompt.
+4. **Write a sealed prompt.** Restate state, action, contacts, camera, light and sound in full, except what a bound frame already shows; "continue from the previous clip" and "same as above" mean nothing to a model that sees one prompt.
 
 `continuity` covers adjacent-state matching; `long-video-chaining` covers the opening role per clip (`first-frame` or `reference-image`) and same-camera handover. If the node's opening input is missing or mismatched, flag it without overriding an approved input.
 
@@ -81,6 +89,6 @@ The free local `openflow-local` / `title-card` model renders a still or solid co
 
 1. Reread the prompt as the video model does, without knowing the story. If a person, a facing, a contact or the ending can be pictured two ways, fix that sentence. Then go through the request and the shot's script or storyboard row: every action, line, prop and state is in the prompt or is left out on purpose.
 2. Save the complete prompt in its semantic file: `canvases/<canvas>/nodes/<id>.xml`, which creates the card, or `docs/<id>.md` for a standalone prompt. Add a canvas `note` with `addCanvasNode` only when a readable copy is needed.
-3. Run the format file's "Pre-handoff self-check" and report it line by line with a basis. Write "unchecked" for anything not verified, never a vague "all passed", and keep analysis, revision notes and self-check lines out of the prompt body.
-4. Reply in this order: the join, opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; the self-check; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
+3. Run the format file's "Pre-handoff self-check" internally and fix what fails. Report only items that still fail or could not be checked, each with its reason, never a list of passed items, and keep analysis, revision notes and check lines out of the prompt body.
+4. Reply in this order: the join, opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; failed or unchecked items, if any; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
 5. This is not a visual review: after an authorized generation run, inspect actual frames with `visual-review`, the last second included, and never claim visual inspection from the prompt or metadata.

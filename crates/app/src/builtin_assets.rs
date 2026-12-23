@@ -290,6 +290,7 @@ const BUILTIN_SKILL_REFERENCES: &[BuiltinReference] = &[
     builtin_reference!("workflow", "references/methods/canvasAndDelivery.md"),
     builtin_reference!("workflow", "references/methods/formatRules/assets.md"),
     builtin_reference!("workflow", "references/methods/formatRules/geminiOmni.md"),
+    builtin_reference!("workflow", "references/methods/formatRules/generic.md"),
     builtin_reference!("workflow", "references/methods/formatRules/minimaxH3.md"),
     builtin_reference!("workflow", "references/methods/formatRules/script.md"),
     builtin_reference!("workflow", "references/methods/formatRules/seedance.md"),
@@ -448,6 +449,59 @@ pub(crate) fn find_builtin_skill_reference(
         .find(|reference| reference.skill == skill && reference.path == path)
 }
 
+/// Ends the part of a format file that prompt help injects. Chat sessions read the whole file.
+pub(crate) const PROMPT_HELP_FORMAT_CUTOFF: &str = "<!-- openflow:prompt-help-cutoff -->";
+
+/// A format file up to this many bytes is injected whole and needs no cutoff marker.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "prompt help does not inject format rules yet")
+)]
+pub(crate) const PROMPT_HELP_FORMAT_SPLIT_THRESHOLD: usize = 8_192;
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "prompt help does not inject format rules yet")
+)]
+pub(crate) fn format_rule_for_prompt_help(reference_path: &str) -> Option<&'static str> {
+    let content = find_builtin_skill_reference("workflow", reference_path)?.content;
+    Some(
+        content
+            .split_once(PROMPT_HELP_FORMAT_CUTOFF)
+            .map_or(content, |(front, _)| front.trim()),
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "prompt help does not inject format rules yet")
+)]
+pub(crate) fn video_format_reference_for_model(
+    family: &str,
+    model: &str,
+    provider: &str,
+) -> &'static str {
+    // The model decides first, because a provider named after one model can also host others.
+    for name in [format!("{family} {model}"), provider.to_owned()] {
+        let name = name.to_lowercase();
+        let matches = |needles: &[&str]| needles.iter().any(|needle| name.contains(needle));
+        if matches(&["gemini-omni", "gemini_omni"]) {
+            return "references/methods/formatRules/geminiOmni.md";
+        }
+        if matches(&["seedance"]) {
+            return "references/methods/formatRules/seedance.md";
+        }
+        if matches(&["minimax", "hailuo", "h3"]) {
+            return "references/methods/formatRules/minimaxH3.md";
+        }
+        // A known model without a format file must not take its format from the provider name.
+        if matches(&["veo", "kling"]) {
+            break;
+        }
+    }
+    "references/methods/formatRules/generic.md"
+}
+
 pub(crate) fn find_builtin_skill(name: &str) -> Option<&'static BuiltinSkill> {
     BUILTIN_SKILLS.iter().find(|skill| skill.name == name)
 }
@@ -466,7 +520,98 @@ pub(crate) fn find_builtin_template(id: &str) -> Option<&'static BuiltinTemplate
 
 #[cfg(test)]
 mod tests {
-    use super::{BuiltinSkillCategory, find_builtin_skill, find_builtin_skill_reference};
+    use super::{
+        BuiltinSkillCategory, PROMPT_HELP_FORMAT_CUTOFF, PROMPT_HELP_FORMAT_SPLIT_THRESHOLD,
+        find_builtin_skill, find_builtin_skill_reference, format_rule_for_prompt_help,
+        video_format_reference_for_model,
+    };
+
+    const GENERIC: &str = "references/methods/formatRules/generic.md";
+    const GEMINI_OMNI: &str = "references/methods/formatRules/geminiOmni.md";
+    const MINIMAX_H3: &str = "references/methods/formatRules/minimaxH3.md";
+    const SEEDANCE: &str = "references/methods/formatRules/seedance.md";
+
+    #[test]
+    fn small_format_files_reach_prompt_help_whole() {
+        for (path, limit) in [
+            (GENERIC, 5_000),
+            (GEMINI_OMNI, PROMPT_HELP_FORMAT_SPLIT_THRESHOLD),
+        ] {
+            let content = find_builtin_skill_reference("workflow", path)
+                .expect("registered format file")
+                .content;
+            assert!(content.len() <= limit, "{path}: {} bytes", content.len());
+            assert_eq!(format_rule_for_prompt_help(path), Some(content));
+        }
+        assert_eq!(format_rule_for_prompt_help("references/missing.md"), None);
+    }
+
+    #[test]
+    fn minimax_h3_front_half_carries_the_prompt_essentials() {
+        let content = find_builtin_skill_reference("workflow", MINIMAX_H3)
+            .expect("registered format file")
+            .content;
+        assert!(content.len() > PROMPT_HELP_FORMAT_SPLIT_THRESHOLD);
+        assert_eq!(content.matches(PROMPT_HELP_FORMAT_CUTOFF).count(), 1);
+        let front = format_rule_for_prompt_help(MINIMAX_H3).expect("front half");
+        assert!(front.len() <= 10_240, "{} bytes", front.len());
+        assert!(!front.contains(PROMPT_HELP_FORMAT_CUTOFF));
+        for anchor in [
+            "subject_definitions",
+            "integrated_multimodal_description",
+            "<d>",
+            "For the target video",
+        ] {
+            assert!(front.contains(anchor), "front half lacks {anchor}");
+        }
+    }
+
+    #[test]
+    fn video_models_map_to_their_format_file() {
+        for (family, model, provider, expected) in [
+            ("minimax-h3", "MiniMax-H3", "studio", MINIMAX_H3),
+            ("", "hailuo-02", "studio", MINIMAX_H3),
+            ("", "video-01", "minimax", MINIMAX_H3),
+            ("", "gemini-omni-1.2-flash", "google", GEMINI_OMNI),
+            ("gemini_omni", "omni", "minimax-gateway", GEMINI_OMNI),
+            ("", "Seedance-2.0", "studio", SEEDANCE),
+            ("veo", "veo-3.1", "google", GENERIC),
+            ("veo", "veo-3.1", "minimax-gateway", GENERIC),
+            ("", "kling-v3", "seedance-studio", GENERIC),
+            ("", "", "", GENERIC),
+        ] {
+            assert_eq!(
+                video_format_reference_for_model(family, model, provider),
+                expected,
+                "{family} {model} {provider}"
+            );
+        }
+    }
+
+    #[test]
+    fn video_prompting_skill_names_the_compiled_slot_markers() {
+        let skill = find_builtin_skill("video-prompting").expect("video prompting skill");
+        let presets = [
+            providers::PromptSlotSyntax::ref_brace(),
+            providers::PromptSlotSyntax::picture_tag(),
+            providers::PromptSlotSyntax::kling_tag(),
+        ];
+        let templates = presets
+            .iter()
+            .flat_map(|syntax| [&syntax.image, &syntax.video, &syntax.audio])
+            .flatten()
+            .map(|template| template.replace("{n}", "N"))
+            .collect::<std::collections::BTreeSet<_>>();
+        let mentioned = skill
+            .content
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|code| code.contains("N}}") || code.contains("N>"))
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(mentioned, templates);
+    }
 
     #[test]
     fn long_video_chaining_skill_carries_the_chaining_guide() {

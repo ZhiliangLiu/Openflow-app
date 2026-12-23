@@ -16,7 +16,7 @@ Write which people and objects must appear together, which anchor each occupies,
 
 ## 4. Movement: decide whether to move first
 
-When fixed framing presents the change clearly, keep the camera fixed. If moving, state what new information the movement adds or how the viewing relationship changes, plus start and end framing. Use one primary movement axis; compound moves need stages and a reason. Movement texture can be "slight natural shake" or "steady lateral follow"; do not pile up equipment names. Use skill `shot-craft`, and verify the active model format before writing — for example Seedance may turn an in-shot push-pull or zoom into a hard cut plus moving camera or split into two generations, while MiniMax H3 can use its camera vocabulary directly.
+When fixed framing presents the change clearly, keep the camera fixed. If moving, state what new information the movement adds or how the viewing relationship changes, plus start and end framing. Use one primary movement axis; compound moves need stages and a reason. Movement texture can be "slight natural shake" or "steady lateral follow"; do not pile up equipment names. Use skill `shot-craft`, and verify the active model format before writing (`references/methods/formatRules/`), which owns the camera vocabulary and which moves the model turns into a cut.
 
 ## 5. Spatial map before storyboard
 
@@ -34,7 +34,7 @@ Set the purpose first (geography, action in environment, neutral documentary per
 
 ## 8. Scale
 
-When scale has only one source the model invents one per shot. **Write the scale trio together**: real size (known or proposed), subject's share of the frame, and a same-depth comparison object plus a body landmark. Clamp height from both ends, use relative comparisons when no dimension exists, and keep the comparison object at the same depth. For non-human scale combine absolute size, a part analogy, relative silhouette, and a framing test rather than "huge". More than 15 people: crowd as asset, a few foreground extras, bodies at frame edges, no headcount. Write prop counts frame by frame and name exclusions with precise counts. Deeper perspective, occlusion, and contact rules are in skill `shot-craft`; scale wording in prompts is in skill `image-prompting`.
+When scale has only one source the model invents one per shot. **Write the scale trio together**: real size (known or proposed), subject's share of the frame, and a same-depth comparison object plus a body landmark. Clamp height from both ends, use relative comparisons when no dimension exists, and keep the comparison object at the same depth. For non-human scale combine absolute size, a part analogy, relative silhouette, and a framing test rather than "huge". More than 15 people: crowd as asset, a few foreground extras, bodies at frame edges, no headcount. Write exact prop counts as positive facts ("one cup on the table"); how exclusions and times are written belongs to the active format file. Deeper perspective, occlusion, and contact rules are in skill `shot-craft`; scale wording in prompts is in skill `image-prompting`.
 
 ### Scale with several references
 

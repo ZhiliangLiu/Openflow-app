@@ -252,13 +252,32 @@ Plugins can add skills to this tab. Plugin skills appear like other skills and a
 
 When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only. A video prompt states where each person stands, which way they face and what touches what in the first second, and the pose held in the last second, so the next shot can open from it.
 
+The Assistant writes each video prompt in the format of the node's model:
+
+| Model | Prompt the Assistant writes |
+| :--- | :--- |
+| Seedance | Labeled blocks in a fixed order, in the project language |
+| MiniMax H3 | English under fixed keys: three keys for text only or a first or last frame, six keys with reference images. Spoken lines keep their language |
+| Gemini Omni | Plain English with time spans. Omni cuts between shots by default, so a one-take says `In a single continuous shot, no scene cuts.` Prompts with spoken lines ask for no subtitles, because Omni may draw them into the picture. Google has not evaluated Chinese dialogue, so listen to the result |
+| Any other model, including plugin models | A generic format: plain sentences from the opening to the held ending, within the limits the model declares. The Assistant tells you that the model has no format of its own and suggests trying one clip first |
+
+When a node has a first frame, the prompt does not describe the people and the place in the picture again; it covers the motion, camera, sound, ending, and anything that newly enters. With a first and a last frame it describes the path between them. The Assistant checks each prompt itself and mentions only what failed or could not be checked.
+
+Sound for a video follows one of three routes:
+
+- **Native audio** is the default: the model speaks the lines and moves the lips in the same generation.
+- **A fixed voice** works on MiniMax H3 and Seedance: bind audio clips as `audio-reference`, without a first or last frame. MiniMax H3 takes up to 3 and also needs at least one image or video reference. Gemini Omni does not take audio references.
+- **An external voice** added in editing suits narration, back views, and wide shots. When lips are visible, use a lip-sync tool outside Openflow, because the Seedance, MiniMax H3, and Gemini Omni nodes have no lip-sync input.
+
+The Assistant plans a storyboard so that one clip is one video node with one or more table rows. The [storyboard table](05-documents-and-scripts.md#storyboard-table-columns) has 11 columns; `片段/生成方式` shows which rows belong to the same clip.
+
 The join column of a storyboard table (`接上一镜` in the built-in template) states how each shot follows the one before, in one of three ways:
 
 - **Continue** (`接着演`): the same camera with no cut, opening on the last frame of the previous shot.
 - **Cut** (`切镜头`): everyone stays in place and faces the same side of the frame, while the angle or shot size clearly changes. Each clip is generated on its own, so from nearly the same camera small differences look like a jump in the picture.
 - **Skip** (`跳时间`): time or place changes, and the shot opens on a new picture.
 
-Before a batch of videos, the Assistant suggests trying the hardest body contact or join first, because the storyboard has to change if that one cannot be filmed. Before you assemble the film, ask the Assistant to check the joins: it compares the last frame of each clip with the first frame of the next. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
+Before a batch of videos, the Assistant suggests trying the hardest body contact or join first, because the storyboard has to change if that one cannot be filmed. Before you assemble the film, ask the Assistant to check the joins: it compares the last frame of each clip with the first frame of the next. When it reviews a clip, it answers 5 to 8 questions taken from the storyboard with Pass, Fail, or Uncertain and names the frame it looked at. Camera movement, lip sync, and acting stay Uncertain until you play the clip. After 4 repair rounds on one shot it stops and leaves the decision to you. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
 
 The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml`.
 
@@ -312,7 +331,7 @@ The preview body is selectable and scrolls inside the panel with a scrollbar; wi
 | `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s appearance and personality for an entity description |
 | `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
-| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured shot breakdown table for `docs/*.md`, with each shot's join to the one before and its opening and ending state |
+| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured 11-column shot breakdown table for `docs/*.md`, with each shot's clip and input mode, join, viewing task, camera, and opening and ending state |
 | `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and lighting skeleton for location entities |
 | `Prop design` | `Drafting` | `prop/design.md` | Shape, scale, material, and marking skeleton for story-critical prop entities |
 | `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton, one axis per line, for style entities |
