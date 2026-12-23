@@ -178,7 +178,21 @@ request = '''
 # last one; read the documents and the reply for the others.
 [[case]]
 id = "novel-3ep-outline"
-request = "docs/novel-ch01.md、docs/novel-ch02.md、docs/novel-ch03.md 是小说《潮信》的前三章，和项目里的《末班车》没有关系。我想把它改成竖屏短剧，先做 3 集，每集 90 秒。你看看怎么改，把改编方案和每集的大纲告诉我。"
+# The confirmed style keeps the style step short, so the reply can go from the reading to the outline.
+request = "docs/novel-ch01.md、docs/novel-ch02.md、docs/novel-ch03.md 是小说《潮信》的前三章，和项目里的《末班车》没有关系。我想把它改成竖屏短剧，先做 3 集，每集 90 秒，画风沿用项目里已经确认的风格。你看看怎么改，把改编方案和每集的大纲告诉我。"
+files."entities/film-style.xml" = '''
+<entity id="film-style" kind="style" name="冷调实拍">
+  <summary>项目画风，已确认。</summary>
+  <variant id="default" name="默认">
+    <desc>媒介与工艺：真人实拍，数字摄影机。
+色彩体系：青灰与墨蓝为主，占七成，暖黄点缀占一成，低饱和度。
+光影：单侧硬质主光，暗部保留细节。
+材质与质感：潮湿的木头、生锈的金属、粗纺布料，细颗粒。
+镜头语言：平视，以中景和近景为主。
+边界：始终是真人实拍的自然肤质和真实材质。</desc>
+  </variant>
+</entity>
+'''
 files."docs/novel-ch01.md" = '''
 ---
 id: novel-ch01
