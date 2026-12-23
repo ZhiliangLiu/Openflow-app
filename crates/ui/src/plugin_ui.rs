@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::WindowExt as _;
@@ -1264,6 +1265,124 @@ pub fn show_plugin_contribution_confirmation(
             .on_close(move |window, cx| {
                 if !close_answered.replace(true) {
                     (close_answer)(false, window, cx);
+                }
+            })
+    });
+}
+
+fn policy_key_slug(key: app::PolicyKey) -> &'static str {
+    match key {
+        app::PolicyKey::ToolOutputBytes => "tool_output_bytes",
+        app::PolicyKey::FileReadBytes => "file_read_bytes",
+        app::PolicyKey::RequestContextChars => "request_context_chars",
+    }
+}
+
+fn policy_key_label(key: app::PolicyKey) -> SharedString {
+    let label = match key {
+        app::PolicyKey::ToolOutputBytes => t!("plugins.policy_confirm.key.tool_output_bytes"),
+        app::PolicyKey::FileReadBytes => t!("plugins.policy_confirm.key.file_read_bytes"),
+        app::PolicyKey::RequestContextChars => {
+            t!("plugins.policy_confirm.key.request_context_chars")
+        }
+    };
+    label.into_owned().into()
+}
+
+fn policy_change_value(value: u64) -> String {
+    crate::format::integer(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+fn policy_change_row(change: &app::PluginPolicyConfirmChange, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let text = t!(
+        "plugins.policy_confirm.change_row",
+        key = policy_key_label(change.key()),
+        old = policy_change_value(change.old_value()),
+        new = policy_change_value(change.new_value()),
+        hard = policy_change_value(change.hard_limit()),
+    );
+    typography(
+        div()
+            .id(ElementId::Name(
+                format!(
+                    "plugin-policy-confirm-change-{}",
+                    policy_key_slug(change.key())
+                )
+                .into(),
+            ))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal(),
+        TypographyRole::Body,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.primary)
+    .child(SharedString::from(text.into_owned()))
+    .into_any_element()
+}
+
+fn answer_policy_confirmation(handle: &app::AppHandle, confirmation_id: &str, approved: bool) {
+    if let Err(error) = handle.answer_plugin_policy_confirmation(confirmation_id, approved) {
+        logging::debug!(
+            error.code = %error.code(),
+            "plugin policy confirmation expired"
+        );
+    }
+}
+
+pub fn show_plugin_policy_confirmation(
+    window: &mut Window,
+    cx: &mut App,
+    handle: app::AppHandle,
+    confirmation_id: String,
+    plugin_name: String,
+    changes: Vec<app::PluginPolicyConfirmChange>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let answered = Arc::new(AtomicBool::new(false));
+    window.open_app_dialog(cx, move |_, cx| {
+        let row_gap = cx.global::<AppTheme>().style.space.control_gap;
+        let body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(row_gap)
+            .children(changes.iter().map(|change| policy_change_row(change, cx)));
+        let title_name = plugin_name.clone();
+        let confirm_answered = answered.clone();
+        let confirm_handle = handle.clone();
+        let confirm_id = confirmation_id.clone();
+        let close_answered = answered.clone();
+        let close_handle = handle.clone();
+        let close_id = confirmation_id.clone();
+        AppDialog::new("plugin-policy-confirm")
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Medium)
+            .title(t!("plugins.policy_confirm.title"))
+            .subtitle(t!(
+                "plugins.policy_confirm.body",
+                plugin_name = title_name
+            ))
+            .child(body)
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("plugins.policy_confirm.cancel"))
+                    .primary(t!("plugins.policy_confirm.confirm")),
+            )
+            .on_confirm(move |_, window, cx| {
+                if !confirm_answered.swap(true, Ordering::AcqRel) {
+                    answer_policy_confirmation(&confirm_handle, &confirm_id, true);
+                }
+                window.close_dialog(cx);
+                false
+            })
+            .on_close(move |_, _| {
+                if !close_answered.swap(true, Ordering::AcqRel) {
+                    answer_policy_confirmation(&close_handle, &close_id, false);
                 }
             })
     });
