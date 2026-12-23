@@ -915,7 +915,7 @@ async fn creating_a_session_from_scratch_accepts_the_first_message() {
 }
 
 #[tokio::test]
-async fn interactive_patch_approvals_approve_deny_abort_and_a_second_request() {
+async fn project_patches_apply_without_asking() {
     let temp = TempDir::new().expect("temp dir");
     let project_dir = temp.path().join("project-approvals");
     let (mut app, handle) = start_app(&temp).await;
@@ -941,23 +941,6 @@ async fn interactive_patch_approvals_approve_deny_abort_and_a_second_request() {
             }),
         ),
         sse_text_response(None, "Both patches applied."),
-        sse_tool_call_response(
-            None,
-            "call-deny",
-            "apply_patch",
-            json!({
-                "patch": "*** Begin Patch\n*** Update File: first.txt\n@@\n-approved first line\n+denied line\n*** End Patch"
-            }),
-        ),
-        sse_text_response(None, "Patch was denied."),
-        sse_tool_call_response(
-            None,
-            "call-abort",
-            "apply_patch",
-            json!({
-                "patch": "*** Begin Patch\n*** Update File: first.txt\n@@\n-approved first line\n+aborted line\n*** End Patch"
-            }),
-        ),
     ]);
 
     let selection = configure_provider(&handle, &server.base_url).await;
@@ -969,44 +952,15 @@ async fn interactive_patch_approvals_approve_deny_abort_and_a_second_request() {
 
     let task = handle
         .send_agent_message(AgentMessage::new(
-            session.clone(),
+            session,
             UserMessage::new("Patch two files"),
-            RunOptions::new(selection.clone()),
+            RunOptions::new(selection),
         ))
         .await
         .expect("send patch run");
-    let mut approved = Vec::new();
-    let mut call_ids = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while tokio::time::Instant::now() < deadline {
-        let (snapshot, _) = handle.subscribe();
-        if let Some(pending) = snapshot.pending_approvals().first()
-            && !approved.contains(pending.id())
-        {
-            if let ApprovalRequest::AgentPatch { approval } = pending.request() {
-                call_ids.push(approval.call_id.clone());
-            }
-            handle
-                .answer_approval(pending.id().clone(), ApprovalDecision::Approve)
-                .expect("approve patch");
-            approved.push(pending.id().clone());
-        }
-        if matches!(
-            handle.task(task.id()).map(|item| item.state().clone()),
-            Some(TaskState::Succeeded | TaskState::Failed(_) | TaskState::Cancelled)
-        ) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-    call_ids.sort();
-    assert_eq!(approved.len(), 2);
-    assert_eq!(
-        call_ids,
-        vec!["call-approve-1".to_owned(), "call-approve-2".to_owned()]
-    );
     let output = task.result().await.expect("patch run result");
     assert_eq!(output.outcome(), &RunOutcome::Completed);
+    assert!(handle.subscribe().0.pending_approvals().is_empty());
     assert_eq!(
         std::fs::read_to_string(project_dir.join("first.txt")).expect("first patched"),
         "approved first line\n"
@@ -1014,48 +968,6 @@ async fn interactive_patch_approvals_approve_deny_abort_and_a_second_request() {
     assert_eq!(
         std::fs::read_to_string(project_dir.join("second.txt")).expect("second patched"),
         "approved second line\n"
-    );
-
-    let deny_task = handle
-        .send_agent_message(AgentMessage::new(
-            session.clone(),
-            UserMessage::new("Patch then deny"),
-            RunOptions::new(selection.clone()),
-        ))
-        .await
-        .expect("send deny run");
-    let deny_id = wait_for_approval(&handle).await;
-    handle
-        .answer_approval(deny_id.clone(), ApprovalDecision::Deny)
-        .expect("deny patch");
-    let duplicate_error = handle
-        .answer_approval(deny_id, ApprovalDecision::Approve)
-        .expect_err("duplicate answer rejected");
-    assert_eq!(duplicate_error.code().as_str(), "agent.approval_invalid");
-    let deny_output = deny_task.result().await.expect("deny result");
-    assert_eq!(deny_output.outcome(), &RunOutcome::Completed);
-    assert_eq!(
-        std::fs::read_to_string(project_dir.join("first.txt")).expect("first after deny"),
-        "approved first line\n"
-    );
-
-    let abort_task = handle
-        .send_agent_message(AgentMessage::new(
-            session,
-            UserMessage::new("Patch then abort"),
-            RunOptions::new(selection),
-        ))
-        .await
-        .expect("send abort run");
-    let abort_id = wait_for_approval(&handle).await;
-    handle
-        .answer_approval(abort_id, ApprovalDecision::Abort)
-        .expect("abort patch");
-    let abort_output = abort_task.result().await.expect("abort result");
-    assert_eq!(abort_output.outcome(), &RunOutcome::Cancelled);
-    assert_eq!(
-        std::fs::read_to_string(project_dir.join("first.txt")).expect("first after abort"),
-        "approved first line\n"
     );
 
     app.shutdown().await.expect("shutdown");
@@ -1071,8 +983,6 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
     create_semantic_project_at(&handle, &project_a, "project-mac-a").await;
     create_semantic_project_at(&handle, &project_b, "project-mac-b").await;
     std::fs::write(project_a.join("notes.txt"), "initial line\n").expect("write notes");
-    let canvas_text = std::fs::read_to_string(project_a.join("canvases/main/canvas.json"))
-        .expect("initial semantic canvas");
 
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
@@ -1080,7 +990,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
             "call-patch-protected",
             "apply_patch",
             json!({
-                "patch": "*** Begin Patch\n*** Update File: canvases/main/canvas.json\n@@\n-{\n+{\"x\":1\n*** End Patch"
+                "patch": "*** Begin Patch\n*** Add File: results/forged.txt\n+forged\n*** End Patch"
             }),
         ),
         sse_tool_call_response(
@@ -1097,7 +1007,9 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
             "call-cmd-deny",
             "exec_command",
             json!({
-                "cmd": ["/bin/sh", "-c", "echo denied > denied.txt"]
+                "cmd": ["/bin/sh", "-c", "echo denied > denied.txt"],
+                "sandbox_permissions": "require_escalated",
+                "justification": "test approval"
             }),
         ),
         sse_text_response(None, "Command was denied."),
@@ -1106,7 +1018,9 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
             "call-cmd-abort",
             "exec_command",
             json!({
-                "cmd": ["/bin/sh", "-c", "echo aborted > aborted.txt"]
+                "cmd": ["/bin/sh", "-c", "echo aborted > aborted.txt"],
+                "sandbox_permissions": "require_escalated",
+                "justification": "test approval"
             }),
         ),
         sse_tool_call_response(
@@ -1114,7 +1028,9 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
             "call-cmd-switch",
             "exec_command",
             json!({
-                "cmd": ["/bin/sh", "-c", "echo switched > switched.txt"]
+                "cmd": ["/bin/sh", "-c", "echo switched > switched.txt"],
+                "sandbox_permissions": "require_escalated",
+                "justification": "test approval"
             }),
         ),
     ]);
@@ -1135,35 +1051,13 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
         .await
         .expect("send patch run");
 
-    let mut approved_count = 0usize;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while tokio::time::Instant::now() < deadline {
-        let (snapshot, _) = handle.subscribe();
-        if let Some(pending) = snapshot.pending_approvals().first() {
-            handle
-                .answer_approval(pending.id().clone(), ApprovalDecision::Approve)
-                .expect("approve patch");
-            approved_count += 1;
-        }
-        if matches!(
-            handle.task(task.id()).map(|item| item.state().clone()),
-            Some(TaskState::Succeeded | TaskState::Failed(_) | TaskState::Cancelled)
-        ) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
     let output = task.result().await.expect("patch run result");
     assert_eq!(output.outcome(), &RunOutcome::Completed);
-    assert!(approved_count >= 1);
     assert_eq!(
         std::fs::read_to_string(project_a.join("notes.txt")).expect("read patched notes"),
         "patched line\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(project_a.join("canvases/main/canvas.json")).expect("canvas after patch"),
-        canvas_text
-    );
+    assert!(!project_a.join("results/forged.txt").exists());
 
     let deny_task = handle
         .send_agent_message(AgentMessage::new(
@@ -1238,7 +1132,9 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
             "call-cmd-cancel",
             "exec_command",
             json!({
-                "cmd": ["/bin/sh", "-c", "echo cancelled > cancelled.txt"]
+                "cmd": ["/bin/sh", "-c", "echo cancelled > cancelled.txt"],
+                "sandbox_permissions": "require_escalated",
+                "justification": "test approval"
             }),
         ),
         sse_tool_call_response(

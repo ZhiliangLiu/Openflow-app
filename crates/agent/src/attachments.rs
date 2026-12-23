@@ -295,16 +295,11 @@ fn read_details_are_in_body(details: &Value, existing_text: &str) -> bool {
     let Some(path) = details.get("path").and_then(Value::as_str) else {
         return false;
     };
-    let Some(revision) = details.get("revision").and_then(Value::as_str) else {
-        return false;
-    };
     let Some(text) = details.get("text").and_then(Value::as_str) else {
         return false;
     };
     let path_marker = format!("path: {path}");
-    let revision_marker = format!("revision: {revision}");
     existing_text.lines().any(|line| line == path_marker)
-        && existing_text.lines().any(|line| line == revision_marker)
         && existing_text.contains(text)
 }
 
@@ -344,11 +339,10 @@ mod tests {
     fn read_details_do_not_repeat_a_body_already_in_the_tool_text() {
         let details = json!({
             "path": "docs/x.md",
-            "revision": "rev-1",
             "text": "BODY_ONCE",
             "range": {"startLine": 1, "endLine": 1}
         });
-        let body = "path: docs/x.md\nrevision: rev-1\nlines: 1-1 of 1\n\nBODY_ONCE";
+        let body = "path: docs/x.md\nlines: 1-1 of 1\n\nBODY_ONCE";
         assert_eq!(tool_details_text("read", &details, body), None);
         let unconfirmed = tool_details_text("read", &details, "BODY_ONCE");
         assert!(
@@ -358,14 +352,13 @@ mod tests {
         );
         let empty_body = json!({
             "path": "docs/empty.md",
-            "revision": "rev-2",
             "text": ""
         });
         assert_eq!(
             tool_details_text(
                 "read",
                 &empty_body,
-                "path: docs/empty.md\nrevision: rev-2\nlines: 0 of 0\n\n"
+                "path: docs/empty.md\nlines: 0 of 0\n\n"
             ),
             None
         );
