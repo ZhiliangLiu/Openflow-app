@@ -103,6 +103,23 @@ fn call_deadline_reached(call: &CallContext) -> bool {
     deadline_reached_for(&call.deadline_handle())
 }
 
+fn suspended_duration(
+    call_deadline: &crate::contracts::CallDeadline,
+    original_deadline: Instant,
+    purpose: CallPurpose,
+) -> Duration {
+    if purpose == CallPurpose::ProviderResume {
+        return Duration::ZERO;
+    }
+    call_deadline
+        .current()
+        .saturating_duration_since(original_deadline)
+}
+
+fn active_duration_ms(elapsed: Duration, suspended: Duration) -> u64 {
+    elapsed.saturating_sub(suspended).as_millis() as u64
+}
+
 async fn wait_for_deadline(deadline: Arc<crate::contracts::CallDeadline>) {
     loop {
         match deadline.effective() {
@@ -3131,6 +3148,7 @@ impl PluginHandle {
         let operation = call_purpose_label(purpose);
         let span = logging::info_span!("plugin", plugin_id = %self.id(), operation);
         let started = Instant::now();
+        let mut suspended = Duration::ZERO;
         let result = async {
             if self.state() != PluginState::Active {
                 return Err(stale_handle());
@@ -3184,12 +3202,13 @@ impl PluginHandle {
                 () = cancel.cancelled() => Err(cancelled_error()),
                 () = wait_for_deadline(deadline_handle.clone()) => Err(timeout_error()),
             };
+            suspended = suspended_duration(&deadline_handle, deadline, purpose);
             drop(permit);
             result
         }
         .instrument(span)
         .await;
-        let duration_ms = started.elapsed().as_millis() as u64;
+        let duration_ms = active_duration_ms(started.elapsed(), suspended);
         match &result {
             Err(error) if error.code() != PluginErrorCode::Cancelled => {
                 logging::warn!(
@@ -11113,6 +11132,63 @@ mod tests {
         assert_eq!(
             context.check().expect_err("expired").code(),
             PluginErrorCode::Timeout
+        );
+    }
+
+    #[tokio::test]
+    async fn confirmation_wait_does_not_count_towards_the_slow_call_threshold() {
+        let purpose = CallPurpose::SettingsEvent;
+        let threshold = slow_call_threshold_ms(purpose);
+        let started = Instant::now();
+        let original_deadline = started + Duration::from_secs(60);
+        let context = CallContext::new(
+            PluginId::parse("example.wait").expect("id"),
+            PackageDigest::from_bytes(b"package"),
+            PluginGeneration::new(1),
+            purpose,
+            original_deadline,
+            CancellationToken::new(),
+        );
+        let deadline = context.deadline_handle();
+        assert_eq!(
+            suspended_duration(&deadline, original_deadline, purpose),
+            Duration::ZERO
+        );
+        let outer_guard = context.suspend_deadline();
+        let inner_guard = context.suspend_deadline();
+        tokio::time::sleep(Duration::from_millis(threshold + 100)).await;
+
+        let still_suspended = suspended_duration(&deadline, original_deadline, purpose);
+        let elapsed = started.elapsed();
+        assert!(still_suspended >= Duration::from_millis(threshold + 100));
+        assert!(still_suspended <= elapsed);
+        assert!(active_duration_ms(elapsed, still_suspended) < threshold);
+
+        drop(inner_guard);
+        drop(outer_guard);
+        let suspended = suspended_duration(&deadline, original_deadline, purpose);
+        let elapsed = started.elapsed();
+        assert!(suspended >= still_suspended);
+        assert!(suspended <= elapsed);
+        assert!(elapsed.as_millis() as u64 >= threshold);
+        assert!(active_duration_ms(elapsed, suspended) < threshold);
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            suspended_duration(&deadline, original_deadline, purpose),
+            suspended
+        );
+        assert!(active_duration_ms(started.elapsed(), suspended) >= 20);
+    }
+
+    #[test]
+    fn a_staged_download_deadline_extension_is_not_suspended_time() {
+        let original_deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = crate::contracts::CallDeadline::new(original_deadline);
+        deadline.extend_to_budget(Duration::from_secs(120));
+        assert_eq!(
+            suspended_duration(&deadline, original_deadline, CallPurpose::ProviderResume),
+            Duration::ZERO
         );
     }
 
