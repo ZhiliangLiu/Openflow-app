@@ -30,7 +30,7 @@ use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_sou
 use crate::design::media::video::VideoPlayer;
 use crate::design::{
     AppMenu, AppMenuItem, CheckboxField, EmptyState, EmptyStateVariant, IconButton, InlineAlert, Row,
-    ScrollRegion, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
+    ScrollRegion, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
     typography,
 };
 use crate::format;
@@ -38,7 +38,9 @@ use crate::i18n::localize_error;
 use crate::layout::HeightClass;
 use crate::shell::menu_and_window::OpenSettings;
 use crate::state::{AppState, AppStateEvent};
-use crate::workspace::assemble_film::AssembleFilmState;
+use crate::workspace::assemble_film::{
+    AssembleFilmState, ClipTrimOverride, TrimEdge, TrimStep, frames_to_ms,
+};
 
 const ASSEMBLE_THUMBNAIL_WIDTH: Pixels = px(64.);
 const ASSEMBLE_MEDIA_ASPECT: f32 = 16.0 / 9.0;
@@ -324,6 +326,7 @@ pub struct AssembleFilmPanel {
     preview_generation: u64,
     preview_renderer: Option<Rc<PreviewRenderer>>,
     clip_scroll: ScrollHandle,
+    trim_editor: Option<String>,
     measured_width: Option<Pixels>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -361,6 +364,7 @@ impl AssembleFilmPanel {
             preview_generation: 0,
             preview_renderer: None,
             clip_scroll: ScrollHandle::new(),
+            trim_editor: None,
             measured_width: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
@@ -521,6 +525,7 @@ impl AssembleFilmPanel {
             cancel.cancel();
         }
         self.state = AssembleFilmState::new();
+        self.trim_editor = None;
         self.media_revisions.borrow_mut().clear();
         self.cache.update(cx, |cache, cx| cache.clear(cx));
         cx.notify();
@@ -839,6 +844,28 @@ impl AssembleFilmPanel {
                 cx.notify();
             }
         }
+    }
+
+    fn set_clip_trim(&mut self, clip: &FilmClip, trim: ClipTrimOverride, cx: &mut Context<Self>) {
+        if self.state.set_clip_trim(clip, trim) {
+            if matches!(
+                self.preview.as_ref(),
+                Some(FilmPreviewState::Preparing { .. })
+            ) {
+                self.stop_preview(cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_trim_editor(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        self.trim_editor = if self.trim_editor.as_deref() == Some(node_id) {
+            None
+        } else {
+            Some(node_id.to_owned())
+        };
+        cx.notify();
     }
 
     fn preview_attempt_active(&self, generation: u64, index: usize) -> bool {
@@ -1286,6 +1313,217 @@ impl AssembleFilmPanel {
             .or_else(|| frames.posters.service.read(cx).duration(&item))
     }
 
+    fn render_clip_trim(
+        &self,
+        clip: &FilmClip,
+        full_ms: Option<u64>,
+        fps: u32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        let node_id = clip.node_id.as_str();
+        let trim = self.state.clip_trim(clip);
+        let trimmed = trim != ClipTrimOverride::default();
+        let expanded = self.trim_editor.as_deref() == Some(node_id);
+        let button = |name: &str, cx: &App| {
+            action_button_sized(
+                SharedString::from(format!("assemble-film-trim-{name}-{node_id}")),
+                true,
+                ControlSize::Small,
+                cx,
+            )
+            .flex_shrink_0()
+        };
+        let toggle_node_id = node_id.to_owned();
+        let mut summary = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap(space.control_gap)
+            .child(
+                button("toggle", cx)
+                    .label(t!("assemble_film.trim.edit").to_string())
+                    .accessibility_label(
+                        t!("assemble_film.trim.edit_clip", title = clip.title.clone()).to_string(),
+                    )
+                    .aria_expanded(expanded)
+                    .selected(expanded)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_trim_editor(&toggle_node_id, cx);
+                    })),
+            );
+        if trimmed {
+            let reset_clip = clip.clone();
+            summary = summary.child(
+                button("reset", cx)
+                    .label(t!("assemble_film.trim.reset").to_string())
+                    .accessibility_label(
+                        t!("assemble_film.trim.reset_clip", title = clip.title.clone())
+                            .to_string(),
+                    )
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_clip_trim(&reset_clip, ClipTrimOverride::default(), cx);
+                    })),
+            );
+        }
+        if clip.suggested_head_trim_frames > 0 && trim.trim_start_ms == 0 {
+            let suggestion_clip = clip.clone();
+            let suggestion = ClipTrimOverride {
+                trim_start_ms: frames_to_ms(u64::from(clip.suggested_head_trim_frames), fps),
+                ..trim
+            };
+            summary = summary.child(
+                button("suggestion", cx)
+                    .label(t!("assemble_film.trim.duplicate_frame").to_string())
+                    .tooltip(t!("assemble_film.trim.duplicate_frame_hint").to_string())
+                    .outline()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_clip_trim(&suggestion_clip, suggestion, cx);
+                    })),
+            );
+        }
+        if clip.freeze_pad_ms > 0 {
+            summary = summary.child(
+                StatusBadge::new(
+                    StatusTone::Info,
+                    t!(
+                        "assemble_film.trim.freeze_padded",
+                        milliseconds = milliseconds_display(clip.freeze_pad_ms)
+                    )
+                    .to_string(),
+                )
+                .id(SharedString::from(format!("assemble-film-freeze-pad-{node_id}"))),
+            );
+        }
+        let mut area = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(space.field_detail_gap)
+            .px(space.control_padding_x)
+            .child(summary);
+        if expanded {
+            area = area
+                .child(self.render_trim_edge(clip, TrimEdge::Start, full_ms, fps, cx))
+                .child(self.render_trim_edge(clip, TrimEdge::End, full_ms, fps, cx));
+        }
+        area.into_any_element()
+    }
+
+    fn render_trim_edge(
+        &self,
+        clip: &FilmClip,
+        edge: TrimEdge,
+        full_ms: Option<u64>,
+        fps: u32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        let trim = self.state.clip_trim(clip);
+        let (edge_name, edge_label, position_ms) = match edge {
+            TrimEdge::Start => (
+                "start",
+                t!("assemble_film.trim.start"),
+                Some(trim.trim_start_ms),
+            ),
+            TrimEdge::End => (
+                "end",
+                t!("assemble_film.trim.end"),
+                trim.trim_end_ms.or(full_ms),
+            ),
+        };
+        let position = position_ms.map_or_else(
+            || t!("assemble_film.duration_unknown").to_string(),
+            |position| {
+                t!(
+                    "assemble_film.trim.position",
+                    milliseconds = milliseconds_display(position)
+                )
+                .to_string()
+            },
+        );
+        let caption = |text: String, color: Hsla, cx: &App| {
+            typography(
+                div().flex_shrink_0().whitespace_nowrap(),
+                TypographyRole::Caption,
+                ControlSize::Small,
+                cx,
+            )
+            .text_color(color)
+            .child(text)
+        };
+        let secondary = theme.colors.text.secondary;
+        let primary = theme.colors.text.primary;
+        let step_button = |name: &str, label: String, step: TrimStep, cx: &Context<Self>| {
+            let next = full_ms
+                .map(|full_ms| trim.stepped(edge, step, full_ms, fps))
+                .filter(|next| *next != trim);
+            let stepped_clip = clip.clone();
+            let button = action_button_sized(
+                SharedString::from(format!(
+                    "assemble-film-trim-{edge_name}-{name}-{}",
+                    clip.node_id
+                )),
+                next.is_some(),
+                ControlSize::Small,
+                cx,
+            )
+            .accessibility_label(format!("{edge_label} {label}"))
+            .label(label)
+            .outline()
+            .flex_shrink_0()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(next) = next {
+                    this.set_clip_trim(&stepped_clip, next, cx);
+                }
+            }));
+            if full_ms.is_none() {
+                button.tooltip(t!("assemble_film.trim.unknown_duration").to_string())
+            } else if next.is_none() {
+                button.tooltip(t!("assemble_film.trim.limit").to_string())
+            } else {
+                button
+            }
+        };
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap(space.control_gap)
+            .child(caption(edge_label.to_string(), secondary, cx))
+            .child(step_button(
+                "back-100ms",
+                t!("assemble_film.trim.back_100ms").to_string(),
+                TrimStep::Milliseconds(-100),
+                cx,
+            ))
+            .child(step_button(
+                "back-frame",
+                t!("assemble_film.trim.back_frame").to_string(),
+                TrimStep::Frames(-1),
+                cx,
+            ))
+            .child(caption(position, primary, cx))
+            .child(step_button(
+                "forward-frame",
+                t!("assemble_film.trim.forward_frame").to_string(),
+                TrimStep::Frames(1),
+                cx,
+            ))
+            .child(step_button(
+                "forward-100ms",
+                t!("assemble_film.trim.forward_100ms").to_string(),
+                TrimStep::Milliseconds(100),
+                cx,
+            ))
+            .into_any_element()
+    }
+
     fn render_clips(
         &self,
         timeline: &FilmTimeline,
@@ -1310,7 +1548,7 @@ impl AssembleFilmPanel {
             _ => None,
         };
         let mut rows = Vec::with_capacity(timeline.clips.len());
-        for (index, clip) in timeline.clips.iter().enumerate() {
+        for (index, clip) in self.state.trimmed_clips().iter().enumerate() {
             let selected = self.state.is_clip_selected(&clip.node_id);
             let current = current_node_id.as_deref() == Some(clip.node_id.as_str());
             let seek_start_ms = selected
@@ -1329,14 +1567,14 @@ impl AssembleFilmPanel {
                 )
                 .into_owned(),
             );
-            let duration_label = self
-                .clip_duration(
-                    frames,
-                    &clip.node_id,
-                    &clip.visual_path,
-                    clip.duration_ms,
-                    cx,
-                )
+            let full_duration = self.clip_duration(
+                frames,
+                &clip.node_id,
+                &clip.visual_path,
+                clip.duration_ms,
+                cx,
+            );
+            let duration_label = trimmed_duration(clip, full_duration)
                 .map(format::media_duration)
                 .unwrap_or_else(|| t!("assemble_film.duration_unknown").to_string());
             let duration_color = if selected {
@@ -1474,6 +1712,11 @@ impl AssembleFilmPanel {
                 .min_w_0()
                 .group(group_id.clone())
                 .child(row);
+            if selected {
+                let full_ms = full_duration
+                    .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+                group = group.child(self.render_clip_trim(clip, full_ms, timeline.fps, cx));
+            }
             if index + 1 < timeline.clips.len() {
                 let plus_node_id = clip.node_id.clone();
                 let plus = IconButton::new(
@@ -1920,6 +2163,20 @@ fn duration_from_milliseconds(milliseconds: u64) -> Duration {
     )
 }
 
+fn milliseconds_display(milliseconds: u64) -> String {
+    format::integer(i64::try_from(milliseconds).unwrap_or(i64::MAX))
+}
+
+fn trimmed_duration(clip: &FilmClip, full_duration: Option<Duration>) -> Option<Duration> {
+    clip.effective_duration_ms()
+        .map(duration_from_milliseconds)
+        .or_else(|| {
+            full_duration.map(|duration| {
+                duration.saturating_sub(duration_from_milliseconds(clip.trim_start_ms))
+            })
+        })
+}
+
 fn preview_percent(progress: f32) -> u32 {
     if !progress.is_finite() {
         return 0;
@@ -1958,7 +2215,7 @@ fn snapshot_preview_file(
     let mut total_ms = 0u64;
     for clip in &timeline.clips {
         clip_starts_ms.push(total_ms);
-        total_ms = total_ms.saturating_add(clip.duration_ms.unwrap_or(100).max(100));
+        total_ms = total_ms.saturating_add(clip.effective_duration_ms().unwrap_or_default());
     }
     Some(FilmPreviewFile::new(
         project_directory.join(relative_path.as_str()),
@@ -1999,22 +2256,20 @@ impl Render for AssembleFilmPanel {
         let timeline = self.state.timeline.clone();
         let mut selected_clip_count = 0usize;
         let mut total_duration_ms = 0u64;
-        if let Some(timeline) = &timeline {
-            for clip in &timeline.clips {
-                if !self.state.is_clip_selected(&clip.node_id) {
-                    continue;
-                }
-                selected_clip_count += 1;
-                if let Some(duration) = self.clip_duration(
-                    &frames,
-                    &clip.node_id,
-                    &clip.visual_path,
-                    clip.duration_ms,
-                    cx,
-                ) {
-                    total_duration_ms =
-                        total_duration_ms.saturating_add(duration.as_millis() as u64);
-                }
+        for clip in self.state.trimmed_clips() {
+            if !self.state.is_clip_selected(&clip.node_id) {
+                continue;
+            }
+            selected_clip_count += 1;
+            let full_duration = self.clip_duration(
+                &frames,
+                &clip.node_id,
+                &clip.visual_path,
+                clip.duration_ms,
+                cx,
+            );
+            if let Some(duration) = trimmed_duration(&clip, full_duration) {
+                total_duration_ms = total_duration_ms.saturating_add(duration.as_millis() as u64);
             }
         }
         let summary = t!(
@@ -2254,6 +2509,7 @@ mod tests {
                     title: "Shot A".to_owned(),
                     visual_path: "media/outputs/shot-a.mp4".to_owned(),
                     duration_ms: Some(4_200),
+                    ..Default::default()
                 },
                 FilmClip {
                     order: 1,
@@ -2261,6 +2517,7 @@ mod tests {
                     title: "Shot B".to_owned(),
                     visual_path: "media/outputs/shot-b.mp4".to_owned(),
                     duration_ms: Some(3_600),
+                    ..Default::default()
                 },
             ],
             missing_video: Vec::new(),

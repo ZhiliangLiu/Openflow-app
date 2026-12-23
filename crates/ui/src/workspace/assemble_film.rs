@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
-use project_model::{FilmTimeline, SemanticSnapshot, SymbolId};
+use project_model::{FilmClip, FilmTimeline, SemanticSnapshot, SymbolId};
 
 pub fn title_card_placement(
     clip_position: (f64, f64),
@@ -123,6 +123,79 @@ where
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClipTrimOverride {
+    pub trim_start_ms: u64,
+    pub trim_end_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimEdge {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimStep {
+    Frames(i64),
+    Milliseconds(i64),
+}
+
+pub fn frames_to_ms(frames: u64, fps: u32) -> u64 {
+    let fps = u64::from(fps.max(1));
+    (frames.saturating_mul(1000) + fps / 2) / fps
+}
+
+impl TrimStep {
+    fn apply(self, position_ms: u64, fps: u32) -> u64 {
+        match self {
+            Self::Frames(delta) => {
+                let frame = (position_ms.saturating_mul(u64::from(fps.max(1))) + 500) / 1000;
+                frames_to_ms(frame.saturating_add_signed(delta), fps)
+            }
+            Self::Milliseconds(delta) => position_ms.saturating_add_signed(delta),
+        }
+    }
+}
+
+impl ClipTrimOverride {
+    pub fn stepped(self, edge: TrimEdge, step: TrimStep, full_ms: u64, fps: u32) -> Self {
+        let one_frame = frames_to_ms(1, fps);
+        let end = self.trim_end_ms.unwrap_or(full_ms).min(full_ms);
+        match edge {
+            TrimEdge::Start => Self {
+                trim_start_ms: step
+                    .apply(self.trim_start_ms, fps)
+                    .min(end.saturating_sub(one_frame)),
+                ..self
+            },
+            TrimEdge::End => Self {
+                trim_end_ms: Some(
+                    step.apply(end, fps)
+                        .max(self.trim_start_ms.saturating_add(one_frame)),
+                )
+                .filter(|end| *end < full_ms),
+                ..self
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TrimmedSource {
+    node_id: String,
+    visual_path: String,
+}
+
+impl TrimmedSource {
+    fn new(clip: &FilmClip) -> Self {
+        Self {
+            node_id: clip.node_id.clone(),
+            visual_path: clip.visual_path.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct AssembleFilmState {
     pub open: bool,
@@ -130,6 +203,7 @@ pub struct AssembleFilmState {
     pub rendering: bool,
     pub last_output: Option<String>,
     pub excluded: HashSet<String>,
+    trims: HashMap<TrimmedSource, ClipTrimOverride>,
 }
 
 impl AssembleFilmState {
@@ -153,17 +227,56 @@ impl AssembleFilmState {
         }
     }
 
+    pub fn clip_trim(&self, clip: &FilmClip) -> ClipTrimOverride {
+        self.trims
+            .get(&TrimmedSource::new(clip))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_clip_trim(&mut self, clip: &FilmClip, trim: ClipTrimOverride) -> bool {
+        let source = TrimmedSource::new(clip);
+        let previous = if trim == ClipTrimOverride::default() {
+            self.trims.remove(&source)
+        } else {
+            self.trims.insert(source, trim)
+        };
+        previous.unwrap_or_default() != trim
+    }
+
+    pub fn trimmed_clips(&self) -> Vec<FilmClip> {
+        let mut preceding_plays_to_its_end = false;
+        let mut trimmed = Vec::new();
+        for clip in self.timeline.iter().flat_map(|timeline| &timeline.clips) {
+            let trim = self.clip_trim(clip);
+            let mut clip = clip.clone();
+            clip.trim_start_ms = trim.trim_start_ms;
+            clip.trim_end_ms = trim.trim_end_ms;
+            if let (Some(full_ms), Some(end)) = (clip.duration_ms, clip.trim_end_ms) {
+                clip.freeze_pad_ms = clip
+                    .freeze_pad_ms
+                    .saturating_sub(full_ms.saturating_sub(end));
+            }
+            if let Some(effective) = clip.effective_duration_ms() {
+                clip.freeze_pad_ms = clip.freeze_pad_ms.min(effective);
+            }
+            if !preceding_plays_to_its_end {
+                clip.suggested_head_trim_frames = 0;
+            }
+            preceding_plays_to_its_end =
+                self.is_clip_selected(&clip.node_id) && clip.trim_end_ms.is_none();
+            trimmed.push(clip);
+        }
+        trimmed
+    }
+
     pub fn selected_timeline(&self) -> Option<FilmTimeline> {
         let timeline = self.timeline.as_ref()?;
-        let clips = timeline
-            .clips
-            .iter()
-            .filter(|clip| !self.excluded.contains(&clip.node_id))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut clips = self.trimmed_clips();
+        clips.retain(|clip| self.is_clip_selected(&clip.node_id));
         let total_duration_ms = clips
             .iter()
-            .filter_map(|clip| clip.duration_ms)
+            .filter_map(FilmClip::effective_duration_ms)
             .fold(0u64, u64::saturating_add);
         Some(FilmTimeline {
             fps: timeline.fps,
@@ -185,8 +298,8 @@ impl AssembleFilmState {
 
 #[cfg(test)]
 mod tests {
-    use super::AssembleFilmState;
-    use project_model::{FilmClip, FilmTimeline, MissingVideoShot};
+    use super::{AssembleFilmState, ClipTrimOverride, TrimEdge, TrimStep};
+    use project_model::{FilmClip, FilmTimeline, MissingVideoShot, SemanticSnapshot};
 
     #[test]
     fn selected_timeline_filters_excluded_clips_and_recomputes_duration() {
@@ -201,6 +314,7 @@ mod tests {
                     title: "First".to_owned(),
                     visual_path: "media/outputs/first.mp4".to_owned(),
                     duration_ms: Some(1_200),
+                    ..Default::default()
                 },
                 FilmClip {
                     order: 1,
@@ -208,6 +322,7 @@ mod tests {
                     title: "Second".to_owned(),
                     visual_path: "media/outputs/second.mp4".to_owned(),
                     duration_ms: None,
+                    ..Default::default()
                 },
                 FilmClip {
                     order: 2,
@@ -215,6 +330,7 @@ mod tests {
                     title: "Third".to_owned(),
                     visual_path: "media/outputs/third.mp4".to_owned(),
                     duration_ms: Some(800),
+                    ..Default::default()
                 },
             ],
             missing_video: vec![MissingVideoShot {
@@ -249,6 +365,112 @@ mod tests {
         let empty = state.selected_timeline().expect("selected timeline");
         assert!(empty.clips.is_empty());
         assert_eq!(empty.total_duration_ms, 0);
+    }
+
+    fn joined_timeline() -> FilmTimeline {
+        let clip = |order: usize, node_id: &str| FilmClip {
+            order,
+            node_id: node_id.to_owned(),
+            title: node_id.to_owned(),
+            visual_path: format!("media/outputs/{node_id}.mp4"),
+            duration_ms: Some(2_000),
+            suggested_head_trim_frames: u32::from(order == 1),
+            freeze_pad_ms: 300,
+            ..Default::default()
+        };
+        FilmTimeline {
+            fps: 24,
+            width: 1920,
+            height: 1080,
+            clips: vec![clip(0, "first"), clip(1, "second")],
+            missing_video: Vec::new(),
+            total_duration_ms: 4_000,
+        }
+    }
+
+    #[test]
+    fn trims_apply_to_the_selection_and_reset_without_touching_the_timeline() {
+        let mut state = AssembleFilmState::new();
+        state.timeline = Some(joined_timeline());
+        let second = joined_timeline().clips.remove(1);
+        let trim = ClipTrimOverride {
+            trim_start_ms: 42,
+            trim_end_ms: Some(1_900),
+        };
+        assert!(state.set_clip_trim(&second, trim));
+        assert!(!state.set_clip_trim(&second, trim));
+        let selected = state.selected_timeline().expect("selected timeline");
+        assert_eq!(selected.clips[1].trim_start_ms, 42);
+        assert_eq!(selected.clips[1].trim_end_ms, Some(1_900));
+        assert_eq!(selected.clips[1].freeze_pad_ms, 200);
+        assert_eq!(selected.total_duration_ms, 3_858);
+        assert_eq!(state.timeline, Some(joined_timeline()));
+        assert!(state.set_clip_trim(&second, ClipTrimOverride::default()));
+        assert!(state.trims.is_empty());
+        assert_eq!(state.selected_timeline(), Some(joined_timeline()));
+    }
+
+    #[test]
+    fn trims_survive_leaving_the_canvas_but_not_a_different_take() {
+        let mut state = AssembleFilmState::new();
+        state.timeline = Some(joined_timeline());
+        let second = joined_timeline().clips.remove(1);
+        let trim = ClipTrimOverride {
+            trim_start_ms: 42,
+            trim_end_ms: None,
+        };
+        state.set_clip_trim(&second, trim);
+        state.refresh_timeline(&SemanticSnapshot::empty(), &[]);
+        assert!(state.trimmed_clips().is_empty());
+        state.timeline = Some(joined_timeline());
+        assert_eq!(state.trimmed_clips()[1].trim_start_ms, 42);
+        let mut retaken = joined_timeline();
+        retaken.clips[1].visual_path = "media/outputs/second-take-2.mp4".to_owned();
+        state.timeline = Some(retaken);
+        assert_eq!(state.trimmed_clips()[1].trim_start_ms, 0);
+    }
+
+    #[test]
+    fn head_trim_suggestion_disappears_when_the_shared_frame_is_not_played() {
+        let mut state = AssembleFilmState::new();
+        state.timeline = Some(joined_timeline());
+        let suggested = |state: &AssembleFilmState| {
+            state
+                .trimmed_clips()
+                .last()
+                .map(|clip| clip.suggested_head_trim_frames)
+        };
+        assert_eq!(suggested(&state), Some(1));
+        state.set_clip_selected("first", false);
+        assert_eq!(suggested(&state), Some(0));
+        state.set_clip_selected("first", true);
+        state.set_clip_trim(
+            &joined_timeline().clips[0],
+            ClipTrimOverride {
+                trim_start_ms: 0,
+                trim_end_ms: Some(1_958),
+            },
+        );
+        assert_eq!(suggested(&state), Some(0));
+    }
+
+    #[test]
+    fn trim_steps_stay_on_frames_and_leave_at_least_one_frame() {
+        let mut trim = ClipTrimOverride::default();
+        for expected in [42, 83, 125] {
+            trim = trim.stepped(TrimEdge::Start, TrimStep::Frames(1), 1_000, 24);
+            assert_eq!(trim.trim_start_ms, expected);
+        }
+        trim = trim.stepped(TrimEdge::Start, TrimStep::Frames(-9), 1_000, 24);
+        assert_eq!(trim, ClipTrimOverride::default());
+        trim = trim.stepped(TrimEdge::End, TrimStep::Milliseconds(-100), 1_000, 24);
+        assert_eq!(trim.trim_end_ms, Some(900));
+        trim = trim.stepped(TrimEdge::Start, TrimStep::Milliseconds(5_000), 1_000, 24);
+        assert_eq!(trim.trim_start_ms, 858);
+        trim = trim.stepped(TrimEdge::End, TrimStep::Milliseconds(-100), 1_000, 24);
+        assert_eq!(trim.trim_end_ms, Some(900));
+        trim = trim.stepped(TrimEdge::End, TrimStep::Milliseconds(100), 1_000, 24);
+        assert_eq!(trim.trim_end_ms, None);
     }
 
     #[test]

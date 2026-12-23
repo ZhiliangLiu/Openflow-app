@@ -13,7 +13,7 @@ use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
 
 use crate::{AppError, AppHandle, ErrorCode, app_error};
 
-const FILM_PREVIEW_PROFILE_VERSION: u32 = 1;
+const FILM_PREVIEW_PROFILE_VERSION: u32 = 2;
 const FILM_PREVIEW_CACHE_KEEP: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,6 +41,8 @@ struct FilmPreviewClipFingerprint {
     modified_seconds: u64,
     modified_nanos: u32,
     duration_ms: Option<u64>,
+    trim_start_ms: u64,
+    trim_end_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -153,29 +155,13 @@ impl AppHandle {
         let width = timeline.width;
         let height = timeline.height;
         let fps = timeline.fps;
-        let clip_durations = timeline
-            .clips
-            .iter()
-            .map(|clip| clip.duration_ms)
-            .collect::<Vec<_>>();
         let render_cancel = cancel.clone();
         let rendered = self
             .on_runtime(async move {
                 tokio::task::spawn_blocking(move || {
                     let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
-                    let mut resolved = segments;
-                    for (index, segment) in resolved.iter_mut().enumerate() {
-                        if render_cancel.is_cancelled() {
-                            return Err(app_error("app.cancelled"));
-                        }
-                        let duration = match clip_durations.get(index).copied().flatten() {
-                            Some(duration) => duration,
-                            None => renderer
-                                .probe_duration_ms(&segment.visual_path)
-                                .map_err(render_error)?,
-                        };
-                        segment.duration_ms = duration.max(100);
-                    }
+                    let resolved =
+                        resolve_segment_durations(Some(&renderer), segments, &render_cancel)?;
                     renderer
                         .render_assembled_film(
                             &resolved,
@@ -274,34 +260,26 @@ impl AppHandle {
         let final_name = format!("{key}.mp4");
         let final_workspace_path = WorkspacePath::parse(&final_name)?;
         let final_path = cache_directory.join(&final_name);
-        let clip_durations = timeline
-            .clips
-            .iter()
-            .map(|clip| clip.duration_ms)
-            .collect::<Vec<_>>();
 
         if film_preview_cached_path(&cache_directory, &key).is_some() {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
             }
-            let durations = if clip_durations.iter().any(Option::is_none) {
+            let resolved = if segments.iter().any(|segment| segment.duration_ms == 0) {
                 let settings = self.settings().await.ok();
                 match crate::media_generation::resolve_ffmpeg_tools(
                     settings.as_ref().map(crate::Settings::values),
                 ) {
                     Some(tools) => {
-                        let probe_segments = segments;
-                        let probe_durations = clip_durations;
                         let probe_cancel = cancel.clone();
                         let probe = self
                             .on_runtime(async move {
                                 tokio::task::spawn_blocking(move || {
                                     let renderer =
                                         FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
-                                    resolve_preview_durations(
+                                    resolve_segment_durations(
                                         Some(&renderer),
-                                        &probe_segments,
-                                        &probe_durations,
+                                        segments,
                                         &probe_cancel,
                                     )
                                 })
@@ -310,7 +288,7 @@ impl AppHandle {
                             })
                             .await;
                         match probe {
-                            Ok(durations) => Some(durations),
+                            Ok(resolved) => Some(resolved),
                             Err(error) if error.code().as_str() == "app.cancelled" => {
                                 return Err(error);
                             }
@@ -320,12 +298,7 @@ impl AppHandle {
                     None => None,
                 }
             } else {
-                Some(resolve_preview_durations(
-                    None,
-                    &segments,
-                    &clip_durations,
-                    cancel,
-                )?)
+                Some(resolve_segment_durations(None, segments, cancel)?)
             };
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
@@ -334,8 +307,10 @@ impl AppHandle {
                 return Err(app_error("media.render_failed"));
             };
             mark_film_preview_used(&path);
-            return Ok(match durations {
-                Some(durations) => cached_film_preview_result(path, &durations, &progress),
+            return Ok(match resolved {
+                Some(resolved) => {
+                    cached_film_preview_result(path, &effective_durations(&resolved), &progress)
+                }
                 None => {
                     logging::debug!(state = "degraded", "film preview markers unavailable");
                     cached_film_preview_without_markers(path, timeline.total_duration_ms, &progress)
@@ -360,16 +335,8 @@ impl AppHandle {
             .on_runtime(async move {
                 tokio::task::spawn_blocking(move || {
                     let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
-                    let durations = resolve_preview_durations(
-                        Some(&renderer),
-                        &segments,
-                        &clip_durations,
-                        &render_cancel,
-                    )?;
-                    let mut resolved = segments;
-                    for (segment, duration) in resolved.iter_mut().zip(durations.iter()) {
-                        segment.duration_ms = *duration;
-                    }
+                    let resolved =
+                        resolve_segment_durations(Some(&renderer), segments, &render_cancel)?;
                     renderer
                         .render_assembled_film(
                             &resolved,
@@ -382,7 +349,7 @@ impl AppHandle {
                             render_progress,
                         )
                         .map_err(render_error)?;
-                    Ok::<_, AppError>(durations)
+                    Ok::<_, AppError>(effective_durations(&resolved))
                 })
                 .await
                 .map_err(|_| app_error("media.render_failed"))?
@@ -446,6 +413,8 @@ fn film_preview_key(root: &Path, timeline: &FilmTimeline) -> Result<String, AppE
             modified_seconds: modified.as_secs(),
             modified_nanos: modified.subsec_nanos(),
             duration_ms: clip.duration_ms,
+            trim_start_ms: clip.trim_start_ms,
+            trim_end_ms: clip.trim_end_ms,
         });
     }
     Ok(film_preview_cache_key(
@@ -473,17 +442,23 @@ fn film_preview_cache_key(
         hasher.update(&clip.size_bytes.to_le_bytes());
         hasher.update(&clip.modified_seconds.to_le_bytes());
         hasher.update(&clip.modified_nanos.to_le_bytes());
-        match clip.duration_ms {
-            Some(duration) => {
-                hasher.update(&[1]);
-                hasher.update(&duration.to_le_bytes());
-            }
-            None => {
-                hasher.update(&[0]);
-            }
-        }
+        update_preview_hash_milliseconds(&mut hasher, clip.duration_ms);
+        hasher.update(&clip.trim_start_ms.to_le_bytes());
+        update_preview_hash_milliseconds(&mut hasher, clip.trim_end_ms);
     }
     hasher.finalize().to_hex().to_string()
+}
+
+fn update_preview_hash_milliseconds(hasher: &mut blake3::Hasher, value: Option<u64>) {
+    match value {
+        Some(value) => {
+            hasher.update(&[1]);
+            hasher.update(&value.to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
 }
 
 fn update_preview_hash_text(hasher: &mut blake3::Hasher, value: &str) {
@@ -541,30 +516,36 @@ fn mark_film_preview_used(path: &Path) {
     }
 }
 
-fn resolve_preview_durations(
+fn resolve_segment_durations(
     renderer: Option<&FfmpegRenderer>,
-    segments: &[ConcatSegment],
-    clip_durations: &[Option<u64>],
+    mut segments: Vec<ConcatSegment>,
     cancel: &CancellationToken,
-) -> Result<Vec<u64>, AppError> {
-    let mut durations = Vec::with_capacity(segments.len());
-    for (index, segment) in segments.iter().enumerate() {
+) -> Result<Vec<ConcatSegment>, AppError> {
+    for segment in &mut segments {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
-        let duration = match clip_durations.get(index).copied().flatten() {
-            Some(duration) => duration,
-            None => {
-                let renderer =
-                    renderer.ok_or_else(|| app_error("media.capability_unavailable"))?;
-                renderer
-                    .probe_duration_ms(&segment.visual_path)
-                    .map_err(render_error)?
-            }
-        };
-        durations.push(duration.max(100));
+        if segment.duration_ms == 0 {
+            let renderer = renderer.ok_or_else(|| app_error("media.capability_unavailable"))?;
+            segment.duration_ms = renderer
+                .probe_duration_ms(&segment.visual_path)
+                .map_err(probe_error)?;
+        }
+        if segment.duration_ms == 0 {
+            return Err(app_error("media.probe_failed"));
+        }
+        if segment.trim_start_ms >= segment.end_ms() {
+            return Err(app_error("media.clip_invalid_input"));
+        }
     }
-    Ok(durations)
+    Ok(segments)
+}
+
+fn effective_durations(segments: &[ConcatSegment]) -> Vec<u64> {
+    segments
+        .iter()
+        .map(ConcatSegment::effective_duration_ms)
+        .collect()
 }
 
 fn film_preview_evictions(
@@ -679,8 +660,10 @@ fn assemble_concat_segments(
         let visual_path = resolve_project_media_path(root, Path::new(&clip.visual_path))?;
         segments.push(ConcatSegment {
             visual_path,
-            duration_ms: clip.duration_ms.unwrap_or(100).max(100),
+            duration_ms: clip.duration_ms.unwrap_or_default(),
             audio: ConcatAudio::Source,
+            trim_start_ms: clip.trim_start_ms,
+            trim_end_ms: clip.trim_end_ms,
         });
     }
     Ok(segments)
@@ -712,6 +695,13 @@ async fn discard_render_temp(workspace: &Workspace, relative: &str) {
                 "app.assemble_film_temporary_inspection_failed"
             );
         }
+    }
+}
+
+fn probe_error(error: MediaProbeError) -> AppError {
+    match error {
+        MediaProbeError::Cancelled | MediaProbeError::ToolUnavailable(_) => render_error(error),
+        _ => app_error("media.probe_failed"),
     }
 }
 
@@ -901,6 +891,9 @@ mod tests {
                 title: "Shot".into(),
                 visual_path: "clip.mp4".into(),
                 duration_ms: Some(3000),
+                trim_start_ms: 500,
+                trim_end_ms: Some(2500),
+                ..Default::default()
             }],
             missing_video: Vec::new(),
             total_duration_ms: 3000,
@@ -909,6 +902,9 @@ mod tests {
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].duration_ms, 3000);
         assert_eq!(segments[0].audio, ConcatAudio::Source);
+        assert_eq!(segments[0].trim_start_ms, 500);
+        assert_eq!(segments[0].trim_end_ms, Some(2500));
+        assert_eq!(effective_durations(&segments), vec![2000]);
 
         let traversal = FilmTimeline {
             fps: timeline.fps,
@@ -920,6 +916,7 @@ mod tests {
                 title: timeline.clips[0].title.clone(),
                 visual_path: "../outside.mp4".into(),
                 duration_ms: timeline.clips[0].duration_ms,
+                ..Default::default()
             }],
             missing_video: Vec::new(),
             total_duration_ms: timeline.total_duration_ms,
@@ -939,6 +936,8 @@ mod tests {
             modified_seconds,
             modified_nanos: 0,
             duration_ms,
+            trim_start_ms: 0,
+            trim_end_ms: None,
         }
     }
 
@@ -992,6 +991,15 @@ mod tests {
             base,
             film_preview_cache_key(1920, 1080, 24, &[first.clone(), changed_duration])
         );
+        let mut trimmed_start = second.clone();
+        trimmed_start.trim_start_ms = 42;
+        let mut trimmed_end = second.clone();
+        trimmed_end.trim_end_ms = Some(42);
+        let trimmed_start = film_preview_cache_key(1920, 1080, 24, &[first.clone(), trimmed_start]);
+        let trimmed_end = film_preview_cache_key(1920, 1080, 24, &[first.clone(), trimmed_end]);
+        assert_ne!(base, trimmed_start);
+        assert_ne!(base, trimmed_end);
+        assert_ne!(trimmed_start, trimmed_end);
         let unknown_duration = preview_fingerprint("media/b.mp4", 20, 200, None);
         assert_ne!(
             base,
@@ -1005,7 +1013,7 @@ mod tests {
         let root = directory.path();
         let clip_path = root.join("clip.mp4");
         std::fs::write(&clip_path, b"first").expect("clip");
-        let timeline = FilmTimeline {
+        let mut timeline = FilmTimeline {
             fps: 24,
             width: 1920,
             height: 1080,
@@ -1015,6 +1023,7 @@ mod tests {
                 title: "Shot".into(),
                 visual_path: "clip.mp4".into(),
                 duration_ms: Some(2000),
+                ..Default::default()
             }],
             missing_video: Vec::new(),
             total_duration_ms: 2000,
@@ -1023,6 +1032,9 @@ mod tests {
         std::fs::write(&clip_path, b"second-clip-bytes").expect("clip changed");
         let second = film_preview_key(root, &timeline).expect("key");
         assert_ne!(first, second);
+        timeline.clips[0].trim_start_ms = 42;
+        let trimmed = film_preview_key(root, &timeline).expect("key");
+        assert_ne!(second, trimmed);
     }
 
     #[test]
@@ -1120,29 +1132,57 @@ mod tests {
         assert!(modified > old_time);
     }
 
+    fn segment(duration_ms: u64, trim_start_ms: u64, trim_end_ms: Option<u64>) -> ConcatSegment {
+        ConcatSegment {
+            visual_path: PathBuf::from("clip.mp4"),
+            duration_ms,
+            audio: ConcatAudio::Source,
+            trim_start_ms,
+            trim_end_ms,
+        }
+    }
+
     #[test]
-    fn preview_durations_clamp_and_require_a_renderer_when_missing() {
-        let segments = vec![
-            ConcatSegment {
-                visual_path: PathBuf::from("a.mp4"),
-                duration_ms: 100,
-                audio: ConcatAudio::Source,
-            },
-            ConcatSegment {
-                visual_path: PathBuf::from("b.mp4"),
-                duration_ms: 100,
-                audio: ConcatAudio::Source,
-            },
-        ];
+    fn known_durations_resolve_without_a_renderer_and_unknown_ones_require_it() {
         let cancel = CancellationToken::new();
-        assert_eq!(
-            resolve_preview_durations(None, &segments, &[Some(40), Some(1500)], &cancel)
-                .expect("durations"),
-            vec![100, 1500]
-        );
-        let error = resolve_preview_durations(None, &segments, &[Some(40), None], &cancel)
+        let resolved = resolve_segment_durations(
+            None,
+            vec![segment(40, 0, None), segment(1500, 200, Some(1000))],
+            &cancel,
+        )
+        .expect("durations");
+        assert_eq!(effective_durations(&resolved), vec![40, 800]);
+        let error = resolve_segment_durations(None, vec![segment(0, 0, None)], &cancel)
             .expect_err("missing renderer");
         assert_eq!(error.code().as_str(), "media.capability_unavailable");
+    }
+
+    #[test]
+    fn unknown_duration_probe_failure_is_an_error_instead_of_a_short_clip() {
+        let renderer = FfmpegRenderer::new(
+            PathBuf::from("missing-ffmpeg"),
+            PathBuf::from("missing-ffprobe"),
+        );
+        let error = resolve_segment_durations(
+            Some(&renderer),
+            vec![segment(0, 0, None)],
+            &CancellationToken::new(),
+        )
+        .expect_err("probe failure");
+        assert_eq!(error.code().as_str(), "media.probe_failed");
+    }
+
+    #[test]
+    fn empty_trim_ranges_are_rejected() {
+        for (trim_start_ms, trim_end_ms) in [(1000, None), (500, Some(500)), (600, Some(500))] {
+            let error = resolve_segment_durations(
+                None,
+                vec![segment(1000, trim_start_ms, trim_end_ms)],
+                &CancellationToken::new(),
+            )
+            .expect_err("empty range");
+            assert_eq!(error.code().as_str(), "media.clip_invalid_input");
+        }
     }
 
     #[test]
