@@ -151,27 +151,15 @@ impl MemoryStore for AppMemoryStore {
                 .create_directory(&directory_path)
                 .await
                 .map_err(map_workspace_error)?;
-            let mode = match write.expected_version.as_deref() {
-                None => WriteMode::CreateNew,
-                Some(expected) => {
-                    let content = match target_workspace
-                        .read_limited(&path, MAX_MEMORY_ENTRY_BYTES, &cancel)
-                        .await
-                    {
-                        Ok(content) => content,
-                        Err(WorkspaceError::NotFound) => {
-                            return Err(AgentError::SessionWriteConflict);
-                        }
-                        Err(error) => return Err(map_workspace_error(error)),
-                    };
-                    let (_, revision) = content.into_parts();
-                    if revision.as_str() != expected {
-                        return Err(AgentError::SessionWriteConflict);
-                    }
-                    WriteMode::Overwrite {
-                        expected: Some(revision),
-                    }
-                }
+            let mode = match target_workspace
+                .read_limited(&path, MAX_MEMORY_ENTRY_BYTES, &cancel)
+                .await
+            {
+                Ok(content) => WriteMode::Overwrite {
+                    expected: Some(content.into_parts().1),
+                },
+                Err(WorkspaceError::NotFound) => WriteMode::CreateNew,
+                Err(error) => return Err(map_workspace_error(error)),
             };
             let revision = target_workspace
                 .write_with_options(
@@ -780,7 +768,7 @@ mod workspace_tests {
     }
 
     #[tokio::test]
-    async fn save_creates_exclusively_and_rejects_stale_or_missing_versions() {
+    async fn save_replaces_an_entry_and_delete_rejects_a_stale_version() {
         let harness = TestAppHarness::start().await.expect("harness");
         let handle = harness.handle();
         let store = AppMemoryStore::new(Arc::downgrade(&handle.0));
@@ -802,23 +790,8 @@ mod workspace_tests {
             .expect("create");
         assert!(!created.version.is_empty());
 
-        let duplicate = store
-            .save(workspace.clone(), create(), cancel.clone())
-            .await;
-        assert_eq!(duplicate.err(), Some(AgentError::SessionWriteConflict));
-
-        let stale = store
-            .save(
-                workspace.clone(),
-                create().with_expected_version("stale-version"),
-                cancel.clone(),
-            )
-            .await;
-        assert_eq!(stale.err(), Some(AgentError::SessionWriteConflict));
-
         let mut update = create();
         update.content = "Updated body.".to_owned();
-        update.expected_version = Some(created.version.clone());
         let updated = store
             .save(workspace.clone(), update, cancel.clone())
             .await

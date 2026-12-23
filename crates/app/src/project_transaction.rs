@@ -29,7 +29,23 @@ const MAXIMUM_REBASE_SCALARS: usize = 1_000_000;
 const MAXIMUM_REBASE_EDITS: usize = 4_000;
 const MAXIMUM_TRACE_CELLS: usize = 8_000_000;
 const CONFLICT_FRAGMENT_CHARACTERS: usize = 120;
-const RESERVED_ROOT_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
+const PRIVATE_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
+const RESERVED_ROOT_SEGMENTS: [&str; 2] = ["legacy", "results"];
+
+pub(crate) fn is_reserved_agent_path(path: &WorkspacePath) -> bool {
+    let segments = path.as_str().split('/').collect::<Vec<_>>();
+    let matches_any = |segment: &str, names: &[&str]| {
+        names.iter().any(|name| segment.eq_ignore_ascii_case(name))
+    };
+    path.as_str().is_empty()
+        || matches_any(segments[0], &RESERVED_ROOT_SEGMENTS)
+        || segments
+            .iter()
+            .any(|segment| matches_any(segment, &PRIVATE_SEGMENTS))
+        || (segments.len() >= 4
+            && segments[0].eq_ignore_ascii_case("canvases")
+            && segments[2].eq_ignore_ascii_case("results"))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -881,36 +897,21 @@ impl WorkingSet {
     }
 
     fn validate_agent_path(path: &WorkspacePath) -> Result<(), ApplyFailure> {
-        let text = path.as_str();
-        if text.is_empty() {
-            return Err(ApplyFailure::Error(app_error(
-                "project_model.protected_path",
-            )));
-        }
-        let Some(first) = text.split('/').next() else {
-            return Err(ApplyFailure::Error(app_error(
-                "project_model.protected_path",
-            )));
-        };
-        let lowered = first.to_ascii_lowercase();
-        if RESERVED_ROOT_SEGMENTS
-            .iter()
-            .any(|reserved| lowered == *reserved)
-        {
-            return Err(ApplyFailure::Error(app_error(
-                "project_model.protected_path",
-            )));
-        }
-        let segments = text.split('/').collect::<Vec<_>>();
-        if segments.len() >= 4
-            && segments[0].eq_ignore_ascii_case("canvases")
-            && segments[2].eq_ignore_ascii_case("results")
-        {
+        if is_reserved_agent_path(path) {
             return Err(ApplyFailure::Error(app_error(
                 "project_model.protected_path",
             )));
         }
         Ok(())
+    }
+
+    fn validate_agent_removal(path: &WorkspacePath) -> Result<(), ApplyFailure> {
+        if crate::semantic_canvas::canvas_scope(path).is_some() {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.protected_path",
+            )));
+        }
+        Self::validate_agent_path(path)
     }
 
     fn require_agent_identity(
@@ -1146,7 +1147,7 @@ impl WorkingSet {
                 revision,
                 entry,
             } => {
-                Self::validate_agent_path(path)?;
+                Self::validate_agent_removal(path)?;
                 if path.as_str() == crate::semantic::MANIFEST_PATH_TEXT {
                     return Err(ApplyFailure::Error(app_error(
                         "project_model.manifest.read_only_field",
@@ -1195,7 +1196,7 @@ impl WorkingSet {
                 entry,
                 bytes,
             } => {
-                Self::validate_agent_path(from)?;
+                Self::validate_agent_removal(from)?;
                 Self::validate_agent_path(to)?;
                 if from.as_str() == crate::semantic::MANIFEST_PATH_TEXT
                     || to.as_str() == crate::semantic::MANIFEST_PATH_TEXT

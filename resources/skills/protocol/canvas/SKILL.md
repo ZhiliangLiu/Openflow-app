@@ -32,7 +32,7 @@ Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are 
 
 Prefer these semantic tools over hand-editing raw canvas JSON; the canvas file has no `ref` or `group` cards:
 
-- `getCanvas`: optional `canvasId`; returns the canvas `path`, `revision`, identity, `nodeCount`, and `nodes` (id, type, x, y). Type `generation` marks derived generation cards.
+- `getCanvas`: optional `canvasId`; returns the canvas `path`, identity, `nodeCount`, and `nodes` (id, type, x, y). Type `generation` marks derived generation cards.
 - `addCanvasNode`: adds one free-form card; required `id`, `nodeType` (`media`, `note`, or `previz`), and `data`; optional `canvasId`, `x`, `y`. Generation nodes are not accepted.
 - `updateCanvasNode`: replaces the `data` of an existing free-form card; required `id`, `nodeType` (must match the existing node type), and `data`; optional `canvasId`.
 - `moveCanvasNodes`: takes `moves` (`[{id, x, y}]`) and optional `canvasId`; repositions free-form or generation cards, creating a layout entry for a generation card when needed.

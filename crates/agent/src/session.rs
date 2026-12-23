@@ -3190,7 +3190,7 @@ mod tests {
             .append_message("user", Value::String("next".to_owned()), TS4)
             .unwrap();
         let fork = document
-            .fork_document(&assistant, ForkPoint::Through, "fork-id".to_owned(), TS4)
+            .fork_document(&assistant, ForkPoint::Through, "fork-id".to_owned(), TS4.to_owned())
             .unwrap();
         assert_eq!(
             fork.retained_plugin_audit_request_ids(),

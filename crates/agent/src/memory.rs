@@ -16,7 +16,6 @@ const MAX_ID_LENGTH: usize = 96;
 const MAX_TITLE_LENGTH: usize = 160;
 const MAX_SUMMARY_LENGTH: usize = 300;
 const MAX_CONTENT_LENGTH: usize = 16000;
-const MAX_VERSION_LENGTH: usize = 128;
 const MAX_SEARCH_LIMIT: usize = 20;
 
 pub(crate) fn render_memory_index(memories: &[MemorySummary]) -> String {
@@ -115,20 +114,6 @@ fn parse_optional_scope(arguments: &Value) -> Result<Option<MemoryScope>, ToolEr
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => parse_scope(text).map(Some),
         Some(_) => Err(ToolError::InvalidArguments("scope".to_owned())),
-    }
-}
-
-fn parse_optional_version(arguments: &Value) -> Result<Option<String>, ToolError> {
-    match arguments.get("expectedVersion") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() || trimmed.chars().count() > MAX_VERSION_LENGTH {
-                return Err(ToolError::InvalidArguments("expectedVersion".to_owned()));
-            }
-            Ok(Some(trimmed.to_owned()))
-        }
-        Some(_) => Err(ToolError::InvalidArguments("expectedVersion".to_owned())),
     }
 }
 
@@ -397,12 +382,6 @@ impl Tool for MemorySaveTool {
                         "minLength": 1,
                         "maxLength": MAX_CONTENT_LENGTH
                     },
-                    "expectedVersion": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": MAX_VERSION_LENGTH,
-                        "description": "Version returned by memory_read. Omit only when creating a new entry; updating an existing entry requires the version you read."
-                    },
                     "tags": {
                         "type": "array",
                         "items": {
@@ -418,7 +397,7 @@ impl Tool for MemorySaveTool {
             }),
         )
         .with_prompt_snippet("Save or update durable memory across turns and sessions")
-        .with_guideline("Save only durable preferences, creative rules, or project decisions confirmed by the user; reuse the original id when updating an existing topic to avoid duplicate fragmented memories. Omit expectedVersion when creating a new entry; before updating, call memory_read to get the version and pass it back unchanged to avoid overwriting parallel sessions or external edits.")
+        .with_guideline("Save only durable preferences, creative rules, or project decisions confirmed by the user; reuse the original id when updating an existing topic, which replaces the whole entry.")
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)
     }
@@ -483,24 +462,15 @@ impl Tool for MemorySaveTool {
                 }
                 Some(_) => return Err(ToolError::InvalidArguments("tags".to_owned())),
             };
-            let expected_version = parse_optional_version(&call.arguments)?;
             let mut write = MemoryWrite::new(scope, id, title, summary, content);
             write.tags = tags;
-            write.expected_version = expected_version.clone();
             let saved = self
                 .store
                 .save(self.workspace.clone(), write, context.cancel)
                 .await
                 .map_err(|error| match error {
-                    AgentError::SessionWriteConflict if expected_version.is_none() => {
-                        ToolError::Failed(
-                            "该记忆 ID 已存在；更新前请先用 memory_read 获取 version 并携带 expectedVersion"
-                                .to_owned(),
-                        )
-                    }
                     AgentError::SessionWriteConflict => ToolError::Failed(
-                        "记忆已被其他会话或外部编辑修改，请先用 memory_read 获取最新 version 后再保存"
-                            .to_owned(),
+                        "记忆刚被其他会话或外部编辑修改，请重新读取后再保存".to_owned(),
                     ),
                     other => map_store_error(other),
                 })?;
@@ -780,14 +750,6 @@ mod tests {
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let existing = entries.get(&(write.scope, write.id.clone()));
-            let version_matches = match write.expected_version.as_deref() {
-                None => existing.is_none(),
-                Some(expected) => existing.is_some_and(|entry| entry.version.as_str() == expected),
-            };
-            if !version_matches {
-                return Box::pin(async { Err(AgentError::SessionWriteConflict) });
-            }
             let version = format!("version-{}", entries.len() + 1);
             let mut entry = MemoryEntry::new(
                 write.scope,
@@ -1260,98 +1222,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn memory_save_creates_exclusively_and_requires_the_read_version_to_update() {
+    async fn memory_save_creates_and_replaces_an_entry() {
         let store = Arc::new(TestMemoryStore::default());
         let workspace = WorkspaceId::new();
-        let tool = MemorySaveTool::new(store.clone(), workspace.clone());
-        let read_tool = MemoryReadTool::new(store.clone(), workspace.clone());
-        let arguments = json!({
-            "scope": "project",
-            "id": "hero",
-            "title": "Hero Rules",
-            "summary": "Bronze pendant",
-            "content": "The protagonist always wears a bronze pendant."
-        });
-
-        tool.execute(
-            ToolInvocation {
-                call_id: "save-1".to_owned(),
-                name: "memory_save".to_owned(),
-                arguments: arguments.clone(),
-            },
-            test_context(&workspace),
-        )
-        .await
-        .expect("create");
-
-        let duplicate = tool
-            .execute(
-                ToolInvocation {
-                    call_id: "save-2".to_owned(),
-                    name: "memory_save".to_owned(),
-                    arguments: arguments.clone(),
-                },
-                test_context(&workspace),
-            )
-            .await
-            .expect_err("duplicate create");
-        assert!(
-            matches!(duplicate, ToolError::Failed(message) if message.contains("expectedVersion"))
-        );
-
-        let read = read_tool
-            .execute(
-                ToolInvocation {
-                    call_id: "read-1".to_owned(),
-                    name: "memory_read".to_owned(),
-                    arguments: json!({ "scope": "project", "id": "hero" }),
-                },
-                test_context(&workspace),
-            )
-            .await
-            .expect("read");
-        let version = serde_json::from_str::<serde_json::Value>(&read.text_content())
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .expect("version");
-
-        let mut stale = arguments.clone();
-        stale["content"] = Value::String("stale update".to_owned());
-        stale["expectedVersion"] = Value::String("version-stale".to_owned());
-        let error = tool
-            .execute(
-                ToolInvocation {
-                    call_id: "save-3".to_owned(),
-                    name: "memory_save".to_owned(),
-                    arguments: stale,
-                },
-                test_context(&workspace),
-            )
-            .await
-            .expect_err("stale version");
-        assert!(
-            matches!(error, ToolError::Failed(message) if message.contains("已被其他会话或外部编辑修改"))
-        );
-
-        let mut current = arguments;
-        current["content"] = Value::String("updated body".to_owned());
-        current["expectedVersion"] = Value::String(version);
-        let saved = tool
-            .execute(
-                ToolInvocation {
-                    call_id: "save-4".to_owned(),
-                    name: "memory_save".to_owned(),
-                    arguments: current,
-                },
-                test_context(&workspace),
-            )
-            .await
-            .expect("update");
-        assert!(saved.text_content().contains("updated body"));
+        let tool = MemorySaveTool::new(store, workspace.clone());
+        for (call_id, content) in [("save-1", "first body"), ("save-2", "updated body")] {
+            let saved = tool
+                .execute(
+                    ToolInvocation {
+                        call_id: call_id.to_owned(),
+                        name: "memory_save".to_owned(),
+                        arguments: json!({
+                            "scope": "project",
+                            "id": "hero",
+                            "title": "Hero Rules",
+                            "summary": "Bronze pendant",
+                            "content": content
+                        }),
+                    },
+                    test_context(&workspace),
+                )
+                .await
+                .expect("save");
+            assert!(saved.text_content().contains(content));
+        }
     }
 }

@@ -40,6 +40,13 @@ struct FakeProviderServer {
 
 impl FakeProviderServer {
     fn start(responses: Vec<ScriptedResponse>) -> Self {
+        Self::start_with_hook(responses, |_| {})
+    }
+
+    fn start_with_hook(
+        responses: Vec<ScriptedResponse>,
+        before_response: impl Fn(usize) + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
         let address = listener.local_addr().expect("local addr");
         let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
@@ -60,7 +67,7 @@ impl FakeProviderServer {
                     drop(stream.flush());
                     continue;
                 }
-                count_clone.fetch_add(1, Ordering::SeqCst);
+                before_response(count_clone.fetch_add(1, Ordering::SeqCst));
                 requests_clone
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -293,10 +300,6 @@ async fn create_semantic_project(
 
 fn workspace_path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("workspace path")
-}
-
-fn revision(bytes: &[u8]) -> FileRevision {
-    FileRevision::from_bytes(bytes)
 }
 
 async fn run_agent(handle: &AppHandle, selection: ModelSelection) -> (app::RunId, String) {
@@ -548,8 +551,7 @@ async fn semantic_query_and_write_returns_are_bounded() {
             "write",
             json!({
                 "path": "entities/hero.xml",
-                "content": entity("hero", "Hero"),
-                "expectedRevision": null
+                "content": entity("hero", "Hero")
             }),
         ),
         sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
@@ -602,8 +604,7 @@ async fn writes_report_only_written_files_and_problems_they_cause() {
             json!({
                 "path": "entities/hero.xml",
                 "oldText": "id=\"hero\"",
-                "newText": "id=\"hero2\"",
-                "expectedRevision": revision(hero.as_bytes()).as_str()
+                "newText": "id=\"hero2\""
             }),
         ),
         sse_tool_call_response(
@@ -611,8 +612,7 @@ async fn writes_report_only_written_files_and_problems_they_cause() {
             "write",
             json!({
                 "path": "docs/new.md",
-                "content": document("new", &"@{missing}\n".repeat(21)),
-                "expectedRevision": null
+                "content": document("new", &"@{missing}\n".repeat(21))
             }),
         ),
         sse_tool_call_response(
@@ -658,7 +658,6 @@ async fn writes_report_only_written_files_and_problems_they_cause() {
 async fn write_edit_and_patch_preserve_source_bytes() {
     let temp = tempfile::tempdir().expect("temp");
     let original = "\u{feff}<entity id=\"hero\" kind=\"character\" name=\"Hero\">\r\n  <variant id=\"default\" name=\"Base\"><desc>A &amp; B</desc></variant>\r\n</entity>".to_owned();
-    let observed = revision(original.as_bytes());
     let expected = original.replacen("A &amp; B", "A &amp; C", 1);
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
@@ -666,8 +665,7 @@ async fn write_edit_and_patch_preserve_source_bytes() {
             "write",
             json!({
                 "path": "entities/hero.xml",
-                "content": original,
-                "expectedRevision": null
+                "content": original
             }),
         ),
         sse_tool_call_response(
@@ -676,8 +674,7 @@ async fn write_edit_and_patch_preserve_source_bytes() {
             json!({
                 "path": "entities/hero.xml",
                 "oldText": "A &amp; B",
-                "newText": "A &amp; C",
-                "expectedRevision": observed.as_str()
+                "newText": "A &amp; C"
             }),
         ),
         sse_text_response("done"),
@@ -763,7 +760,6 @@ async fn file_tools_protect_paths_and_manifest_fields() {
     let (mut app, handle) = common::start_app(&temp).await;
     let directory = create_semantic_project(&handle, &temp, "paths").await;
     let manifest_bytes = std::fs::read(directory.join("openflow.toml")).expect("read manifest");
-    let manifest_revision = revision(&manifest_bytes);
     let manifest_text = String::from_utf8(manifest_bytes).expect("manifest utf8");
     let tampered = manifest_text.replacen("id = \"", "id = \"0", 1);
     let unknown_key = manifest_text.replacen(
@@ -771,7 +767,6 @@ async fn file_tools_protect_paths_and_manifest_fields() {
         "unknown_key = true\n\n[creative_defaults]",
         1,
     );
-    let unknown_key_revision = revision(unknown_key.as_bytes());
     let git_config = std::fs::read(directory.join(".git/config")).expect("git config");
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
@@ -779,8 +774,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": ".agent/secret.txt",
-                "content": "secret",
-                "expectedRevision": null
+                "content": "secret"
             }),
         ),
         sse_tool_call_response(
@@ -788,8 +782,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": "canvases/main/results/cover.xml",
-                "content": "secret",
-                "expectedRevision": null
+                "content": "secret"
             }),
         ),
         sse_tool_call_response(
@@ -797,8 +790,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": ".git/config",
-                "content": "secret",
-                "expectedRevision": null
+                "content": "secret"
             }),
         ),
         sse_tool_call_response(
@@ -806,8 +798,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": ".openflow/cache/state.json",
-                "content": "secret",
-                "expectedRevision": null
+                "content": "secret"
             }),
         ),
         sse_tool_call_response(
@@ -815,8 +806,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": ".AGENT/secret.txt",
-                "content": "secret",
-                "expectedRevision": null
+                "content": "secret"
             }),
         ),
         sse_tool_call_response("call-read-git", "read", json!({"path": ".git/config"})),
@@ -826,8 +816,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": "openflow.toml",
-                "content": tampered,
-                "expectedRevision": manifest_revision.as_str()
+                "content": tampered
             }),
         ),
         sse_tool_call_response(
@@ -835,8 +824,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": "openflow.toml",
-                "content": unknown_key,
-                "expectedRevision": manifest_revision.as_str()
+                "content": unknown_key
             }),
         ),
         sse_tool_call_response(
@@ -844,8 +832,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "write",
             json!({
                 "path": "openflow.toml",
-                "content": manifest_text,
-                "expectedRevision": unknown_key_revision.as_str()
+                "content": manifest_text
             }),
         ),
         sse_text_response("done"),
@@ -892,8 +879,7 @@ async fn semantic_file_tools_reject_symlink_aliases() {
             "write",
             json!({
                 "path": "alias-openflow/escape.txt",
-                "content": "secret",
-                "expectedRevision": null
+                "content": "secret"
             }),
         ),
         sse_text_response("done"),
@@ -1343,41 +1329,6 @@ async fn project_description_and_cards_freeze_at_send() {
     app.shutdown().await.expect("shutdown");
 }
 
-#[tokio::test]
-async fn semantic_edit_rejects_unknown_revision_and_keeps_bytes() {
-    let temp = tempfile::tempdir().expect("temp");
-    let server = FakeProviderServer::start(vec![
-        sse_tool_call_response(
-            "call-write",
-            "write",
-            json!({
-                "path": "entities/hero.xml",
-                "content": entity("hero", "Hero"),
-                "expectedRevision": null
-            }),
-        ),
-        sse_tool_call_response(
-            "call-edit",
-            "edit",
-            json!({
-                "path": "entities/hero.xml",
-                "oldText": "Hero",
-                "newText": "Other",
-                "expectedRevision": "0000000000000000000000000000000000000000000000000000000000000000"
-            }),
-        ),
-        sse_text_response("done"),
-    ]);
-    let (mut app, handle) = common::start_app(&temp).await;
-    let selection = configure_provider(&handle, &server.base_url).await;
-    let directory = create_semantic_project(&handle, &temp, "stale").await;
-    run_agent(&handle, selection).await;
-    let bytes = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("read");
-    assert_eq!(bytes, entity("hero", "Hero"));
-    assert!(server.recorded_requests()[2].contains("semantic_edit.read_required"));
-    app.shutdown().await.expect("shutdown");
-}
-
 async fn seed_file(handle: &AppHandle, path: &str, content: &str) {
     let epoch = handle.project_epoch().expect("epoch");
     handle
@@ -1394,135 +1345,92 @@ async fn seed_file(handle: &AppHandle, path: &str, content: &str) {
 }
 
 #[tokio::test]
-async fn semantic_query_revision_allows_edit_without_read() {
+async fn edit_needs_no_earlier_read_and_reports_unmatched_text() {
     let temp = tempfile::tempdir().expect("temp");
-    let original = entity("hero", "Hero");
-    let observed = revision(original.as_bytes());
-    let expected = original.replacen("name=\"Hero\"", "name=\"Heroine\"", 1);
+    let edit = |call_id: &str, arguments: Value| sse_tool_call_response(call_id, "edit", arguments);
     let server = FakeProviderServer::start(vec![
-        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
-        sse_tool_call_response(
-            "call-edit",
-            "edit",
-            json!({
-                "path": "entities/hero.xml",
-                "oldText": "name=\"Hero\"",
-                "newText": "name=\"Heroine\"",
-                "expectedRevision": observed.as_str()
-            }),
+        edit("call-edit", json!({"path": "notes.txt", "oldText": "one", "newText": "two"})),
+        edit("call-missing", json!({"path": "notes.txt", "oldText": "one", "newText": "two"})),
+        edit("call-ambiguous", json!({"path": "notes.txt", "oldText": "cat", "newText": "dog"})),
+        edit(
+            "call-all",
+            json!({"path": "notes.txt", "oldText": "cat", "newText": "dog", "replaceAll": true}),
         ),
+        edit("call-absent", json!({"path": "absent.txt", "oldText": "a", "newText": "b"})),
         sse_text_response("done"),
     ]);
     let (mut app, handle) = common::start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
-    let directory = create_semantic_project(&handle, &temp, "query-baseline").await;
-    seed_file(&handle, "entities/hero.xml", &original).await;
+    let directory = create_semantic_project(&handle, &temp, "edit-direct").await;
+    seed_file(&handle, "notes.txt", "one cat cat\n").await;
 
     run_agent(&handle, selection).await;
 
     let recorded = server.recorded_requests();
-    assert!(recorded[1].contains("entities/hero.xml"));
-    assert!(recorded[1].contains(observed.as_str()));
-    assert!(!recorded[2].contains("semantic_edit.read_required"));
+    let last = recorded.last().expect("last request");
+    assert!(tool_result(last, "call-edit").contains("notes.txt updated"));
+    assert!(tool_result(last, "call-missing").contains("app.edit_target_not_found"));
+    assert!(tool_result(last, "call-ambiguous").contains("matches 2 places"));
+    assert!(tool_result(last, "call-absent").contains("workspace.not_found"));
     assert_eq!(
-        std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity"),
-        expected
+        std::fs::read_to_string(directory.join("notes.txt")).expect("notes"),
+        "two dog dog\n"
     );
+    assert!(!directory.join("absent.txt").exists());
     app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
-async fn semantic_edit_query_baseline_rejects_stale_and_unknown_paths() {
+async fn write_replaces_an_unread_file_and_keeps_changes_made_after_a_read() {
     let temp = tempfile::tempdir().expect("temp");
-    let original = entity("hero", "Hero");
-    let observed = revision(original.as_bytes());
-    let edited = original.replacen("name=\"Hero\"", "name=\"Heroine\"", 1);
-    let server = FakeProviderServer::start(vec![
-        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
-        sse_tool_call_response(
-            "call-edit",
-            "edit",
-            json!({
-                "path": "entities/hero.xml",
-                "oldText": "name=\"Hero\"",
-                "newText": "name=\"Heroine\"",
-                "expectedRevision": observed.as_str()
-            }),
-        ),
-        sse_tool_call_response(
-            "call-stale",
-            "edit",
-            json!({
-                "path": "entities/hero.xml",
-                "oldText": "name=\"Heroine\"",
-                "newText": "name=\"Hero\"",
-                "expectedRevision": observed.as_str()
-            }),
-        ),
-        sse_tool_call_response(
-            "call-other-path",
-            "edit",
-            json!({
-                "path": "entities/other.xml",
-                "oldText": "Hero",
-                "newText": "Other",
-                "expectedRevision": observed.as_str()
-            }),
-        ),
-        sse_text_response("done"),
-    ]);
     let (mut app, handle) = common::start_app(&temp).await;
-    let selection = configure_provider(&handle, &server.base_url).await;
-    let directory = create_semantic_project(&handle, &temp, "query-baseline-stale").await;
-    seed_file(&handle, "entities/hero.xml", &original).await;
-
-    run_agent(&handle, selection).await;
-
-    let recorded = server.recorded_requests();
-    assert!(!recorded[2].contains("semantic_edit"));
-    assert!(recorded[3].contains("semantic_edit.revision_changed"));
-    assert!(recorded[4].contains("semantic_edit.read_required"));
-    assert_eq!(
-        std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity"),
-        edited
+    let directory = create_semantic_project(&handle, &temp, "write-base").await;
+    seed_file(&handle, "unread.txt", "old\n").await;
+    seed_file(&handle, "shared.txt", "title: a\n\nbody: b\n").await;
+    let shared = directory.join("shared.txt");
+    let server = FakeProviderServer::start_with_hook(
+        vec![
+            sse_tool_call_response(
+                "call-unread",
+                "write",
+                json!({"path": "unread.txt", "content": "new\n"}),
+            ),
+            sse_tool_call_response("call-read", "read", json!({"path": "shared.txt"})),
+            sse_tool_call_response(
+                "call-merge",
+                "write",
+                json!({"path": "shared.txt", "content": "title: a\n\nbody: model\n"}),
+            ),
+            sse_tool_call_response(
+                "call-conflict",
+                "write",
+                json!({"path": "shared.txt", "content": "title: model\n\nbody: model\n"}),
+            ),
+            sse_text_response("done"),
+        ],
+        move |request| {
+            if request == 2 {
+                std::fs::write(&shared, "title: user\n\nbody: b\n").expect("user edit");
+            }
+        },
     );
-    assert!(!directory.join("entities/other.xml").exists());
-    app.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn semantic_query_revision_does_not_cross_runs() {
-    let temp = tempfile::tempdir().expect("temp");
-    let original = entity("hero", "Hero");
-    let observed = revision(original.as_bytes());
-    let server = FakeProviderServer::start(vec![
-        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
-        sse_text_response("done"),
-        sse_tool_call_response(
-            "call-edit",
-            "edit",
-            json!({
-                "path": "entities/hero.xml",
-                "oldText": "Hero",
-                "newText": "Other",
-                "expectedRevision": observed.as_str()
-            }),
-        ),
-        sse_text_response("done"),
-    ]);
-    let (mut app, handle) = common::start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
-    let directory = create_semantic_project(&handle, &temp, "query-baseline-run").await;
-    seed_file(&handle, "entities/hero.xml", &original).await;
 
-    run_agent(&handle, selection.clone()).await;
     run_agent(&handle, selection).await;
 
     let recorded = server.recorded_requests();
-    assert!(recorded[3].contains("semantic_edit.read_required"));
+    let last = recorded.last().expect("last request");
+    assert!(tool_result(last, "call-unread").contains("unread.txt updated"));
+    let conflict = tool_result(last, "call-conflict");
+    assert!(conflict.contains("Edit conflict"), "{conflict}");
+    assert!(conflict.contains("user"), "{conflict}");
     assert_eq!(
-        std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity"),
-        original
+        std::fs::read_to_string(directory.join("unread.txt")).expect("unread"),
+        "new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.join("shared.txt")).expect("shared"),
+        "title: user\n\nbody: model\n"
     );
     app.shutdown().await.expect("shutdown");
 }
@@ -1585,15 +1493,13 @@ async fn grep_matches_literal_text_in_files_and_hints_at_regex_misuse() {
 async fn undo_groups_published_writes_by_user_turn() {
     let temp = tempfile::tempdir().expect("temp");
     let original = entity("hero", "Hero");
-    let observed = revision(original.as_bytes());
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
             "call-write",
             "write",
             json!({
                 "path": "entities/hero.xml",
-                "content": original,
-                "expectedRevision": null
+                "content": original
             }),
         ),
         sse_tool_call_response(
@@ -1602,8 +1508,7 @@ async fn undo_groups_published_writes_by_user_turn() {
             json!({
                 "path": "entities/hero.xml",
                 "oldText": "name=\"Hero\"",
-                "newText": "name=\"Heroine\"",
-                "expectedRevision": observed.as_str()
+                "newText": "name=\"Heroine\""
             }),
         ),
         sse_text_response("done"),
@@ -1634,17 +1539,13 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
     let cover = "<text-gen id=\"cover\" name=\"Cover\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>@{lantern/lit} in the night.</prompt>\n</text-gen>";
     let cover_copy = cover.replace("id=\"cover\"", "id=\"cover2\"");
     let lantern_renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
-    let cover_revision = revision(cover.as_bytes());
-    let lantern_revision = revision(lantern.as_bytes());
-    let lantern_renamed_revision = revision(lantern_renamed.as_bytes());
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
             "call-cover",
             "write",
             json!({
                 "path": "canvases/main/nodes/cover.xml",
-                "content": cover,
-                "expectedRevision": null
+                "content": cover
             }),
         ),
         sse_tool_call_response(
@@ -1652,8 +1553,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "write",
             json!({
                 "path": "canvases/main/nodes/cover-copy.xml",
-                "content": cover,
-                "expectedRevision": null
+                "content": cover
             }),
         ),
         sse_tool_call_response(
@@ -1661,8 +1561,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "write",
             json!({
                 "path": "canvases/main/nodes/cover-copy.xml",
-                "content": cover_copy,
-                "expectedRevision": cover_revision.as_str()
+                "content": cover_copy
             }),
         ),
         sse_tool_call_response(
@@ -1680,8 +1579,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "write",
             json!({
                 "path": "entities/lantern.xml",
-                "content": lantern_renamed,
-                "expectedRevision": lantern_revision.as_str()
+                "content": lantern_renamed
             }),
         ),
         sse_tool_call_response(
@@ -1689,8 +1587,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "semantic_rename",
             json!({
                 "repairLast": {
-                    "path": "entities/lantern.xml",
-                    "revision": lantern_renamed_revision.as_str()
+                    "path": "entities/lantern.xml"
                 }
             }),
         ),
@@ -1751,8 +1648,6 @@ async fn ambiguous_hand_id_repair_returns_relink_candidates() {
     let temp = tempfile::tempdir().expect("temp");
     let lantern = "<entity id=\"lantern\" kind=\"character\" name=\"Lantern\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>";
     let renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
-    let old_revision = revision(lantern.as_bytes());
-    let new_revision = revision(renamed.as_bytes());
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
             "call-read",
@@ -1764,8 +1659,7 @@ async fn ambiguous_hand_id_repair_returns_relink_candidates() {
             "write",
             json!({
                 "path": "entities/lantern-c.xml",
-                "content": renamed.clone(),
-                "expectedRevision": old_revision.as_str()
+                "content": renamed.clone()
             }),
         ),
         sse_tool_call_response(
@@ -1773,8 +1667,7 @@ async fn ambiguous_hand_id_repair_returns_relink_candidates() {
             "semantic_rename",
             json!({
                 "repairLast": {
-                    "path": "entities/lantern-c.xml",
-                    "revision": new_revision.as_str()
+                    "path": "entities/lantern-c.xml"
                 }
             }),
         ),
@@ -1856,9 +1749,7 @@ async fn hand_root_id_change_repairs_through_semantic_rename() {
         )
         .await
         .expect("seed files");
-    let observed = revision(lantern.as_bytes());
     let renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
-    let renamed_revision = revision(renamed.as_bytes());
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response("call-read", "read", json!({"path": "entities/lantern.xml"})),
         sse_tool_call_response(
@@ -1866,8 +1757,7 @@ async fn hand_root_id_change_repairs_through_semantic_rename() {
             "write",
             json!({
                 "path": "entities/lantern.xml",
-                "content": renamed,
-                "expectedRevision": observed.as_str()
+                "content": renamed
             }),
         ),
         sse_tool_call_response(
@@ -1875,8 +1765,7 @@ async fn hand_root_id_change_repairs_through_semantic_rename() {
             "semantic_rename",
             json!({
                 "repairLast": {
-                    "path": "entities/lantern.xml",
-                    "revision": renamed_revision.as_str()
+                    "path": "entities/lantern.xml"
                 }
             }),
         ),
@@ -2049,8 +1938,7 @@ async fn cross_canvas_write_returns_scope_violation_with_fix_hint() {
             "write",
             json!({
                 "path": "canvases/main/nodes/probe.xml",
-                "content": probe,
-                "expectedRevision": null
+                "content": probe
             }),
         ),
         sse_text_response("done"),

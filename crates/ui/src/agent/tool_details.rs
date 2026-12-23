@@ -465,14 +465,16 @@ fn patch_presentation(tool: &ToolCallView) -> ToolPresentation {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let created = tool
-            .arguments
-            .get("expectedRevision")
-            .is_none_or(Value::is_null);
-        let change = if created {
-            PatchChange::Added
-        } else {
+        let updated_line = format!("{path} updated");
+        let updated = tool
+            .result
+            .as_deref()
+            .is_some_and(|result| result.lines().any(|line| line == updated_line))
+            || tool.arguments.get("expectedRevision").is_some_and(Value::is_string);
+        let change = if updated {
             PatchChange::Updated
+        } else {
+            PatchChange::Added
         };
         let summary = single_line_summary(&path);
         presentation.target = (!summary.is_empty()).then_some(summary);

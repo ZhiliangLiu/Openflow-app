@@ -24,7 +24,7 @@ use project_model::{
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
 use workspace::{
-    EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
+    EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
 };
 
 use crate::adapters::execution_host::collect_agent_diagnostics;
@@ -32,7 +32,9 @@ use crate::platform_entry::{
     extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
 };
 use crate::project_library::LegacyMigrationSource;
-use crate::project_transaction::{AgentEditError, AgentTurnKey, ProjectEpoch};
+use crate::project_transaction::{
+    AgentEditError, AgentTurnKey, ProjectEpoch, is_reserved_agent_path,
+};
 use crate::{
     AppError, AppHandle, PortFuture, SemanticAgentDiagnostic, SemanticAgentFix, SemanticSnapshot,
     Shared, StateMutex,
@@ -47,14 +49,9 @@ const MAX_FIND_RESULTS: usize = 500;
 const MAX_GREP_RESULTS: usize = 200;
 const MAX_CACHED_BASES: usize = 128;
 const MAX_CACHED_BASE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CACHED_RESULTS: usize = 64;
-const MAX_QUERY_EVIDENCE_PATHS: usize = 128;
-const MAX_QUERY_EVIDENCE_REVISIONS: usize = 8;
 const DEFAULT_QUERY_LIMIT: usize = 20;
 const MAXIMUM_QUERY_LIMIT: usize = 50;
-const MAX_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
-const RESERVED_WRITE_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
 pub(crate) const AGENT_PATH_HINT: &str = "path: use a path relative to the project root (e.g. \"scripts/ep1.md\"); \".\" or \"\" is the project root; \"..\" and paths outside the project are not allowed";
 pub(crate) const SCOPE_VIOLATION_FIX_HINT: &str =
     "promote the output into an entity variant, then reference the entity";
@@ -72,12 +69,6 @@ struct ObservedBase {
     revision: FileRevision,
 }
 
-#[derive(Clone)]
-struct CachedResult {
-    arguments: Value,
-    output: ToolOutput,
-}
-
 pub(crate) struct SemanticToolRun {
     handle: Weak<Shared>,
     project_id: u64,
@@ -87,9 +78,6 @@ pub(crate) struct SemanticToolRun {
     default_canvas: Option<String>,
     migration_source: Option<Arc<LegacyMigrationSource>>,
     bases: StateMutex<BTreeMap<String, ObservedBase>>,
-    results: StateMutex<BTreeMap<String, CachedResult>>,
-    view_calls: StateMutex<BTreeMap<String, Value>>,
-    query_evidence: StateMutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl SemanticToolRun {
@@ -111,9 +99,6 @@ impl SemanticToolRun {
             default_canvas,
             migration_source,
             bases: StateMutex::new(BTreeMap::new()),
-            results: StateMutex::new(BTreeMap::new()),
-            view_calls: StateMutex::new(BTreeMap::new()),
-            query_evidence: StateMutex::new(BTreeMap::new()),
         }
     }
 
@@ -132,15 +117,6 @@ impl SemanticToolRun {
             return Ok((source.workspace.clone(), relative, true));
         }
         Ok((self.workspace()?, path.clone(), false))
-    }
-
-    fn deny_migration_path(&self, path: &WorkspacePath) -> Result<(), ToolError> {
-        if migration_relative(path)?.is_some() {
-            return Err(ToolError::Denied(
-                "agent.migration_source_read_only".to_owned(),
-            ));
-        }
-        Ok(())
     }
 
     fn app_handle(&self) -> Result<AppHandle, ToolError> {
@@ -247,21 +223,16 @@ impl SemanticToolRun {
                 WorkspaceError::FileTooLarge => ToolError::Failed("app.file_too_large".to_owned()),
                 other => workspace_tool_error(other),
             })?;
-        self.cache_content(path, content)
+        Ok(self.remember(path, content.into_parts().0))
     }
 
-    fn cache_content(
-        &self,
-        path: &WorkspacePath,
-        content: FileContent,
-    ) -> Result<ObservedBase, ToolError> {
-        let (bytes, revision) = content.into_parts();
+    fn remember(&self, path: &WorkspacePath, bytes: Vec<u8>) -> ObservedBase {
         let base = ObservedBase {
+            revision: FileRevision::from_bytes(&bytes),
             bytes: Arc::from(bytes),
-            revision,
         };
         if base.bytes.len() > MAX_CACHED_BASE_BYTES {
-            return Ok(base);
+            return base;
         }
         let mut bases = self.bases.lock().unwrap_or_else(|error| error.into_inner());
         if bases.len() >= MAX_CACHED_BASES
@@ -271,183 +242,65 @@ impl SemanticToolRun {
             bases.remove(&first);
         }
         bases.insert(path.as_str().to_owned(), base.clone());
-        Ok(base)
+        base
     }
 
-    fn cached(&self, path: &WorkspacePath, expected: &str) -> Result<ObservedBase, ToolError> {
-        let bases = self.bases.lock().unwrap_or_else(|error| error.into_inner());
-        match bases.get(path.as_str()) {
-            Some(base) if base.revision.as_str() == expected => Ok(base.clone()),
-            _ => Err(ToolError::Failed("semantic_edit.read_required".to_owned())),
-        }
+    fn last_seen(&self, path: &WorkspacePath) -> Option<ObservedBase> {
+        self.bases
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(path.as_str())
+            .cloned()
     }
 
-    async fn refresh_observed(
+    async fn read_for_change(
         &self,
         path: &WorkspacePath,
         cancel: &CancellationToken,
-    ) -> Result<(), ToolError> {
-        let workspace = self.workspace()?;
-        self.observe(&workspace, path, cancel).await?;
-        Ok(())
-    }
-
-    fn forget(&self, path: &WorkspacePath) {
-        let mut bases = self.bases.lock().unwrap_or_else(|error| error.into_inner());
-        bases.remove(path.as_str());
-    }
-
-    fn check_deduplicated(&self, call: &ToolInvocation) -> Result<Option<ToolOutput>, ToolError> {
-        let results = self
-            .results
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(cached) = results.get(&call.call_id) {
-            if cached.arguments == call.arguments {
-                return Ok(Some(cached.output.clone()));
-            }
-            return Err(ToolError::Denied("agent.tool_arguments_changed".to_owned()));
+    ) -> Result<Option<ObservedBase>, ToolError> {
+        if is_reserved_agent_path(path) {
+            return Err(ToolError::Denied("protected_path".to_owned()));
         }
-        Ok(None)
-    }
-
-    fn deduplicated(
-        &self,
-        call: &ToolInvocation,
-        output: ToolOutput,
-    ) -> Result<ToolOutput, ToolError> {
-        let mut results = self
-            .results
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(cached) = results.get(&call.call_id) {
-            if cached.arguments == call.arguments {
-                return Ok(cached.output.clone());
-            }
-            return Err(ToolError::Denied("agent.tool_arguments_changed".to_owned()));
-        }
-        if results.len() >= MAX_CACHED_RESULTS
-            && let Some(first) = results.keys().next().cloned()
-        {
-            results.remove(&first);
-        }
-        results.insert(
-            call.call_id.clone(),
-            CachedResult {
-                arguments: call.arguments.clone(),
-                output: output.clone(),
-            },
-        );
-        Ok(output)
-    }
-
-    fn remember_view_call(&self, call: &ToolInvocation) -> Result<(), ToolError> {
-        let mut calls = self
-            .view_calls
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(arguments) = calls.get(&call.call_id) {
-            if arguments == &call.arguments {
-                return Ok(());
-            }
-            return Err(ToolError::Denied("agent.tool_arguments_changed".to_owned()));
-        }
-        if calls.len() >= MAX_CACHED_RESULTS
-            && let Some(first) = calls.keys().next().cloned()
-        {
-            calls.remove(&first);
-        }
-        calls.insert(call.call_id.clone(), call.arguments.clone());
-        Ok(())
-    }
-
-    fn note_query_source(&self, path: &str, revision: &str) {
-        if path.is_empty() || revision.is_empty() || is_private_path(path) {
-            return;
-        }
-        let Ok(path) = WorkspacePath::parse(path) else {
-            return;
-        };
-        let mut evidence = self
-            .query_evidence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !evidence.contains_key(path.as_str()) && evidence.len() >= MAX_QUERY_EVIDENCE_PATHS
-            && let Some(first) = evidence.keys().next().cloned()
-        {
-            evidence.remove(&first);
-        }
-        let revisions = evidence.entry(path.as_str().to_owned()).or_default();
-        if revisions.len() >= MAX_QUERY_EVIDENCE_REVISIONS
-            && let Some(first) = revisions.iter().next().cloned()
-        {
-            revisions.remove(&first);
-        }
-        revisions.insert(revision.to_owned());
-    }
-
-    fn record_query_evidence(&self, value: &Value) {
-        if let Some(items) = value.get("items").and_then(Value::as_array) {
-            for item in items {
-                if let Some(revision) = item.get("revision").and_then(Value::as_str)
-                    && let Some(path) = item
-                        .get("file")
-                        .or_else(|| item.get("path"))
-                        .and_then(Value::as_str)
-                {
-                    self.note_query_source(path, revision);
-                }
-            }
-        }
-        if let Some(item) = value.get("item")
-            && let (Some(revision), Some(path)) = (
-                item.get("revision").and_then(Value::as_str),
-                item.get("file").and_then(Value::as_str),
-            )
-        {
-            self.note_query_source(path, revision);
-        }
-    }
-
-    async fn edit_baseline(
-        &self,
-        path: &WorkspacePath,
-        revision: &str,
-        cancel: &CancellationToken,
-    ) -> Result<ObservedBase, ToolError> {
-        if cancel.is_cancelled() {
-            return Err(ToolError::Cancelled);
-        }
-        let known = {
-            let evidence = self
-                .query_evidence
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            evidence
-                .get(path.as_str())
-                .is_some_and(|revisions| revisions.contains(revision))
-        };
-        if !known {
-            return Err(ToolError::Failed("semantic_edit.read_required".to_owned()));
-        }
-        let workspace = self.workspace()?;
-        let content = workspace
+        match self
+            .workspace()?
             .read_limited(path, MAX_CACHED_BASE_BYTES as u64, cancel)
             .await
-            .map_err(|error| match error {
-                WorkspaceError::FileTooLarge => ToolError::Failed("app.file_too_large".to_owned()),
-                other => workspace_tool_error(other),
-            })?;
-        let (bytes, actual) = content.into_parts();
-        if actual.as_str() != revision {
-            return Err(ToolError::Failed(
-                "semantic_edit.revision_changed: the file changed after semantic_query; read the file and retry with its current revision".to_owned(),
-            ));
+        {
+            Ok(content) => {
+                let (bytes, revision) = content.into_parts();
+                Ok(Some(ObservedBase {
+                    bytes: Arc::from(bytes),
+                    revision,
+                }))
+            }
+            Err(WorkspaceError::NotFound) => Ok(None),
+            Err(WorkspaceError::FileTooLarge) => {
+                Err(ToolError::Failed("app.file_too_large".to_owned()))
+            }
+            Err(error) => Err(workspace_tool_error(error)),
         }
-        Ok(ObservedBase {
-            bytes: Arc::from(bytes),
-            revision: actual,
-        })
+    }
+
+    async fn apply_change(
+        &self,
+        context: &ToolContext,
+        path: &WorkspacePath,
+        edit: WorkspaceFileEdit,
+        seen: Vec<u8>,
+    ) -> Result<ToolOutput, ToolError> {
+        let handle = self.app_handle()?;
+        let output = handle
+            .apply_agent_file_batch(
+                self.epoch.clone(),
+                Self::turn_key(context),
+                vec![edit],
+                context.cancel.clone(),
+            )
+            .await?;
+        if !output.failed {
+            self.remember(path, seen);
+        }
+        Ok(augment_repair_token(&handle, output, path))
     }
 }
 
@@ -505,7 +358,7 @@ impl Tool for SemanticReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "read",
-            "Read a semantic source file. The result starts with the project-relative path, exact revision and line range, then the verbatim file slice; use offset and limit to continue reading.",
+            "Read a semantic source file. The result starts with the project-relative path and line range, then the verbatim file slice; use offset and limit to continue reading.",
             json!({
                 "type": "object",
                 "properties": {
@@ -530,7 +383,7 @@ impl Tool for SemanticReadTool {
             let path = self.run.required_path(&call.arguments)?;
             deny_private_read(&path)?;
             let (workspace, read_path, is_source) = self.run.resolve_read(&path)?;
-            let (bytes, revision) = if is_source {
+            let bytes = if is_source {
                 let content = workspace
                     .read_limited(&read_path, MAX_CACHED_BASE_BYTES as u64, &context.cancel)
                     .await
@@ -540,13 +393,13 @@ impl Tool for SemanticReadTool {
                         }
                         other => workspace_tool_error(other),
                     })?;
-                content.into_parts()
+                content.into_parts().0
             } else {
                 let observed = self
                     .run
                     .observe(&workspace, &read_path, &context.cancel)
                     .await?;
-                (observed.bytes.to_vec(), observed.revision)
+                observed.bytes.to_vec()
             };
             let text = std::str::from_utf8(&bytes)
                 .map_err(|_| ToolError::Failed("app.invalid_utf8".to_owned()))?;
@@ -564,12 +417,11 @@ impl Tool for SemanticReadTool {
             let slice = slice_lines(text, offset, limit);
             let body = format!(
                 "{}\n{}",
-                read_slice_header(path.as_str(), revision.as_str(), &slice),
+                read_slice_header(path.as_str(), &slice),
                 slice.text
             );
             let details = json!({
                 "path": path.as_str(),
-                "revision": revision.as_str(),
                 "text": slice.text,
                 "range": {
                     "startLine": slice.first_line,
@@ -579,7 +431,7 @@ impl Tool for SemanticReadTool {
                 },
             });
             let output = ToolOutput::text(body).with_details(details);
-            self.run.deduplicated(&call, output)
+            Ok(output)
         })
     }
 }
@@ -640,8 +492,7 @@ impl Tool for SemanticListTool {
                 lines.push(format!("{shown}{suffix}"));
             }
             lines.sort();
-            self.run
-                .deduplicated(&call, ToolOutput::text(lines.join("\n")))
+            Ok(ToolOutput::text(lines.join("\n")))
         })
     }
 }
@@ -739,8 +590,7 @@ impl Tool for SemanticFindTool {
                 }
             }
             matches.sort();
-            self.run
-                .deduplicated(&call, ToolOutput::text(matches.join("\n")))
+            Ok(ToolOutput::text(matches.join("\n")))
         })
     }
 }
@@ -856,7 +706,7 @@ impl Tool for SemanticGrepTool {
                 }
                 text.push_str(&note);
             }
-            self.run.deduplicated(&call, ToolOutput::text(text))
+            Ok(ToolOutput::text(text))
         })
     }
 }
@@ -989,16 +839,15 @@ impl Tool for SemanticWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "write",
-            "Write or fully replace a semantic source file. For an existing file, read it first and pass the observed revision as expectedRevision; a semantic_query revision alone is not accepted for write. Pass expectedRevision=null to create a new file; if the path already exists, the call returns a conflict. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
+            "Create a semantic source file or replace its whole content. Use edit for a partial change. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": PATH_DESCRIPTION },
                     "content": { "type": "string" },
-                    "sourcePath": { "type": "string" },
-                    "expectedRevision": { "type": ["string", "null"] }
+                    "sourcePath": { "type": "string" }
                 },
-                "required": ["path", "expectedRevision"]
+                "required": ["path"]
             }),
         )
         .with_access(ToolAccess::Mutating)
@@ -1012,12 +861,7 @@ impl Tool for SemanticWriteTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
-            if let Some(cached) = self.run.check_deduplicated(&call)? {
-                return Ok(cached);
-            }
             let path = self.run.required_path(&call.arguments)?;
-            deny_reserved_write(&path)?;
-            self.run.deny_migration_path(&path)?;
             let source_path = call
                 .arguments
                 .get("sourcePath")
@@ -1067,66 +911,26 @@ impl Tool for SemanticWriteTool {
                     .as_bytes()
                     .to_vec(),
             };
-            let expected = call
-                .arguments
-                .get("expectedRevision")
-                .ok_or_else(|| ToolError::InvalidArguments("expectedRevision".to_owned()))?;
-            let edit = match expected {
-                Value::Null => {
-                    let workspace = self.run.workspace()?;
-                    match workspace.stat(&path).await {
-                        Ok(Some(_)) => {
-                            let current = match workspace
-                                .read_limited(&path, MAX_CACHED_BASE_BYTES as u64, &context.cancel)
-                                .await
-                            {
-                                Ok(content) => Some(content),
-                                Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
-                                Err(_) => None,
-                            };
-                            return Ok(create_collision_output(&path, current));
-                        }
-                        Ok(None) | Err(WorkspaceError::NotFound) => WorkspaceFileEdit::Create {
-                            path: path.as_str().to_owned(),
-                            bytes,
-                        },
-                        Err(error) => return Err(workspace_tool_error(error)),
-                    }
-                }
-                Value::String(revision) => {
-                    if source_path.is_some() {
-                        return Err(ToolError::InvalidArguments("expectedRevision".to_owned()));
-                    }
-                    let observed = self.run.cached(&path, revision)?;
+            let current = match source_path {
+                Some(_) => None,
+                None => self.run.read_for_change(&path, &context.cancel).await?,
+            };
+            let edit = match current {
+                Some(current) => {
+                    let base = self.run.last_seen(&path).unwrap_or(current);
                     WorkspaceFileEdit::Replace {
                         path: path.as_str().to_owned(),
-                        base: observed.bytes.to_vec(),
-                        observed_revision: observed.revision.as_str().to_owned(),
-                        bytes,
+                        base: base.bytes.to_vec(),
+                        observed_revision: base.revision.as_str().to_owned(),
+                        bytes: bytes.clone(),
                     }
                 }
-                _ => return Err(ToolError::InvalidArguments("expectedRevision".to_owned())),
+                None => WorkspaceFileEdit::Create {
+                    path: path.as_str().to_owned(),
+                    bytes: bytes.clone(),
+                },
             };
-            let handle = self.run.app_handle()?;
-            let turn = SemanticToolRun::turn_key(&context);
-            let output = handle
-                .apply_agent_file_batch(
-                    self.run.epoch.clone(),
-                    turn,
-                    vec![edit],
-                    context.cancel.clone(),
-                )
-                .await?;
-            if self
-                .run
-                .refresh_observed(&path, &context.cancel)
-                .await
-                .is_err()
-            {
-                self.run.forget(&path);
-            }
-            let output = augment_repair_token(&handle, output, &path);
-            self.run.deduplicated(&call, output)
+            self.run.apply_change(&context, &path, edit, bytes).await
         })
     }
 }
@@ -1145,16 +949,16 @@ impl Tool for SemanticEditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "edit",
-            "Replace one unique exact text span inside a semantic source file. expectedRevision is the file revision returned by semantic_query, read or write; semantic_query already returns it, so do not read the whole file just to get a revision. For full lines or multiple files use apply_patch.",
+            "Replace exact text in a semantic source file. oldText must match the current file exactly and be unique unless replaceAll is true.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": PATH_DESCRIPTION },
                     "oldText": { "type": "string" },
                     "newText": { "type": "string" },
-                    "expectedRevision": { "type": "string" }
+                    "replaceAll": { "type": "boolean", "description": "Replace every occurrence of oldText instead of requiring a unique match." }
                 },
-                "required": ["path", "oldText", "newText", "expectedRevision"]
+                "required": ["path", "oldText", "newText"]
             }),
         )
         .with_access(ToolAccess::Mutating)
@@ -1168,12 +972,7 @@ impl Tool for SemanticEditTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
-            if let Some(cached) = self.run.check_deduplicated(&call)? {
-                return Ok(cached);
-            }
             let path = self.run.required_path(&call.arguments)?;
-            deny_reserved_write(&path)?;
-            self.run.deny_migration_path(&path)?;
             let old_text = call
                 .arguments
                 .get("oldText")
@@ -1187,62 +986,46 @@ impl Tool for SemanticEditTool {
                 .or_else(|| call.arguments.get("new_text"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("newText".to_owned()))?;
-            let revision = call
+            let replace_all = call
                 .arguments
-                .get("expectedRevision")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::InvalidArguments("expectedRevision".to_owned()))?;
-            let observed = match self.run.cached(&path, revision) {
-                Ok(observed) => observed,
-                Err(ToolError::Failed(code)) if code == "semantic_edit.read_required" => {
-                    self.run
-                        .edit_baseline(&path, revision, &context.cancel)
-                        .await?
-                }
-                Err(error) => return Err(error),
-            };
-            let text = std::str::from_utf8(&observed.bytes)
+                .get("replaceAll")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let current = self
+                .run
+                .read_for_change(&path, &context.cancel)
+                .await?
+                .ok_or_else(|| workspace_tool_error(WorkspaceError::NotFound))?;
+            let text = std::str::from_utf8(&current.bytes)
                 .map_err(|_| ToolError::Failed("app.invalid_utf8".to_owned()))?;
             match overlapping_match_count(text, old_text) {
                 0 => {
                     return Ok(ToolOutput::failure(
-                        "app.edit_target_not_found: read the file again and retry",
+                        "app.edit_target_not_found: oldText does not match the current file; read it again and retry",
                     ));
                 }
                 1 => {}
-                _ => {
-                    return Ok(ToolOutput::failure(
-                        "app.edit_target_ambiguous: include more surrounding text",
-                    ));
+                _ if replace_all => {}
+                count => {
+                    return Ok(ToolOutput::failure(format!(
+                        "app.edit_target_ambiguous: oldText matches {count} places; include more surrounding text or set replaceAll"
+                    )));
                 }
             }
-            let updated = text.replacen(old_text, new_text, 1);
+            let updated = text.replace(old_text, new_text).into_bytes();
+            let seen = match self.run.last_seen(&path) {
+                Some(seen) if seen.bytes != current.bytes => std::str::from_utf8(&seen.bytes)
+                    .map(|seen| seen.replace(old_text, new_text).into_bytes())
+                    .unwrap_or_else(|_| seen.bytes.to_vec()),
+                Some(_) | None => updated.clone(),
+            };
             let edit = WorkspaceFileEdit::Replace {
                 path: path.as_str().to_owned(),
-                base: observed.bytes.to_vec(),
-                observed_revision: observed.revision.as_str().to_owned(),
-                bytes: updated.into_bytes(),
+                base: current.bytes.to_vec(),
+                observed_revision: current.revision.as_str().to_owned(),
+                bytes: updated,
             };
-            let handle = self.run.app_handle()?;
-            let turn = SemanticToolRun::turn_key(&context);
-            let output = handle
-                .apply_agent_file_batch(
-                    self.run.epoch.clone(),
-                    turn,
-                    vec![edit],
-                    context.cancel.clone(),
-                )
-                .await?;
-            if self
-                .run
-                .refresh_observed(&path, &context.cancel)
-                .await
-                .is_err()
-            {
-                self.run.forget(&path);
-            }
-            let output = augment_repair_token(&handle, output, &path);
-            self.run.deduplicated(&call, output)
+            self.run.apply_change(&context, &path, edit, seen).await
         })
     }
 }
@@ -1271,10 +1054,9 @@ impl Tool for SemanticRenameTool {
                     "repairLast": {
                         "type": "object",
                         "properties": {
-                            "path": { "type": "string", "description": PATH_DESCRIPTION },
-                            "revision": { "type": "string" }
+                            "path": { "type": "string", "description": PATH_DESCRIPTION }
                         },
-                        "required": ["path", "revision"]
+                        "required": ["path"]
                     }
                 }
             }),
@@ -1290,9 +1072,6 @@ impl Tool for SemanticRenameTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
-            if let Some(cached) = self.run.check_deduplicated(&call)? {
-                return Ok(cached);
-            }
             let request = parse_rename_request(&call.arguments, &self.run)?;
             let repair_path = match &request {
                 crate::SemanticRenameRequest::RepairLast { path, .. } => Some(path.clone()),
@@ -1327,14 +1106,13 @@ impl Tool for SemanticRenameTool {
                         ));
                     }
                     let output = ToolOutput::text(summary).with_details(details);
-                    self.run.deduplicated(&call, output)
+                    Ok(output)
                 }
                 Err(AgentEditError::Conflict(conflict)) => {
                     let details = json!({
                         "status": "conflict",
                         "code": "project_model.revision_conflict",
                         "path": conflict.path().as_str(),
-                        "revision": conflict.revision().map(|revision| revision.as_str().to_owned()),
                         "ranges": conflict.ranges().iter().map(|range| json!([range.start, range.end])).collect::<Vec<_>>(),
                         "fragment": conflict.fragment(),
                         "hint": "read the file again and retry",
@@ -1344,7 +1122,7 @@ impl Tool for SemanticRenameTool {
                         conflict.path().as_str()
                     ))
                     .with_details(details);
-                    self.run.deduplicated(&call, output)
+                    Ok(output)
                 }
                 Err(AgentEditError::Manifest(diagnostics)) => {
                     let details = json!({
@@ -1362,7 +1140,7 @@ impl Tool for SemanticRenameTool {
                         "project_model.invalid_manifest: the manifest cannot be read",
                     )
                     .with_details(details);
-                    self.run.deduplicated(&call, output)
+                    Ok(output)
                 }
                 Err(AgentEditError::Error(error)) => {
                     if context.cancel.is_cancelled() {
@@ -1375,7 +1153,7 @@ impl Tool for SemanticRenameTool {
                             path.as_str()
                         ))
                         .with_details(details);
-                        self.run.deduplicated(&call, output)
+                        Ok(output)
                     } else {
                         Err(ToolError::Failed(error.code().as_str().to_owned()))
                     }
@@ -1399,23 +1177,14 @@ fn parse_rename_request(
                 .ok_or_else(|| ToolError::InvalidArguments("repairLast.path".to_owned()))?;
             let path = normalize_agent_path(path, &run.project_root()?)
                 .map_err(|_| ToolError::InvalidArguments("repairLast.path".to_owned()))?;
-            let provided = repair
-                .get("revision")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::InvalidArguments("repairLast.revision".to_owned()))?;
             let handle = run.app_handle()?;
             let current = handle
                 .semantic_source_revision(&path)
                 .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?
                 .ok_or_else(|| ToolError::Failed("project_model.revision_conflict".to_owned()))?;
-            if current.as_str() != provided {
-                return Err(ToolError::Failed(
-                    "project_model.revision_conflict".to_owned(),
-                ));
-            }
             Ok(crate::SemanticRenameRequest::repair_last(path, current))
         }
-        (None, true) => {
+        (_, true) => {
             let to = arguments
                 .get("to")
                 .and_then(Value::as_str)
@@ -1452,7 +1221,6 @@ fn parse_rename_request(
             };
             Ok(crate::SemanticRenameRequest::rename(from, to))
         }
-        (Some(_), true) => Err(ToolError::InvalidArguments("from".to_owned())),
         (None, false) => Err(ToolError::InvalidArguments("from".to_owned())),
     }
 }
@@ -1548,7 +1316,7 @@ impl Tool for SemanticQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "semantic_query",
-            "Query project symbols, ids, aliases and diagnostics. Items include id, name, aliases, category, address, qualifiedAddress, scope, file, revision, summary, selectors and members (immediate child symbols with their own address). Canvas nodes live in canvas scope: pass canvas to restrict node results to one canvas (global entities and docs remain visible); without canvas, node results from every scope are returned and qualifiedAddress disambiguates canvas:<id>::<id> from another canvas. Pass an item file and revision directly to edit for a unique inline replacement without reading the file first; use read before replacing a whole file. Results are paginated with nextCursor.",
+            "Query project symbols, ids, aliases and diagnostics. Items include id, name, aliases, category, address, qualifiedAddress, scope, file, summary, selectors and members (immediate child symbols with their own address). Canvas nodes live in canvas scope: pass canvas to restrict node results to one canvas (global entities and docs remain visible); without canvas, node results from every scope are returned and qualifiedAddress disambiguates canvas:<id>::<id> from another canvas. Results are paginated with nextCursor.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1569,7 +1337,7 @@ impl Tool for SemanticQueryTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address is the local address that can be used directly as an @{...} reference inside its scope; qualifiedAddress and scope distinguish same-named nodes in different canvases. References resolve upward only: a canvas node can reference global entities and nodes from its own canvas, never a node from another canvas; only text generation node prompts may reference global documents or document sections, while image, video, and audio generation prompts never reference documents. Pass canvas to semantic_query and semantic_rename when working with a canvas node, and promote cross-canvas outputs into an entity variant before referencing them.")
+        .with_guideline("address is the local address that can be used directly as an @{...} reference inside its scope; qualifiedAddress and scope distinguish same-named nodes in different canvases. References resolve upward only: a canvas node can reference global entities and nodes from its own canvas, never a node from another canvas; only text generation node prompts may reference global documents or document sections, while image, video, and audio generation prompts never reference documents. Pass canvas to semantic_query and semantic_rename when working with a canvas node, and promote cross-canvas outputs into an entity variant before referencing them.")
     }
 
     fn execute(
@@ -1591,9 +1359,8 @@ impl Tool for SemanticQueryTool {
             } else {
                 symbol_query(&snapshot, &self.run.epoch, &arguments, offset)?
             };
-            self.run.record_query_evidence(&value);
             let output = ToolOutput::text(value.to_string()).with_details(value);
-            self.run.deduplicated(&call, output)
+            Ok(output)
         })
     }
 }
@@ -1675,17 +1442,13 @@ impl Tool for SemanticCanvasQueryTool {
             }
             let value = json!({
                 "path": path.as_str(),
-                "revision": observed.revision.as_str(),
                 "id": document.id(),
                 "name": document.name(),
                 "canvasId": document.id(),
                 "nodeCount": nodes.len(),
                 "nodes": nodes,
             });
-            self.run.deduplicated(
-                &call,
-                ToolOutput::text(value.to_string()).with_details(value),
-            )
+            Ok(ToolOutput::text(value.to_string()).with_details(value))
         })
     }
 }
@@ -1776,7 +1539,6 @@ impl Tool for ViewReferenceTool {
                 &scope,
                 processed,
             )?;
-            self.run.remember_view_call(&call)?;
             Ok(output)
         })
     }
@@ -1892,7 +1654,6 @@ struct ResolvedReferenceInfo {
     category: String,
     display_name: String,
     source_file: Option<String>,
-    source_revision: Option<String>,
     media_path: WorkspacePath,
     media_type: SemanticMediaType,
     selector: Option<SelectorValue>,
@@ -2125,8 +1886,6 @@ fn resolve_view_reference(
     let definition = resolved.definition();
     let source_file = (!definition.path().is_empty() && definition.path() != media_path.as_str())
         .then(|| definition.path().to_owned());
-    let source_revision =
-        (!definition.revision().is_empty()).then(|| definition.revision().to_owned());
     let resolved_canvas = match resolved.scope() {
         SymbolScope::Canvas(canvas_id) => Some(canvas_id.as_str().to_owned()),
         _ => None,
@@ -2140,7 +1899,6 @@ fn resolve_view_reference(
         category: resolved.category().as_str().to_owned(),
         display_name: resolved.display_name().to_owned(),
         source_file,
-        source_revision,
         media_path,
         media_type,
         selector,
@@ -2631,9 +2389,6 @@ fn success_item_value(
     if let Some(file) = &info.source_file {
         object.insert("sourceFile".to_owned(), json!(file.as_str()));
     }
-    if let Some(revision) = &info.source_revision {
-        object.insert("sourceRevision".to_owned(), json!(revision.as_str()));
-    }
     if let Some(video) = &image.video {
         if let Some(duration_ms) = video.duration_ms {
             object.insert("durationMs".to_owned(), json!(duration_ms));
@@ -2831,9 +2586,6 @@ impl Tool for SemanticCanvasTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
-            if let Some(cached) = self.run.check_deduplicated(&call)? {
-                return Ok(cached);
-            }
             let path = resolve_semantic_canvas(&self.run, &call.arguments, &context.cancel).await?;
             let output = match self.operation {
                 SemanticCanvasOperation::SetViewport => {
@@ -2847,7 +2599,7 @@ impl Tool for SemanticCanvasTool {
                         .await?
                 }
             };
-            self.run.deduplicated(&call, output)
+            Ok(output)
         })
     }
 }
@@ -2973,17 +2725,9 @@ async fn apply_canvas_file_patches(
         path: path.as_str().to_owned(),
         base: observed.bytes.to_vec(),
         observed_revision: observed.revision.as_str().to_owned(),
-        bytes,
+        bytes: bytes.clone(),
     };
-    let handle = run.app_handle()?;
-    let turn = SemanticToolRun::turn_key(context);
-    let output = handle
-        .apply_agent_file_batch(run.epoch.clone(), turn, vec![edit], context.cancel.clone())
-        .await?;
-    if run.refresh_observed(path, &context.cancel).await.is_err() {
-        run.forget(path);
-    }
-    Ok(output)
+    run.apply_change(context, path, edit, bytes).await
 }
 
 async fn set_canvas_viewport(
@@ -3245,7 +2989,6 @@ fn symbol_value(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Value {
         "canonicalAddress": row.address(),
         "qualifiedAddress": row.qualified_address(),
         "file": row.file(),
-        "revision": row.revision(),
         "summary": row.summary(),
         "selectors": symbol_selectors(row.category()),
         "members": members,
@@ -3354,7 +3097,6 @@ fn resolved_value(snapshot: &CoreSemanticSnapshot, resolved: &ResolvedTarget) ->
         "canonicalAddress": resolved.address(),
         "qualifiedAddress": resolved.scope().qualified_address(resolved.address()),
         "file": row.map(|row| row.file()),
-        "revision": row.map(|row| row.revision()),
         "summary": resolved.summary(),
         "description": resolved.description(),
         "selectors": symbol_selectors(resolved.category()),
@@ -3469,7 +3211,6 @@ fn diagnostic_value(snapshot: &SemanticSnapshot, path: &str, diagnostic: &Diagno
     let converted = convert_diagnostic(snapshot, path, diagnostic);
     json!({
         "path": converted.path(),
-        "revision": converted.revision(),
         "line": converted.line(),
         "column": converted.column(),
         "code": converted.code(),
@@ -3539,7 +3280,7 @@ fn mutation_details(
         "snapshotVersion": snapshot.version(),
         "canUndo": receipt.can_undo(),
         "canRedo": receipt.can_redo(),
-        "published": published_files(snapshot, receipt, changed),
+        "published": published_files(receipt, changed),
     });
     let (entries, omitted) = collect_agent_diagnostics(before, snapshot, receipt.paths());
     let diagnostics = entries
@@ -3557,7 +3298,6 @@ fn mutation_details(
 }
 
 fn published_files(
-    snapshot: &SemanticSnapshot,
     receipt: &crate::TransactionReceipt,
     changed: &[WorkspacePath],
 ) -> Vec<Value> {
@@ -3570,15 +3310,7 @@ fn published_files(
     paths.dedup();
     paths
         .into_iter()
-        .map(|path| {
-            let revision = snapshot
-                .text(path.as_str())
-                .map(|text| FileRevision::from_bytes(text.as_bytes()));
-            json!({
-                "path": path.as_str(),
-                "revision": revision.map(|revision| revision.as_str().to_owned()),
-            })
-        })
+        .map(|path| json!({ "path": path.as_str() }))
         .collect()
 }
 
@@ -3624,7 +3356,6 @@ fn relink_candidates(handle: &AppHandle, path: &WorkspacePath) -> Option<Value> 
                 "category": row.category().as_str(),
                 "address": row.address(),
                 "file": row.file(),
-                "revision": row.revision(),
                 "range": [row.definition().start, row.definition().end],
             }));
         }
@@ -3653,7 +3384,6 @@ fn relink_candidates(handle: &AppHandle, path: &WorkspacePath) -> Option<Value> 
                     "category": Value::Null,
                     "address": Value::Null,
                     "file": related_path,
-                    "revision": related.revision(),
                     "range": [related.range().start, related.range().end],
                 }));
             }
@@ -3672,7 +3402,6 @@ fn relink_candidates(handle: &AppHandle, path: &WorkspacePath) -> Option<Value> 
                     json!({
                         "action": action,
                         "path": file.path(),
-                        "revision": file.revision(),
                         "edits": file.edits().iter().map(|edit| json!({
                             "range": [edit.range().start, edit.range().end],
                             "replacement": edit.replacement(),
@@ -3709,7 +3438,6 @@ fn repair_token(
         if semantic.source_revision(path).as_ref() == Some(&evidence.after_revision) {
             return Some(json!({
                 "path": path.as_str(),
-                "revision": evidence.after_revision.as_str(),
             }));
         }
     }
@@ -3732,7 +3460,6 @@ fn augment_repair_token(
     }
     let token = json!({
         "path": path.as_str(),
-        "revision": evidence.after_revision.as_str(),
     });
     match output.details.as_mut() {
         Some(Value::Object(details)) => {
@@ -3743,11 +3470,7 @@ fn augment_repair_token(
         }
     }
     if let Some(ToolContent::Text(text)) = output.content.first_mut() {
-        text.push_str(&format!(
-            "\nrepairLast {} {}",
-            path.as_str(),
-            evidence.after_revision.as_str()
-        ));
+        text.push_str(&format!("\nrepairLast {}", path.as_str()));
     }
     output
 }
@@ -3855,10 +3578,9 @@ fn escape_header_value(value: &str) -> String {
     escaped
 }
 
-fn read_slice_header(path: &str, revision: &str, slice: &ReadSlice) -> String {
+fn read_slice_header(path: &str, slice: &ReadSlice) -> String {
     let path = escape_header_value(path);
-    let revision = escape_header_value(revision);
-    let mut header = format!("path: {path}\nrevision: {revision}\n");
+    let mut header = format!("path: {path}\n");
     if slice.total_lines == 0 {
         header.push_str("lines: 0 of 0\n");
         return header;
@@ -4069,80 +3791,6 @@ fn deny_private_read(path: &WorkspacePath) -> Result<(), ToolError> {
         return Err(ToolError::Denied("protected_path".to_owned()));
     }
     Ok(())
-}
-
-fn deny_reserved_write(path: &WorkspacePath) -> Result<(), ToolError> {
-    let text = path.as_str();
-    if text.is_empty() {
-        return Err(ToolError::InvalidArguments(
-            "path: the project root cannot be written".to_owned(),
-        ));
-    }
-    let segments = text.split('/').collect::<Vec<_>>();
-    let root_reserved = segments.first().is_some_and(|segment| {
-        RESERVED_WRITE_SEGMENTS
-            .iter()
-            .any(|reserved| segment.eq_ignore_ascii_case(reserved))
-    });
-    let private = segments.iter().any(|segment| {
-        PRIVATE_SEGMENTS
-            .iter()
-            .any(|private| segment.eq_ignore_ascii_case(private))
-    });
-    let scoped_results = segments.len() >= 4
-        && segments[0].eq_ignore_ascii_case("canvases")
-        && segments[2].eq_ignore_ascii_case("results");
-    if root_reserved || private || scoped_results {
-        return Err(ToolError::Denied("protected_path".to_owned()));
-    }
-    Ok(())
-}
-
-fn create_collision_output(path: &WorkspacePath, content: Option<FileContent>) -> ToolOutput {
-    let (revision, fragment, truncated) = match content {
-        Some(content) => {
-            let (bytes, revision) = content.into_parts();
-            let (fragment, truncated) = bounded_fragment(&bytes);
-            (Some(revision.as_str().to_owned()), fragment, truncated)
-        }
-        None => (None, String::new(), false),
-    };
-    let mut summary = format!(
-        "Revision conflict for {}: the path already exists.",
-        path.as_str()
-    );
-    if let Some(revision) = &revision {
-        summary.push_str(&format!(" Current revision {revision}."));
-    }
-    summary.push_str(" Read the file before replacing it.");
-    if !fragment.is_empty() {
-        summary.push_str("\nCurrent content:\n");
-        summary.push_str(&fragment);
-    }
-    ToolOutput::failure(summary).with_details(json!({
-        "status": "conflict",
-        "code": "project_model.revision_conflict",
-        "path": path.as_str(),
-        "revision": revision,
-        "ranges": [],
-        "fragment": {
-            "text": fragment,
-            "truncated": truncated,
-        },
-        "readHint": format!("Read {} again before retrying.", path.as_str()),
-    }))
-}
-
-fn bounded_fragment(bytes: &[u8]) -> (String, bool) {
-    let text = String::from_utf8_lossy(bytes);
-    if text.len() <= MAX_CONFLICT_FRAGMENT_BYTES {
-        return (text.into_owned(), false);
-    }
-    let mut end = MAX_CONFLICT_FRAGMENT_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_owned(), true)
 }
 
 fn workspace_tool_error(error: WorkspaceError) -> ToolError {
@@ -4372,7 +4020,7 @@ mod tests {
         assert_eq!(slice.total_lines, 3);
         assert_eq!(slice.next_offset, Some(3));
         assert!(slice.truncated);
-        let header = read_slice_header("docs/x.md", "rev", &slice);
+        let header = read_slice_header("docs/x.md", &slice);
         assert!(header.contains("path: docs/x.md"));
         assert!(header.contains("lines: 2-2 of 3"));
         assert!(header.contains("offset=3"));
@@ -4380,12 +4028,12 @@ mod tests {
         assert_eq!(empty.text, "");
         assert_eq!(empty.total_lines, 0);
         assert!(!empty.truncated);
-        assert!(read_slice_header("docs/x.md", "rev", &empty).contains("lines: 0 of 0"));
+        assert!(read_slice_header("docs/x.md", &empty).contains("lines: 0 of 0"));
         let past = slice_lines("a\nb\n", 5, None);
         assert_eq!(past.text, "");
         assert_eq!(past.first_line, 6);
         assert_eq!(past.next_offset, None);
-        assert!(read_slice_header("docs/x.md", "rev", &past).contains("past the end"));
+        assert!(read_slice_header("docs/x.md", &past).contains("past the end"));
     }
 
     #[test]
@@ -4400,7 +4048,7 @@ mod tests {
         assert_eq!(slice.next_offset, Some(2));
         assert_eq!(slice.oversized_line, None);
         assert!(slice.truncated);
-        let header = read_slice_header("docs/x.md", "rev", &slice);
+        let header = read_slice_header("docs/x.md", &slice);
         assert!(header.contains("lines: 1-1 of 3"));
         assert!(header.contains("continue with offset=2"));
 
@@ -4411,7 +4059,7 @@ mod tests {
         assert_eq!(slice.last_line, 1);
         assert_eq!(slice.next_offset, None);
         assert_eq!(slice.oversized_line, Some(2));
-        let header = read_slice_header("docs/x.md", "rev", &slice);
+        let header = read_slice_header("docs/x.md", &slice);
         assert!(header.contains("truncated"));
         assert!(header.contains("line 2 exceeds"));
         assert!(!header.contains("continue with offset"));
@@ -4421,7 +4069,7 @@ mod tests {
         assert_eq!(slice.last_line, 0);
         assert_eq!(slice.next_offset, None);
         assert_eq!(slice.oversized_line, Some(1));
-        let header = read_slice_header("docs/x.md", "rev", &slice);
+        let header = read_slice_header("docs/x.md", &slice);
         assert!(header.contains("lines: 0 of 1"));
         assert!(header.contains("line 1 exceeds"));
     }
@@ -4429,14 +4077,14 @@ mod tests {
     #[test]
     fn read_slice_header_escapes_path_line_breaks() {
         let slice = slice_lines("a\n", 0, None);
-        let header = read_slice_header("docs/evil\nrevision: forged.md", "real", &slice);
-        assert!(header.contains("path: docs/evil\\nrevision: forged.md"));
+        let header = read_slice_header("docs/evil\nlines: forged.md", &slice);
+        assert!(header.contains("path: docs/evil\\nlines: forged.md"));
         assert_eq!(
             header
                 .lines()
-                .filter(|line| line.starts_with("revision: "))
+                .filter(|line| line.starts_with("lines: "))
                 .collect::<Vec<_>>(),
-            vec!["revision: real"]
+            vec!["lines: 1-1 of 1"]
         );
     }
 
@@ -4463,7 +4111,6 @@ mod tests {
         assert_eq!(value["address"], "hero/lit#desc");
         assert_eq!(value["canonicalAddress"], "hero/lit");
         assert_eq!(value["file"], "entities/hero.xml");
-        assert_eq!(value["revision"], revision);
         let members = value["members"].as_array().expect("members");
         assert!(
             members.is_empty(),
@@ -4494,7 +4141,7 @@ mod tests {
                 .with_file(parse_source_in_scope(
                     SourceFile::new(
                         "entities/alice.xml".to_owned(),
-                        entity_revision.clone(),
+                        entity_revision,
                         Arc::from(entity.as_bytes()),
                     ),
                     None,
@@ -4537,12 +4184,12 @@ mod tests {
                     scope.clone(),
                 )),
         );
-        (snapshot, scope, entity_revision)
+        (snapshot, scope)
     }
 
     #[test]
     fn view_reference_resolves_entity_variant_outputs_markers_and_imports() {
-        let (snapshot, scope, entity_revision) = view_reference_snapshot();
+        let (snapshot, scope) = view_reference_snapshot();
         let entity = resolve_view_reference(
             &snapshot,
             &SymbolScope::Global,
@@ -4560,10 +4207,6 @@ mod tests {
         assert_eq!(
             entity.source_file.as_deref(),
             Some("entities/alice.xml")
-        );
-        assert_eq!(
-            entity.source_revision.as_deref(),
-            Some(entity_revision.as_str())
         );
 
         let local = resolve_view_reference(
@@ -4656,7 +4299,7 @@ mod tests {
 
     #[test]
     fn view_reference_rejects_bad_addresses_private_paths_and_unscoped_nodes() {
-        let (snapshot, scope, _) = view_reference_snapshot();
+        let (snapshot, scope) = view_reference_snapshot();
         let braced = resolve_view_reference(
             &snapshot,
             &SymbolScope::Global,
@@ -4735,7 +4378,6 @@ mod tests {
             category: "generation_node".to_owned(),
             display_name: "Shot 7".to_owned(),
             source_file: Some("canvases/episode01/nodes/shot07.xml".to_owned()),
-            source_revision: Some("rev".to_owned()),
             media_path: WorkspacePath::parse("media/outputs/shot07.mp4").expect("media path"),
             media_type: SemanticMediaType::Video,
             selector: Some(SelectorValue::Frame(project_model::FrameIndex::new(0))),

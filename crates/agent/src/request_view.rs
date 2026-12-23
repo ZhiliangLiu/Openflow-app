@@ -3913,7 +3913,7 @@ mod tests {
             .unwrap_err();
             assert!(matches!(error, ParamError::Invalid(_)));
             assert!(matches!(
-                validate_plugin_parameters(&descriptors, &plugins[0]),
+                validate_plugin_parameters(&descriptors, &plugins),
                 Err(ParamError::Invalid(_))
             ));
         }

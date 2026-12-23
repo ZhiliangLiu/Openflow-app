@@ -375,8 +375,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "legacy/Canvas.json",
-                "content": "{}",
-                "expectedRevision": null
+                "content": "{}"
             }),
         ),
         sse_tool_call_response(
@@ -384,8 +383,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "media/imports/agents.md",
-                "sourcePath": "legacy/.agent/AGENTS.md",
-                "expectedRevision": null
+                "sourcePath": "legacy/.agent/AGENTS.md"
             }),
         ),
         sse_tool_call_response(
@@ -393,8 +391,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "entities/linxiao.xml",
-                "content": ENTITY,
-                "expectedRevision": null
+                "content": ENTITY
             }),
         ),
         sse_tool_call_response(
@@ -402,8 +399,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "media/imports/portrait.png",
-                "sourcePath": "legacy/assets/image-node/portrait.png",
-                "expectedRevision": null
+                "sourcePath": "legacy/assets/image-node/portrait.png"
             }),
         ),
         sse_tool_call_response(
@@ -411,8 +407,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "media/imports/adopted.png",
-                "sourcePath": "legacy/assets/image-node/adopted.png",
-                "expectedRevision": null
+                "sourcePath": "legacy/assets/image-node/adopted.png"
             }),
         ),
         sse_tool_call_response(
@@ -420,8 +415,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "canvases/main/nodes/scene-01.xml",
-                "content": NODE,
-                "expectedRevision": null
+                "content": NODE
             }),
         ),
         sse_tool_call_response(
@@ -429,8 +423,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "canvases/main/nodes/rainy-night-inn.xml",
-                "content": IMAGE_NODE,
-                "expectedRevision": null
+                "content": IMAGE_NODE
             }),
         ),
         sse_tool_call_response(
@@ -438,8 +431,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "docs/opening.md",
-                "content": DOC,
-                "expectedRevision": null
+                "content": DOC
             }),
         ),
         sse_tool_call_response(
@@ -447,8 +439,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "canvases/main/canvas.json",
-                "content": CANVAS,
-                "expectedRevision": null
+                "content": CANVAS
             }),
         ),
         sse_tool_call_response(
@@ -456,8 +447,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "write",
             json!({
                 "path": "media/imports/opening.md",
-                "sourcePath": "legacy/assets/text-node/output.md",
-                "expectedRevision": null
+                "sourcePath": "legacy/assets/text-node/output.md"
             }),
         ),
         sse_text_response(
@@ -558,7 +548,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     assert!(
         requests
             .iter()
-            .any(|request| request.contains("agent.migration_source_read_only"))
+            .any(|request| request.contains("protected_path"))
     );
     assert!(
         requests

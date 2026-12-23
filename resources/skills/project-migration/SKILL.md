@@ -42,7 +42,7 @@ In-app migration sessions are sandboxed to the new project and `legacy/` and can
 
 ## Media and adopted outputs
 
-To import one validated legacy binary, call `write` with `path` under `media/imports/` (for example `media/imports/portrait.png`), `sourcePath` under `legacy/assets/` or `legacy/media/` (for example `legacy/assets/node-1/portrait.png`), and `expectedRevision: null`. `write` with `sourcePath` reads only from `legacy/assets/` or `legacy/media/` and writes only under `media/imports/`; the app populates `media/outputs/` itself when applying `adoptedOutputs`.
+To import one validated legacy binary, call `write` with `path` under `media/imports/` (for example `media/imports/portrait.png`) and `sourcePath` under `legacy/assets/` or `legacy/media/` (for example `legacy/assets/node-1/portrait.png`). `write` with `sourcePath` reads only from `legacy/assets/` or `legacy/media/` and writes only under `media/imports/`; the app populates `media/outputs/` itself when applying `adoptedOutputs`.
 
 The app creates the target through its import transaction; an existing target returns a collision, so choose a unique safe name and record the mapping. Do not import unreadable files, files outside `legacy/assets/` or `legacy/media/`, or content the new project will not reference. Every referenced media path must resolve under `media/imports/` or, for adopted outputs after the app applies the block, `media/outputs/`.
 

@@ -28,6 +28,7 @@ use crate::adapters::run_admission::RunRegistry;
 use crate::adapters::semantic_tools::{AGENT_PATH_HINT, normalize_agent_path, scope_violation_hint};
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
+is_reserved_agent_path,
 };
 use crate::{AppError, AppHandle, Shared, StateMutex};
 
@@ -108,10 +109,19 @@ impl AppHandle {
             .semantic_workspace()
             .map(|(workspace, _)| workspace)
             .map_err(|error| agent_tool_error(&error))?;
+        let created = patches
+            .iter()
+            .filter_map(|patch| match patch {
+                ProjectPatch::AgentCreate { path, .. } | ProjectPatch::AgentMove { to: path, .. } => {
+                    Some(path.clone())
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
         let transaction = ProjectTransaction::new(epoch).with_patches(patches);
         match self.commit_agent_edit(turn, transaction, cancel).await {
             Ok((receipt, snapshot)) => {
-                self.agent_batch_output(&workspace, &receipt, &before, &snapshot)
+                self.agent_batch_output(&workspace, &receipt, &created, &before, &snapshot)
                     .await
             }
             Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
@@ -130,6 +140,7 @@ impl AppHandle {
         &self,
         workspace: &Workspace,
         receipt: &crate::project_transaction::TransactionReceipt,
+        created: &HashSet<WorkspacePath>,
         before: &crate::semantic::SemanticSnapshot,
         snapshot: &crate::semantic::SemanticSnapshot,
     ) -> Result<ToolOutput, ToolError> {
@@ -140,31 +151,19 @@ impl AppHandle {
         let mut files = Vec::with_capacity(receipt.paths().len());
         let mut text = Vec::new();
         for path in receipt.paths() {
-            let content = match workspace.read(path, &cancel).await {
-                Ok(content) => Some(content),
-                Err(WorkspaceError::NotFound) => None,
+            let exists = match workspace.stat(path).await {
+                Ok(info) => info.is_some(),
+                Err(WorkspaceError::NotFound) => false,
                 Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
                 Err(error) => return Err(agent_workspace_tool_error(error)),
             };
-            match content {
-                Some(content) => {
-                    let (_, revision) = content.into_parts();
-                    files.push(json!({
-                        "path": path.as_str(),
-                        "revision": revision.as_str(),
-                        "deleted": false,
-                    }));
-                    text.push(format!("{} {}", path.as_str(), revision.as_str()));
-                }
-                None => {
-                    files.push(json!({
-                        "path": path.as_str(),
-                        "revision": Value::Null,
-                        "deleted": true,
-                    }));
-                    text.push(format!("{} deleted", path.as_str()));
-                }
-            }
+            files.push(json!({ "path": path.as_str(), "deleted": !exists }));
+            let change = match (exists, created.contains(path)) {
+                (true, true) => "created",
+                (true, false) => "updated",
+                (false, _) => "deleted",
+            };
+            text.push(format!("{} {change}", path.as_str()));
         }
         let (entries, omitted) = collect_agent_diagnostics(before, snapshot, receipt.paths());
         let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
@@ -280,36 +279,16 @@ fn agent_workspace_path(text: &str, project_root: &Path) -> Result<WorkspacePath
         .map_err(|_| ToolError::InvalidArguments(AGENT_PATH_HINT.to_owned()))
 }
 
-fn ensure_agent_patch_path(
-    text: &str,
-    project_root: &Path,
-    protected_canvases: &HashSet<String>,
-) -> Result<WorkspacePath, AgentError> {
+fn ensure_agent_patch_path(text: &str, project_root: &Path) -> Result<WorkspacePath, AgentError> {
     let path = normalize_agent_path(text, project_root)
         .map_err(|_| AgentError::InvalidCommand(AGENT_PATH_HINT.to_owned()))?;
-    if is_protected_agent_path(path.as_str(), protected_canvases) {
+    if is_reserved_agent_path(&path) {
         return Err(AgentError::InvalidCommand(format!(
             "protected_path: {}",
             path.as_str()
         )));
     }
     Ok(path)
-}
-
-fn deny_protected_agent_edits(
-    edits: &[WorkspaceFileEdit],
-    project_root: &Path,
-    protected_canvases: &HashSet<String>,
-) -> Result<(), ToolError> {
-    for edit in edits {
-        for text in std::iter::once(edit.path()).chain(edit.source_path()) {
-            let path = agent_workspace_path(text, project_root)?;
-            if is_protected_agent_path(path.as_str(), protected_canvases) {
-                return Err(ToolError::Failed("project_model.protected_path".to_owned()));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn agent_revision(base: &[u8], observed: &str) -> Result<FileRevision, ToolError> {
@@ -403,14 +382,9 @@ fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
     let (fragment, truncated) =
         bound_agent_text(conflict.fragment(), MAXIMUM_CONFLICT_FRAGMENT_BYTES);
     let path = conflict.path().as_str().to_owned();
-    let revision = conflict
-        .revision()
-        .map(|revision| revision.as_str().to_owned());
-    let mut summary = format!("Revision conflict for {path}.");
-    if let Some(revision) = &revision {
-        summary.push_str(&format!(" Current revision {revision}."));
-    }
-    summary.push_str(" Re-read the file before retrying.");
+    let mut summary = format!(
+        "Edit conflict: {path} changed since you last read it. Read it again before retrying."
+    );
     if !text_ranges.is_empty() {
         summary.push_str(&format!(" Conflicting ranges: {}.", text_ranges.join(", ")));
     }
@@ -422,7 +396,6 @@ fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
         "status": "conflict",
         "code": "project_model.revision_conflict",
         "path": path,
-        "revision": revision,
         "ranges": ranges,
         "fragment": {
             "text": fragment,
@@ -735,13 +708,12 @@ impl ProjectExecutionHost {
         if !project_is_semantic(&handle) {
             return Ok(None);
         }
-        let protected_canvases = collect_canvas_paths(&workspace, cancel).await?;
         for text in checked_paths {
-            ensure_agent_patch_path(&text, root.path(), &protected_canvases)?;
+            ensure_agent_patch_path(&text, root.path())?;
         }
         let mut normalized = Vec::with_capacity(read_paths.len());
         for text in read_paths {
-            let path = ensure_agent_patch_path(&text, root.path(), &protected_canvases)?;
+            let path = ensure_agent_patch_path(&text, root.path())?;
             normalized.push((text, path));
         }
         let mut snapshots = Vec::with_capacity(normalized.len());
@@ -845,14 +817,9 @@ impl ExecutionHost for ProjectExecutionHost {
             if context.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            let (handle, _, _, workspace) = self
+            let (handle, _, _, _) = self
                 .resolve_project(&request.workspace)
                 .map_err(ToolError::from)?;
-            let project_root = handle.agent_project_root()?;
-            let protected_canvases = collect_canvas_paths(&workspace, &context.cancel)
-                .await
-                .map_err(ToolError::from)?;
-            deny_protected_agent_edits(&changes, &project_root, &protected_canvases)?;
             let epoch = handle
                 .semantic_project()
                 .map_err(|_| {
@@ -1431,52 +1398,6 @@ mod tests {
             .expect("create file");
     }
 
-    #[test]
-    fn protected_agent_edits_are_checked_after_path_normalization() {
-        let temp = tempfile::tempdir().expect("temp");
-        let root = temp.path().join("project");
-        std::fs::create_dir_all(root.join("canvases/main")).expect("canvases");
-        std::fs::write(root.join("canvases/main/canvas.json"), "{}").expect("canvas");
-        let root = std::fs::canonicalize(&root).expect("canonical root");
-        let protected_canvases = HashSet::from(["canvases/main/canvas.json".to_owned()]);
-        let absolute = root.join("canvases/main/canvas.json");
-        let manifest = root.join("openflow.toml");
-        for path in [
-            "canvases/main/canvas.json",
-            "./canvases/main/canvas.json",
-            absolute.to_str().expect("path"),
-            "openflow.toml",
-            "./openflow.toml",
-            manifest.to_str().expect("path"),
-            ".agent/session.jsonl",
-            "sub/.agent/session.jsonl",
-            "sub/.OPENFLOW/cache.json",
-            "a/.Git/config",
-            "legacy/notes.txt",
-            "LEGACY/notes.txt",
-            "results/cover.xml",
-        ] {
-            let edits = vec![WorkspaceFileEdit::Create {
-                path: path.to_owned(),
-                bytes: Vec::new(),
-            }];
-            assert_eq!(
-                deny_protected_agent_edits(&edits, &root, &protected_canvases),
-                Err(ToolError::Failed("project_model.protected_path".to_owned())),
-                "{path}"
-            );
-        }
-        let missing = root.join("notes.txt");
-        let allowed = vec![WorkspaceFileEdit::Create {
-            path: missing.to_str().expect("path").to_owned(),
-            bytes: Vec::new(),
-        }];
-        assert_eq!(
-            deny_protected_agent_edits(&allowed, &root, &protected_canvases),
-            Ok(())
-        );
-    }
-
     #[tokio::test]
     async fn agent_batch_writer_publishes_and_rejects_atomically() {
         let temp = tempfile::tempdir().expect("temp");
@@ -1728,8 +1649,6 @@ mod tests {
             "legacy/notes.txt",
             "LEGACY/notes.txt",
             "results/cover.xml",
-            "openflow.toml",
-            "canvases/main/canvas.json",
         ] {
             let error = host
                 .check_managed_paths(
@@ -1787,15 +1706,5 @@ mod tests {
         assert!(found.contains("canvases/MainScene.JSON"));
         assert!(is_protected_agent_path("canvases/MainScene.JSON", &found));
         assert!(is_protected_agent_path("canvases/mainscene.json", &found));
-        for candidate in ["canvases/MainScene.JSON", "canvases/mainscene.json"] {
-            let edits = vec![WorkspaceFileEdit::Create {
-                path: candidate.to_owned(),
-                bytes: Vec::new(),
-            }];
-            assert_eq!(
-                deny_protected_agent_edits(&edits, &root, &found),
-                Err(ToolError::Failed("project_model.protected_path".to_owned()))
-            );
-        }
     }
 }
