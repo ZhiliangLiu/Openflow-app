@@ -33,6 +33,9 @@ impl AssistantCommandRegistry {
                 continue;
             };
             for command in snapshot.contributions.commands() {
+                if !snapshot.content_allows_command(command.name()) {
+                    continue;
+                }
                 let label = handle.0.plugins.assistant_plugin_text(
                     &snapshot.plugin_id,
                     &locale,
@@ -77,6 +80,7 @@ impl AssistantCommandRegistry {
                     .switches
                     .enabled(AssistantContribution::Commands)
                     && snapshot.short_name.as_deref() == Some(short_name)
+                    && snapshot.content_allows_command(name)
                     && snapshot
                         .contributions
                         .commands()
@@ -152,6 +156,7 @@ impl AppHandle {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
+    use crate::plugin_assistant::app_tests::{manifest, v1_4_package};
     use crate::test_support::TestAppHarness;
     use plugins::test_support::{interactive_v1_4_minimal, interactive_v1_4_package};
 
@@ -311,6 +316,71 @@ mod tests {
             .await
             .expect_err("hidden command");
         assert!(matches!(hidden, AssistantCommandError::Unavailable));
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn commands_respect_content_selection_for_listing_and_invocation() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let manifest_toml = manifest(
+            "example.selection-commands",
+            "Selection Commands Plugin",
+            "1.0.0",
+            "assistant_commands = true\n",
+            "short_name = \"helper\"\n\n[[contributions.assistant.commands]]\nname = \"mode\"\nlabel_key = \"commands.mode.label\"\ndescription_key = \"commands.mode.description\"\n\n[[contributions.assistant.commands]]\nname = \"other\"\nlabel_key = \"commands.mode.label\"\ndescription_key = \"commands.mode.description\"\n",
+        );
+        let installed = harness
+            .install_plugin_package(v1_4_package(&manifest_toml, &[]))
+            .await
+            .expect("install");
+        let plugin = installed.plugin().clone();
+        let commands = handle.assistant_commands();
+        assert_eq!(commands.len(), 2);
+        assert!(commands.iter().any(|command| command.name() == "mode"));
+        assert!(commands.iter().any(|command| command.name() == "other"));
+        let default_mode = handle
+            .run_assistant_command("session-1", "helper", "mode", "")
+            .await
+            .expect("default mode");
+        assert_eq!(
+            default_mode,
+            AssistantCommandResult::Toast("done".to_owned())
+        );
+        let default_other = handle
+            .run_assistant_command("session-1", "helper", "other", "")
+            .await
+            .expect("default other");
+        assert_eq!(
+            default_other,
+            AssistantCommandResult::Toast("done".to_owned())
+        );
+
+        handle
+            .0
+            .plugins
+            .state_mut()
+            .plugins
+            .get_mut(&plugin)
+            .expect("plugin")
+            .content_selection = Some(plugins::ContentSelection {
+                commands: vec!["mode".to_owned()],
+                ..Default::default()
+            });
+
+        let commands = handle.assistant_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].name(), "mode");
+        let selected = handle
+            .run_assistant_command("session-1", "helper", "mode", "")
+            .await
+            .expect("selected mode");
+        assert_eq!(selected, AssistantCommandResult::Toast("done".to_owned()));
+        let disabled = handle
+            .run_assistant_command("session-1", "helper", "other", "")
+            .await
+            .expect_err("disabled command");
+        assert!(matches!(disabled, AssistantCommandError::Unavailable));
         harness.shutdown().await.expect("shutdown");
     }
 }
