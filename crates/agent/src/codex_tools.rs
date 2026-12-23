@@ -1171,7 +1171,6 @@ pub(crate) enum PluginToolApprovalOutcome {
     ForegroundRequired,
 }
 
-// Plugin writes run outside the host sandbox, so no approval policy, not even full access, skips the prompt.
 pub(crate) fn plugin_tool_approval(
     access: ToolAccess,
     _policy: AgentApprovalPolicy,

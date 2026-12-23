@@ -909,7 +909,7 @@ fn run_bar_pauses_a_multi_layer_plan_by_default(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
-    let provider = install_text_provider(&harness, &runtime, 2);
+    let provider = install_text_provider(&harness, &runtime, 3);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     write_text_node(&handle, &runtime);
@@ -963,6 +963,23 @@ fn run_bar_pauses_a_multi_layer_plan_by_default(cx: &mut TestAppContext) {
         provider.recorded_requests().len(),
         1,
         "the next layer is not submitted while its upstream output is not adopted"
+    );
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.plan(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            assert_eq!(bar.plan_view().expect("replanned view").layers.len(), 2);
+            bar.set_pause_after_each_layer(false, cx);
+            bar.start_from_plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Finished);
+    window.update(|_, cx| {
+        assert_eq!(bar.read(cx).last_mode(), app::CascadeMode::Automatic);
+    });
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_ok(),
+        "a run without the pause adopts the upstream output"
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

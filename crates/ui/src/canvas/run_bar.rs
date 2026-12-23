@@ -620,7 +620,6 @@ impl RunBar {
     }
 
     pub fn start_from_plan(&mut self, cx: &mut Context<Self>) {
-        // The pause option is only offered for multi-layer plans, so it must not gate a single layer.
         let multi_layer = self.plan.as_ref().is_some_and(RunBarPlan::is_multi_layer);
         let mode = if multi_layer && self.pause_after_each_layer {
             app::CascadeMode::StepWithGate
