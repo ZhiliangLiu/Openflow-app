@@ -15,7 +15,7 @@ The agent's **runtime**: sessions, context, model stream consumption, tool orche
 - **Commands and patches**: `exec_command` and `write_stdin` run commands inside the macOS Seatbelt sandbox, and `apply_patch` modifies workspace files through the `WorkspaceFiles` port. Only a command that leaves the sandbox asks the user.
 - **Message queue**: new messages received during a run are divided into "steer" and "followUp" and can be edited, taken back and reassigned. The queue is held by the Openflow layer and delivered at Codex's turn injection points.
 - **Plan mode, goal mode**: plan mode explores read-only and submits a plan; goal mode advances round by round until completion, pause or blockage.
-- **Subagents and teams**: Codex multi-agent v2 spawn, messaging, waiting and interruption; team members map to agent roles; reports, peer messages, remote teams.
+- **Subagents and teams**: Codex multi-agent v2 spawn, messaging, waiting and interruption; team members map to agent roles; reports and peer messages.
 - **Automation**: scheduled tasks (once, interval, daily, weekly), claim-based deduplication, run records.
 - **Run assembly**: each run obtains tools, resolves the model and obtains the execution environment by scope; all through ports.
 - **Events**: emit a unified event stream for `ui` to render.
@@ -38,8 +38,8 @@ Paths are relative to the repository root; view them with `git show master:<path
 | `apps/server/src/utils/personalization.ts` (`readDocument`, `saveDocument`, `isMemoryEnabled`), `apps/server/src/agent/runtime/resources.ts` (`createAgentResources`) | Global instructions and long-term memory; the workspace root `AGENTS.md` (root directory only, no scanning into parent directories, treated as empty when missing, errors reported on read failure); the `agentSystemPrompt` setting as the default system prompt | data root path, default toggle, content revisions and prompt injection, `AGENTS.md` read rules, `agentSystemPrompt` | JS SDK resource hooks |
 | `apps/server/src/utils/singleAgent/`, `apps/server/src/routes/singleAgent/` (`create`, `run`, `control`, `answer`, `toolResult`) | Temporary conversations: in-memory sessions, client tool callbacks, `pause`/`resume`/`stop`/`close`, answering questions, one run at a time (409), a private directory created for the session under the data directory when no directory is specified and deleted on close; `create` accepts at most 128 `tools`, `systemPrompt` at most 100 000 characters, and client tool parameter schemas at most 100 KB; `run` accepts at most 16 images, 10 MiB each and 64 MiB total, with compaction off by default | all semantics | the HTTP route shell, multi-tenancy |
 | `apps/server/src/agent/tools/index.ts` (`createAgentTools`), `apps/server/src/agent/tools/memory.ts`, `packages/tools/` | Built-in tool registration, parameters and execution modes | tool names, descriptions, parameter schemas and parallel or sequential semantics; canvas, workspace, assets, browser and transcoding are injected by `app` | the TS plugin loading mechanism |
-| `apps/server/src/agent/skills/index.ts` (`loadAgentSkills`), `apps/server/src/utils/skills/files.ts` (`locate`), `apps/server/src/utils/teams/files.ts`, `apps/server/src/agent/teams/index.ts`, `apps/server/src/agent/teams/remote.ts`, `packages/teams/storyboardTeam/team.json`, `packages/skills/canvas/SKILL.md` | Reading `SKILL.md`, `team.json` (`name`, `displayName`, `description`, `version`, `entry`, `members.<name>.{description, instructions, delegates, tools, skills, knowledge}`, team-private `tools`), `members/*.md`, `knowledge/`; the three in-team tools `teamResources`, `delegate`, `requestInput`; the `/skill:<name>` command | old team and skill files, member tool and resource references | remote team transport belongs to `connectors`; this module only defines the port |
-| `apps/server/src/agent/a2a/index.ts`, `apps/server/src/agent/bridge/canvas.ts` (`createCanvasContext`), `apps/server/src/agent/bridge/question.ts` (`createQuestionContext`, `answerQuestion`) | A2A egress, canvas and question callbacks | tools ask questions, the host passes them to the interface and returns answers to the original tool | the HTTP bridge |
+| `apps/server/src/agent/skills/index.ts` (`loadAgentSkills`), `apps/server/src/utils/skills/files.ts` (`locate`), `apps/server/src/utils/teams/files.ts`, `apps/server/src/agent/teams/index.ts`, `apps/server/src/agent/teams/remote.ts`, `packages/teams/storyboardTeam/team.json`, `packages/skills/canvas/SKILL.md` | Reading `SKILL.md`, `team.json` (`name`, `displayName`, `description`, `version`, `entry`, `members.<name>.{description, instructions, delegates, tools, skills, knowledge}`, team-private `tools`), `members/*.md`, `knowledge/`; the three in-team tools `teamResources`, `delegate`, `requestInput`; the `/skill:<name>` command | old team and skill files, member tool and resource references | remote teams |
+| `apps/server/src/agent/a2a/index.ts`, `apps/server/src/agent/bridge/canvas.ts` (`createCanvasContext`), `apps/server/src/agent/bridge/question.ts` (`createQuestionContext`, `answerQuestion`) | Canvas and question callbacks | tools ask questions, the host passes them to the interface and returns answers to the original tool | the HTTP bridge and A2A |
 | `apps/web/src/components/agent/replyStream.ts`, `apps/web/src/lib/agentControl.ts` | Frontend stream event consumption and stop requests | event fields, content increments and cancellation timing as a reference for `app` and `ui` | the web interface implementation |
 
 ## Codex source
@@ -58,7 +58,7 @@ Paths are relative to the repository root; view them with `git show master:<path
 - **Does not touch the canvas, files, assets or the browser**: those capabilities are registered by `app` as `Tool` implementations and injected; this module does not know the canvas exists. The scope of child processes started by the command tool and of files `apply_patch` can write is bounded by the workspace root and protected paths given by `ExecutionHost`.
 - **The host manages the disk**. Session and automation bytes are handed to `app` through `SessionStore` and `AutomationStore` respectively, and patch writes go through `WorkspaceFiles`, all persisted by `app` through `workspace`. Commands inside the sandbox writing to the project directory is the exception defined in [command execution and sandbox](#command-execution-and-sandbox).
 - **Does not render or produce interface copy**: events and errors have only stable codes, and `ui` localizes them. The system prompt is for the model, not interface copy, and stays in this module.
-- **Does not implement MCP, A2A or browser protocols**: those live in `connectors` and become tools through `app`.
+- **Does not implement MCP or browser protocols**: those live in `connectors` and become tools through `app`.
 - **The session format is an Openflow record log**: Codex's rollout and state database are not used (both drag in accounts, thread history modes and SQLite), and `ResponseItem` is the subset of the message objects Openflow defines.
 - **Does not implement command sandboxes for Linux or Windows**: these two platforms do not register the command tools.
 - **Does not do accounts or billing**.
@@ -97,7 +97,6 @@ AutomationStore port (exclusive scheduling and persistent claims within the same
 ModelResolver port (resolve provider, model and tier into ModelSelection)
 ToolProvider port (provide host tools per run scope)
 ExecutionHost port (workspace root, protected paths, `WorkspaceFiles`)
-RemoteTeamPort port (outbound calls to remote teams)
 ```
 
 Division of labor between the Openflow layer and the Codex layer: the Openflow layer decides "who may run, with which model, with which tools, writing to which file", and the Codex layer decides "how to loop within one turn". The Codex layer reads no settings and accesses no disk or network directly; all external capabilities go through the ports and adapters above.
@@ -287,7 +286,7 @@ Decisions are stored as the `openflowPromptDecision` custom record with `data: {
 
 Subagents use the multi-agent v2 tool set: `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent` and `list_agents`, seven tools in total, and lifecycle, mailbox, spawn count and depth limits are decided by Openflow's AgentControl implementation, keeping the old defaults. Openflow adds these conventions:
 
-- `spawn_agent` may take `team`: when omitted, create a general subagent that can continue the conversation; when a local team is specified, run as that team's entry member role; when a remote team is specified, call through `RemoteTeamPort`, and `taskId` and `contextId` are valid only for remote teams and are used to continue a task waiting for supplementary input.
+- `spawn_agent` may take `team`: when omitted, create a general subagent that can continue the conversation; when a team is specified, run as that team's entry member role.
 - Subagent states are projected to the interface as `running`, `completed`, `error`, `limited`, `cancelled`, `inputRequired`. When a child session has a pending question, the parent run reports that subagent as `inputRequired` and pauses the rest of the batch.
 - A child session is an independent session file: the parent session records `openflowSubAgent` and the child session records `openflowSubAgentInfo`. Mailbox messages are written into the target session: one `AgentMessage` `item` plus `openflowPeerMessage` (`fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`), where `startsTurn` is true when the recipient should start a turn.
 - A subagent's `Child`-scope tools include `report`: submit a report to the parent session, written as `subAgentReport`, with results and usage merged once per run ID.
@@ -521,25 +520,6 @@ pub struct ToolRequest {
 
 #[non_exhaustive]
 pub enum ToolScope { Main, Child, Scheduled, PromptHelp }
-
-pub trait RemoteTeamPort: Send + Sync {
-    fn send<'a>(&'a self, request: RemoteTeamRequest, cancel: CancellationToken)
-        -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>>;
-}
-
-pub struct RemoteTeamRequest {
-    pub team: String,
-    pub message: String,
-    pub task_id: Option<String>,
-    pub context_id: Option<String>,
-}
-
-#[non_exhaustive]
-pub enum RemoteTeamReply {
-    Completed { text: String, usage: Option<providers::TokenUsage> },
-    InputRequired { task_id: String, context_id: Option<String>, question: String },
-    Failed { code: String },
-}
 
 pub trait Clock: Send + Sync {
     fn wall_time_ms(&self) -> i64;
@@ -784,7 +764,7 @@ pub struct ExecutionEnvironment {
 | `QuestionRequest`, `QuestionAnswer` | The request carries ownership, the wait deadline and the form or plan content. The host accepts only the user answer corresponding to the current request. Cancellation or timeout clears the pending item, and a late answer returns invalid. |
 | `InternalRun` | Contains the run ID, authorized workspace and session, source and source-correlation ID. The source distinguishes a sub-run's parent run from a scheduling claim. `RunAdmission` confirms the binding after registering the terminal-state observer and must not wait for the terminal state during binding. A failed binding has its partial registration revoked by the host. |
 | `PromptResources`, `TeamDefinition`, `Clock` | Resources contain the authorized instructions, skills and memory text. A team contains member roles and readable knowledge material. `Clock` provides wall time and cancellable interval waiting separately, and callers check cancellation and expiry after waiting. |
-| `AgentDependencies` | Register the model stream, model resolution, sessions, attachments, resources, tool provider, team catalog, remote teams, host environment, host interaction, automation store and clock according to the ports needed. Use shareable trait objects. |
+| `AgentDependencies` | Register the model stream, model resolution, sessions, attachments, resources, tool provider, team catalog, host environment, host interaction, automation store and clock according to the ports needed. Use shareable trait objects. |
 | `HostEnvironment`, `PromptResources` | `HostEnvironment` gives the process-level default platform, time zone and system prompt (from the `agentSystemPrompt` setting). The same-named fields in `PromptResources` override it when non-empty: precedence is per-load resources, then the host environment, then the built-in default. |
 | `ApprovalRequest`, `ApprovalDecision` | The request carries ownership, the complete command or patch file views, the working directory and whether the sandbox is bypassed; the answer is only approve, deny or abort. An unanswered request expires with cancellation, timeout or the end of the run. |
 | `ExecutionHost`, `ExecutionEnvironment`, `WorkspaceFiles` | The host gives the workspace root, protected paths, a private temporary directory and a root-constrained file port. `agent` never derives paths from a `WorkspaceId`. |
@@ -811,7 +791,6 @@ Sending to a run that has not started or is wrapping up returns `agent.run_activ
 | `TeamCatalog` | `app` | Read team definitions (`team.json`, member instructions, knowledge base) |
 | `ModelResolver` | `app` | Resolve provider, model and thinking tier into a `ModelSelection` with protocol, connection revision and limits; shared by automation, teams and subagents |
 | `ToolProvider` | `app` (aggregating the `connectors` catalog and `app`'s own tools) | Return the authorized host tools per run by scope |
-| `RemoteTeamPort` | `app` (adapting `connectors`' A2A) | Call remote teams outbound, returning completion, waiting for supplementary input or failure |
 | `Clock` | `app` | Time for automation and retries; tests inject a fake clock |
 | `QuestionSink` | `app` | Register questions, plan reviews or command and patch approvals bound to the project, session, run and call, waiting for a valid answer, cancellation or timeout. `ui` operates through `app`. `approve` denies by default. The authorization needed for tool execution is also verified by the host, and a denial returns a typed tool result. |
 | `ExecutionHost` | `app` through `workspace` | Provide the execution environment and `WorkspaceFiles`. Tests inject a temporary directory and an in-memory file port. |
@@ -863,7 +842,7 @@ Record separately the time to the first text increment, peak memory during long 
 ## Requirements for other modules
 
 - `app` registers canvas, workspace, asset and similar operations as `Tool`s and hands them to this module through `ToolProvider` by scope; do not pass `Canvas*` types into this module. The `connectors` tool catalog is aggregated by `app` into `ToolProvider`, and tool names are decided by `app`.
-- `app` implements `ModelResolver`, `RemoteTeamPort`, `TeamCatalog::list`/`write_resource`, `AttachmentStore::snapshot_media` and `SessionStore::list` with revisions and sizes, and calls `close_session` when a project closes.
+- `app` implements `ModelResolver`, `TeamCatalog::list`/`write_resource`, `AttachmentStore::snapshot_media` and `SessionStore::list` with revisions and sizes, and calls `close_session` when a project closes.
 - `app` owns the automation host lifecycle and requests dispatch stop, cancellation and wrap-up before the application exits. `ui` obtains active session projections and task snapshots through `app`.
 - Open a span with `run_id` and `session_id` for each run and session, and record state and duration for automation claims and exits. Log fields are limited to IDs, counts, byte counts, durations, retry counts and end categories. Hand off UI localization with stable error codes; mapping rules are in [ui](ui.md#localization).
 - `app` implements `ExecutionHost`: the workspace root; protected paths `.git/`, `.agent/`, `.openflow/`, `results/`, `openflow.toml` and the canvas files for commands (the file tools and `apply_patch` may edit the manifest and canvas files, and a write returns semantic diagnostics); the unreadable key and credential paths; a private temporary directory and `WorkspaceFiles` through `workspace`; implements `QuestionSink::approve` and keeps pending approvals in the task snapshot; treats directory changes caused by sandboxed commands as external modifications.
@@ -903,7 +882,7 @@ Acceptance items below. Run `cargo test -p agent` with scripted models and fake 
 - **Session list**: a directory containing a corrupt file still returns a list; caching by (file, revision); a corrupt session opens with a read-only handle and its original file bytes stay unchanged.
 - **Mentions and attachments**: every mention validation rule, snapshot copying and failure cleanup, the text attachment limit and BOM, video blocks, `/skill:` expansion.
 - **Session naming and thinking tiers**: the four automatic-naming triggers and the 60-character truncation; `off` normalization and `agent.unsupported_reasoning_effort`; compaction of a session with no valid messages returns `agent.nothing_to_compact`.
-- **Teams and subagents**: `spawn_agent` concurrency and waiting, `delegate`, the `teamResources` authorization scope, remote team `inputRequired` continuation, `list_agents`/`send_message` and `inputRequired` pausing, round trips of child sessions and mailbox records, read-only display of old `subAgent` records.
+- **Teams and subagents**: `spawn_agent` concurrency and waiting, `delegate`, the `teamResources` authorization scope, `list_agents`/`send_message` and `inputRequired` pausing, round trips of child sessions and mailbox records, read-only display of old `subAgent` records.
 - **Built-in skills**: the `image-prompting` built-in skill is registered with category `Creative`, carries its prompt-writing guide, and the interface maps `image-prompting` to the localized name and description keys.
 - **State release**: a session can be reopened after closing, and run registrations are released after the terminal state.
 

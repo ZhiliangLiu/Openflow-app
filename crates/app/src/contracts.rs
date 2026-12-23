@@ -38,7 +38,7 @@ pub use canvas::{
     NodeLayout, SemanticNodeRole, Size, ViewPatch, Viewport,
 };
 pub use connectors::{
-    A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
+    ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
     BrowserInputTarget, BrowserSessionId, BrowserState, McpBundleDigest, McpBundlePreview,
     McpBundleRuntime, McpBundleRuntimeKind, McpServerId, McpTestReport, McpTool,
 };
@@ -2987,7 +2987,6 @@ impl ConnectorSettingsSnapshot {
 pub struct ConnectorSettingsView {
     pub mcp_servers: Vec<McpServerView>,
     pub mcp_bundles: Vec<Value>,
-    pub remote_teams: BTreeMap<String, RemoteTeamView>,
     pub browser: BrowserSettingsView,
     pub web_search: WebSearchSettingsView,
     pub web_fetch: WebFetchSettingsView,
@@ -3008,18 +3007,6 @@ pub struct McpServerView {
     pub cwd: Option<PathBuf>,
     pub url: Option<String>,
     pub headers: BTreeMap<String, Value>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct RemoteTeamView {
-    pub card_url: String,
-    pub approved_service_origin: Option<String>,
-    pub enabled: bool,
-    pub token_configured: bool,
-    pub installed_at_ms: i64,
-    pub card: Value,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -3065,13 +3052,6 @@ pub enum ConnectorSettingsCommand {
     ImportMcpServers {
         source: String,
     },
-    RemoveRemoteTeam {
-        name: String,
-    },
-    SetRemoteTeamEnabled {
-        name: String,
-        enabled: bool,
-    },
     ReplaceBrowser {
         executable_path: Option<PathBuf>,
     },
@@ -3108,15 +3088,6 @@ impl std::fmt::Debug for ConnectorSettingsCommand {
             Self::ImportMcpServers { .. } => f
                 .debug_struct("ImportMcpServers")
                 .field("source", &"<redacted>")
-                .finish(),
-            Self::RemoveRemoteTeam { name } => f
-                .debug_struct("RemoveRemoteTeam")
-                .field("name", name)
-                .finish(),
-            Self::SetRemoteTeamEnabled { name, enabled } => f
-                .debug_struct("SetRemoteTeamEnabled")
-                .field("name", name)
-                .field("enabled", enabled)
                 .finish(),
             Self::ReplaceBrowser { executable_path } => f
                 .debug_struct("ReplaceBrowser")
@@ -3301,9 +3272,6 @@ pub enum ConnectorOperation {
         kind: McpBundleRuntimeKind,
         path: PathBuf,
     },
-    A2aCard {
-        team: String,
-    },
     ImportLegacySettings,
 }
 
@@ -3313,7 +3281,6 @@ pub enum ConnectorOperationResult {
     McpBundlePreview(McpBundlePreview),
     McpRuntime(McpBundleRuntime),
     Settings(ConnectorSettingsSnapshot),
-    A2aCard(A2aCardSummary),
     LegacyImport(LegacyImportReport),
 }
 

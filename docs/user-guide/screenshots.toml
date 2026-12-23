@@ -355,7 +355,7 @@ shows = "媒体模型费用提醒设置对话框：启用超过金额提醒并�
 id = "settings-connectors"
 route = "settings-connectors"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Connectors：MCP servers 空态与 Add connector…、A2A teams 空态、Browser 可执行文件路径（System default 占位、Choose… 与禁用的 Save）、Web search 与 Web fetch 的数值范围提示及禁用的 Save，以及各卡片布局。"
+shows = "Settings > Connectors：MCP servers 空态与 Add connector…、Browser 可执行文件路径（System default 占位、Choose… 与禁用的 Save）、Web search 与 Web fetch 的数值范围提示及禁用的 Save，以及各卡片布局。"
 
 [[screenshot]]
 id = "settings-add-connector"

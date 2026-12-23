@@ -357,18 +357,6 @@ impl ModelResolver for ProtocolResolver {
     }
 }
 
-struct EmptyRemoteTeams;
-
-impl RemoteTeamPort for EmptyRemoteTeams {
-    fn send<'a>(
-        &'a self,
-        _request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-    }
-}
-
 struct EmptyTools;
 
 impl ToolProvider for EmptyTools {
@@ -684,7 +672,6 @@ fn dependencies_with_admission(
         Arc::new(EmptyQuestions),
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
-        Arc::new(EmptyRemoteTeams),
         admission,
         automations,
         clock,

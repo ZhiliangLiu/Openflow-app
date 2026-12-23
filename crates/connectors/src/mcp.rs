@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -2884,7 +2885,7 @@ fn http_transport_config(
     headers: &BTreeMap<String, String>,
 ) -> Result<StreamableHttpClientTransportConfig, ConnectorError> {
     let parsed = validate_http_url(url)?;
-    let loopback = is_loopback(&parsed);
+    let loopback = parsed.host_str().is_some_and(is_loopback_host);
     if parsed.scheme() == "http" && !loopback {
         if !config.allow_non_loopback_http {
             return Err(ConnectorError::permission_denied());
@@ -3124,12 +3125,21 @@ fn validate_http_url(value: &str) -> Result<Url, ConnectorError> {
     Ok(parsed)
 }
 
-fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let address = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    match address.parse::<IpAddr>() {
+        Ok(address) => address.is_loopback(),
+        Err(_) => {
+            let mut labels = host.rsplit('.');
+            labels
+                .next()
+                .is_some_and(|label| label.eq_ignore_ascii_case("localhost"))
+                && labels.all(|label| !label.is_empty())
+        }
     }
 }
 
@@ -3734,6 +3744,49 @@ mod tests {
         assert_send_sync::<McpConnection>();
         assert_send_sync::<McpObservation>();
         assert_send_sync::<McpServerRecord>();
+    }
+
+    #[test]
+    fn http_transport_requires_authorization_only_for_non_loopback_hosts() {
+        for (host, loopback) in [
+            ("localhost", true),
+            ("sub.localhost", true),
+            ("SUB.LOCALHOST.", true),
+            ("127.0.0.1", true),
+            ("[::1]", true),
+            ("example.com", false),
+            ("localhost.example.com", false),
+            ("notlocalhost", false),
+        ] {
+            assert_eq!(is_loopback_host(host), loopback, "{host}");
+            let url = format!("http://{host}/mcp");
+            let config =
+                McpConnectConfig::new(McpServerId::new(), 1, McpTransport::streamable_http(&url));
+            assert_eq!(
+                http_transport_config(&config, &url, &BTreeMap::new()).is_ok(),
+                loopback,
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_host_accepts_bare_addresses_and_rejects_malformed_names() {
+        for (host, loopback) in [
+            ("LocalHost.", true),
+            ("127.255.255.254", true),
+            ("::1", true),
+            ("128.0.0.1", false),
+            ("::2", false),
+            ("[2001:db8::1]", false),
+            ("", false),
+            (".", false),
+            (".localhost", false),
+            ("a..localhost", false),
+            ("localhost..", false),
+        ] {
+            assert_eq!(is_loopback_host(host), loopback, "{host}");
+        }
     }
 
     #[test]

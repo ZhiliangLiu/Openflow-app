@@ -140,7 +140,7 @@ async fn starts_offline_with_inert_legacy_settings() {
     let snapshot = handle.connector_settings().await.expect("settings");
     assert_eq!(snapshot.settings()["mcp"]["servers"], json!([]));
     assert_eq!(snapshot.settings()["mcp"]["bundles"], json!([]));
-    assert_eq!(snapshot.settings()["a2a"]["remote_teams"], json!({}));
+    assert!(snapshot.settings().get("a2a").is_none());
     assert!(handle.connector_pending_approvals().is_empty());
     assert!(handle.connector_grants().expect("grants").is_empty());
     let raw = SettingsStore::open(&data)
@@ -749,6 +749,20 @@ async fn persists_grant_by_digest_and_invalidates_on_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn round_trips_opaque_settings_without_connecting() {
     let root = tempfile::tempdir().expect("root");
+    let retired_teams = json!({
+        "future_a2a": 2,
+        "remote_teams": {
+            "team": {
+                "card_url": "https://example.invalid/card",
+                "enabled": true,
+                "token": "a2a-secret",
+                "installed_at_ms": 1,
+                "card": {"name": "team", "description": "", "version": "1"},
+                "future_team": true
+            },
+            "Malformed Team": {"card_url": 7}
+        }
+    });
     let data = root.path().join("data");
     write_settings(
         &data,
@@ -773,19 +787,7 @@ async fn round_trips_opaque_settings_without_connecting() {
                     }],
                     "bundles": []
                 },
-                "a2a": {
-                    "future_a2a": 2,
-                    "remote_teams": {
-                        "team": {
-                            "card_url": "https://example.invalid/card",
-                            "enabled": true,
-                            "token": "a2a-secret",
-                            "installed_at_ms": 1,
-                            "card": {"name": "team", "description": "", "version": "1"},
-                            "future_team": true
-                        }
-                    }
-                },
+                "a2a": retired_teams.clone(),
                 "browser": {"executable_path": null, "future_browser": {"keep": true}},
                 "web_search": {
                     "provider": "deepseek",
@@ -815,10 +817,7 @@ async fn round_trips_opaque_settings_without_connecting() {
         snapshot.settings()["web_search"]["deepseek_configured"],
         json!(true)
     );
-    assert_eq!(
-        snapshot.settings()["a2a"]["remote_teams"]["team"]["token_configured"],
-        json!(true)
-    );
+    assert!(snapshot.settings().get("a2a").is_none());
     assert!(handle.connector_pending_approvals().is_empty());
     let current = handle.connector_settings().await.expect("settings");
     handle
@@ -848,12 +847,7 @@ async fn round_trips_opaque_settings_without_connecting() {
         raw["mcp"]["servers"][0]["future_server"],
         json!({"keep": true})
     );
-    let a2a_token = raw["a2a"]["remote_teams"]["team"]["token"]
-        .as_str()
-        .expect("a2a token reference");
-    assert!(a2a_token.starts_with("keyring:v1:"));
-    assert_ne!(a2a_token, "a2a-secret");
-    assert!(credentials.contains_secret("a2a-secret"));
+    assert_eq!(raw["a2a"], retired_teams);
     let search_key = raw["web_search"]["deepseek_api_key"]
         .as_str()
         .expect("search key reference");
@@ -1072,7 +1066,7 @@ exit 0
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn connector_operations_mcp_test_and_a2a_card() {
+async fn connector_operations_mcp_test() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1167,50 +1161,6 @@ async fn connector_operations_mcp_test_and_a2a_card() {
         }
     });
 
-    let a2a_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a2a listener");
-    let a2a_addr = a2a_listener.local_addr().expect("a2a addr");
-    let a2a_base = format!("http://{a2a_addr}");
-    let a2a_interface = format!("{a2a_base}/a2a");
-    let a2a_task = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = a2a_listener.accept().await else {
-                break;
-            };
-            let mut buffer = vec![0_u8; 8192];
-            let Ok(read) = socket.read(&mut buffer).await else {
-                continue;
-            };
-            let _ = read;
-            let body = json!({
-                "name": "Remote Card Team",
-                "description": "Fetches card",
-                "version": "2.0.0",
-                "supportedInterfaces": [{
-                    "url": a2a_interface,
-                    "protocolBinding": "REST",
-                    "protocolVersion": "1.0"
-                }],
-                "capabilities": {"streaming": false},
-                "defaultInputModes": ["text/plain"],
-                "defaultOutputModes": ["text/plain"],
-                "skills": []
-            })
-            .to_string();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            if socket.write_all(response.as_bytes()).await.is_err() {
-                continue;
-            }
-            if socket.flush().await.is_err() {
-                continue;
-            }
-        }
-    });
-
     let initial = handle.connector_settings().await.expect("settings");
     let settings_payload = json!({
         "version": 1,
@@ -1220,20 +1170,6 @@ async fn connector_operations_mcp_test_and_a2a_card() {
                 http_server(SERVER_B, "loopback", &format!("http://{mcp_addr}/mcp"), json!({}))
             ],
             "bundles": []
-        },
-        "a2a": {
-            "remote_teams": {
-                "demo": {
-                    "card_url": format!("{a2a_base}/card"),
-                    "enabled": true,
-                    "installed_at_ms": 1,
-                    "card": {
-                        "name": "Cached",
-                        "description": "Cached",
-                        "version": "0.1.0"
-                    }
-                }
-            }
         }
     });
     handle
@@ -1272,23 +1208,6 @@ async fn connector_operations_mcp_test_and_a2a_card() {
         _ => panic!("expected mcp test report"),
     }
 
-    let card = handle
-        .start_connector_operation(ConnectorOperation::A2aCard {
-            team: "demo".to_owned(),
-        })
-        .expect("start a2a card")
-        .result()
-        .await
-        .expect("a2a card");
-    match card {
-        ConnectorOperationResult::A2aCard(summary) => {
-            assert_eq!(summary.name(), "Remote Card Team");
-            assert_eq!(summary.version(), "2.0.0");
-        }
-        _ => panic!("expected a2a card summary"),
-    }
-
     mcp_task.abort();
-    a2a_task.abort();
     app.shutdown().await.expect("shutdown");
 }

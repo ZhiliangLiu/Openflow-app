@@ -8,9 +8,8 @@ use serde_json::{Value, json};
 use crate::contracts::{
     AgentError, AgentEvent, ApprovalDecision, ApprovalRequest, ContextLimit, InternalRun,
     ModelResolveRequest, ModelSelection, PeerMessageView, QuestionAnswer, QuestionField,
-    QuestionOption, QuestionRequest, QuestionSink, RemoteTeamReply, RemoteTeamRequest, ReportView,
-    RunOptions,
-    RunOutcome, RunSource, SessionDelivery, SessionFile, SessionHandle, SessionMessageRole,
+    QuestionOption, QuestionRequest, QuestionSink, ReportView, RunOptions, RunOutcome,
+    RunSource, SessionDelivery, SessionFile, SessionHandle, SessionMessageRole,
     SubAgentStatus, SubAgentView, TeamDefinition, TeamSummary, ToolContent, ToolContext, ToolError,
     ToolOutput, ToolStatus, ToolUpdate, UserMessage, WorkspaceId, usage_from_value, usage_to_value,
 };
@@ -250,8 +249,6 @@ struct SubAgentTask {
     name: String,
     task: String,
     team: Option<String>,
-    task_id: Option<String>,
-    context_id: Option<String>,
     background: bool,
 }
 
@@ -262,8 +259,6 @@ struct TaskOutcome {
     run_id: Option<types::RunId>,
     status: SubAgentStatus,
     result: String,
-    task_id: Option<String>,
-    context_id: Option<String>,
     usage: providers::TokenUsage,
 }
 
@@ -275,8 +270,6 @@ impl TaskOutcome {
             run_id: None,
             status: SubAgentStatus::Running,
             result: "准备执行".to_owned(),
-            task_id: None,
-            context_id: None,
             usage: providers::TokenUsage::default(),
         }
     }
@@ -292,12 +285,6 @@ impl TaskOutcome {
         }
         if let Some(run_id) = &self.run_id {
             value["runId"] = json!(run_id.to_string());
-        }
-        if let Some(task_id) = &self.task_id {
-            value["taskId"] = json!(task_id);
-        }
-        if let Some(context_id) = &self.context_id {
-            value["contextId"] = json!(context_id);
         }
         value
     }
@@ -325,8 +312,6 @@ fn task_error(name: &str, error: AgentError) -> TaskOutcome {
         run_id: None,
         status,
         result: error.code().to_owned(),
-        task_id: None,
-        context_id: None,
         usage: providers::TokenUsage::default(),
     }
 }
@@ -385,8 +370,6 @@ fn parse_spawn_task(arguments: &Value) -> Result<SubAgentTask, ToolError> {
         }
         Some(_) => return Err(ToolError::InvalidArguments("team".to_owned())),
     };
-    let task_id = optional_string(object, "taskId", 512)?.map(str::to_owned);
-    let context_id = optional_string(object, "contextId", 512)?.map(str::to_owned);
     let background = match object.get("background") {
         None => false,
         Some(Value::Bool(value)) => *value,
@@ -396,8 +379,6 @@ fn parse_spawn_task(arguments: &Value) -> Result<SubAgentTask, ToolError> {
         name,
         task: task.to_owned(),
         team,
-        task_id,
-        context_id,
         background,
     })
 }
@@ -429,14 +410,12 @@ impl crate::contracts::Tool for SpawnAgentTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
         crate::contracts::ToolDefinition::new(
             "spawn_agent",
-            "Create and run a sub-agent. Omit team to create a general sub-agent that can continue the conversation; specify an installed team to run as that team's entry member role, or a remote team to call through the remote connection. Returns file, status and result; when waiting for more input, returns inputRequired with the original taskId and contextId.",
+            "Create and run a sub-agent. Omit team to create a general sub-agent that can continue the conversation; specify an installed team to run as that team's entry member role. Returns file, status and result; when the sub-agent is waiting for more input, the status is inputRequired.",
             json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "string", "minLength": 1, "maxLength": 24000},
                     "team": {"type": "string", "minLength": 1, "maxLength": 96},
-                    "taskId": {"type": "string", "minLength": 1, "maxLength": 512},
-                    "contextId": {"type": "string", "minLength": 1, "maxLength": 512},
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
                     "background": {"type": "boolean"}
                 },
@@ -446,8 +425,8 @@ impl crate::contracts::Tool for SpawnAgentTool {
         )
         .with_prompt_snippet("Create a sub-agent or team entry member to execute a task")
         .with_guideline("A sub-agent sees only the task text, so include the context it needs. Parallel tasks must not modify the same file or canvas.")
-        .with_guideline("Delegation does not extend what the user authorized, including compute. A remote team receives the task text, so share only what it needs.")
-        .with_guideline("For inputRequired, continue the remote team with the original taskId and contextId. To run several sub-agents at once, pass background=true and gather them with wait_agent.")
+        .with_guideline("Delegation does not extend what the user authorized, including compute.")
+        .with_guideline("To run several sub-agents at once, pass background=true and gather them with wait_agent.")
         .with_execution_mode(crate::contracts::ExecutionMode::Parallel)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
@@ -527,12 +506,6 @@ async fn execute_subagent_task(
                     AgentError::InvalidCommand("team_disabled".to_owned()),
                 );
             }
-            if !summary.remote && (task.task_id.is_some() || task.context_id.is_some()) {
-                return task_error(&name, AgentError::InvalidCommand("team_task_id".to_owned()));
-            }
-            if summary.remote {
-                return run_remote_task(inner, &task, &context).await;
-            }
             let definition = match inner
                 .dependencies
                 .teams
@@ -580,9 +553,6 @@ async fn execute_subagent_task(
             }
         }
         None => {
-            if task.task_id.is_some() || task.context_id.is_some() {
-                return task_error(&name, AgentError::InvalidCommand("team_task_id".to_owned()));
-            }
             match run_child(
                 inner,
                 state,
@@ -636,85 +606,6 @@ async fn member_selection(
         }
         _ => Err(AgentError::InvalidCommand("team_member_model".to_owned())),
     }
-}
-
-async fn run_remote_task(
-    inner: Arc<RuntimeInner>,
-    task: &SubAgentTask,
-    context: &ToolContext,
-) -> TaskOutcome {
-    let Some(team_name) = &task.team else {
-        return task_error(&task.name, AgentError::InvalidCommand("team".to_owned()));
-    };
-    context.progress(ToolUpdate::new(vec![ToolContent::Text(format!(
-        "{}：准备连接远端团队",
-        task.name
-    ))]));
-    let mut request = RemoteTeamRequest::new(team_name.clone(), task.task.clone());
-    if let Some(task_id) = &task.task_id {
-        request = request.with_task_id(task_id.clone());
-    }
-    if let Some(context_id) = &task.context_id {
-        request = request.with_context_id(context_id.clone());
-    }
-    let reply = inner
-        .dependencies
-        .remote_teams
-        .send(request, context.cancel.clone())
-        .await;
-    let outcome = match reply {
-        Ok(RemoteTeamReply::Completed { text, usage }) => TaskOutcome {
-            name: task.name.clone(),
-            file: None,
-            run_id: None,
-            status: SubAgentStatus::Completed,
-            result: limit_result(text),
-            task_id: task.task_id.clone(),
-            context_id: task.context_id.clone(),
-            usage: usage.unwrap_or_default(),
-        },
-        Ok(RemoteTeamReply::InputRequired {
-            task_id,
-            context_id,
-            question,
-        }) => TaskOutcome {
-            name: task.name.clone(),
-            file: None,
-            run_id: None,
-            status: SubAgentStatus::InputRequired,
-            result: limit_result(question),
-            task_id: Some(task_id),
-            context_id,
-            usage: providers::TokenUsage::default(),
-        },
-        Ok(RemoteTeamReply::Failed { code }) => TaskOutcome {
-            name: task.name.clone(),
-            file: None,
-            run_id: None,
-            status: SubAgentStatus::Error,
-            result: code,
-            task_id: task.task_id.clone(),
-            context_id: task.context_id.clone(),
-            usage: providers::TokenUsage::default(),
-        },
-        Err(AgentError::Cancelled) => TaskOutcome {
-            name: task.name.clone(),
-            file: None,
-            run_id: None,
-            status: SubAgentStatus::Cancelled,
-            result: "已取消".to_owned(),
-            task_id: task.task_id.clone(),
-            context_id: task.context_id.clone(),
-            usage: providers::TokenUsage::default(),
-        },
-        Err(error) => task_error(&task.name, error),
-    };
-    context.progress(ToolUpdate::new(vec![ToolContent::Text(format!(
-        "{}：{}",
-        task.name,
-        subagent_status_name(outcome.status)
-    ))]));
-    outcome
 }
 
 fn limit_result(text: String) -> String {
@@ -970,8 +861,6 @@ async fn run_child(
             run_id: Some(child_run_id),
             status: SubAgentStatus::Running,
             result: String::new(),
-            task_id: None,
-            context_id: None,
             usage: providers::TokenUsage::default(),
         });
     }
@@ -1011,8 +900,6 @@ async fn run_child(
                 run_id: Some(child_run_id),
                 status: SubAgentStatus::InputRequired,
                 result: limit_result(question),
-                task_id: None,
-                context_id: None,
                 usage: providers::TokenUsage::default(),
             })
         }
@@ -1161,8 +1048,6 @@ async fn finalize_child(run: ChildRun, outcome: RunOutcome) -> TaskOutcome {
         run_id: Some(run.child_run_id),
         status,
         result,
-        task_id: None,
-        context_id: None,
         usage,
     }
 }
@@ -1336,7 +1221,7 @@ impl crate::contracts::Tool for ListAgentsTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
         crate::contracts::ToolDefinition::new(
             "list_agents",
-            "List the file, name, task, and status of the current main session and all its local sub-agents to discover teammates you can message directly. Excludes other main sessions, internal installed-team members, and remote A2A agents.",
+            "List the file, name, task, and status of the current main session and all its local sub-agents to discover teammates you can message directly. Excludes other main sessions and internal installed-team members.",
             json!({"type": "object", "properties": {}, "additionalProperties": false}),
         )
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)

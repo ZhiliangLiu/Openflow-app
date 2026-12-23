@@ -278,9 +278,6 @@ error.connectors.protocol_error:
 error.connectors.remote_error:
   en: 'The connector service returned an error. Try again in a moment.'
   zh-CN: '连接器服务返回错误，请稍后重试。'
-error.connectors.a2a_remote_failed:
-  en: 'The remote agent could not finish. Try again, or check the remote service.'
-  zh-CN: '远程代理未能完成，请重试或检查远程服务。'
 error.connectors.search_unavailable:
   en: 'Search is unavailable right now. Try again in a moment.'
   zh-CN: '搜索暂不可用，请稍后重试。'

@@ -1,6 +1,6 @@
 # Models, Connectors, and Plugins
 
-This chapter explains how to configure **Text models** and **Media models**, connect external tools and services through **Connectors** (MCP servers, `.mcpb` bundles, A2A teams, browser automation, web search, and web fetch), and understand the current status of **Plugins** and **Local models**.
+This chapter explains how to configure **Text models** and **Media models**, connect external tools and services through **Connectors** (MCP servers, `.mcpb` bundles, browser automation, web search, and web fetch), and understand the current status of **Plugins** and **Local models**.
 
 Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), or select **Settings** in the sidebar. **Text models**, **Media models**, **Connectors**, and **Plugins** sit under the **Models & extensions** group in the Settings sidebar.
 
@@ -168,9 +168,9 @@ If your data directory contains **Legacy .ts providers** from earlier builds, Op
 
 ## Connectors
 
-Open **Settings > Connectors** to grant the AI assistant access to external MCP tools, remote A2A teams, browser automation, web search, and web fetching. Changes to connector configurations take effect on the next Assistant turn (`Takes effect on the next Assistant turn.`).
+Open **Settings > Connectors** to grant the AI assistant access to external MCP tools, browser automation, web search, and web fetching. Changes to connector configurations take effect on the next Assistant turn (`Takes effect on the next Assistant turn.`).
 
-![Connectors settings page showing MCP, A2A, Browser, and Web tools](../assets/screenshots/en/settings-connectors.png)
+![Connectors settings page showing MCP, Browser, and Web tools](../assets/screenshots/en/settings-connectors.png)
 
 ### Outbound MCP Servers
 
@@ -193,10 +193,6 @@ Openflow supports inspecting and installing packaged `.mcpb` (and `.dxt`) MCP bu
 - Openflow inspects the bundle manifest and runtime requirements before installation (`Install this MCP bundle.`).
 - Installed bundles appear under **MCP servers** with their **Bundle** metadata and digest-pinned approval status.
 - Removing a bundle prompts for confirmation (`Remove this MCP bundle.`) and cleans up its stored files.
-
-### Outbound A2A Teams
-
-Under **A2A teams**, remote Agent-to-Agent (**A2A**) teams imported from legacy settings are listed with their card URL and status. Use **Disconnect** to disable a team or **Enable** to turn it back on. Connecting or removing a team from the interface is not available yet.
 
 ### Chromium Browser / CDP Connector
 

@@ -12,8 +12,8 @@ use crate::contracts::{
     HostEnvironment, ImageInput, ImageReference, InternalRun, MentionMedia, ModelEvents,
     ModelResolveRequest, ModelResolver, ModelSelection, ModelStream, PatchFileView,
     PluginContributionRecord, PluginPromptDropRecord, PluginPromptSnapshotRecord, PromptResources,
-    QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort, RemoteTeamReply,
-    RemoteTeamRequest, RunAdmission, RunCompletion, RunOptions, RunSource, SessionFile,
+    QuestionAnswer, QuestionRequest, QuestionSink, RunAdmission,
+    RunCompletion, RunOptions, RunSource, SessionFile,
     SessionListing, SessionMessage, SessionRevision, SessionSnapshot, SessionStore, SkillCatalog,
     StoredSession, TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest,
     UserMessage, WorkspaceFiles, WorkspaceId,
@@ -317,18 +317,6 @@ impl TeamCatalog for PromptNoTeams {
     }
 }
 
-struct PromptNoRemoteTeams;
-
-impl RemoteTeamPort for PromptNoRemoteTeams {
-    fn send<'a>(
-        &'a self,
-        _request: RemoteTeamRequest,
-        _cancel: types::CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
-        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
-    }
-}
-
 struct PromptNoAdmission;
 
 impl RunAdmission for PromptNoAdmission {
@@ -503,7 +491,6 @@ pub async fn build_prompt_request_with_teams(
         Arc::new(PromptNoQuestions),
         Arc::new(PromptFixedSkills(resources.clone())),
         teams,
-        Arc::new(PromptNoRemoteTeams),
         Arc::new(PromptNoAdmission),
         Arc::new(PromptNoAutomations),
         Arc::new(PromptFixedClock(now_ms)),
