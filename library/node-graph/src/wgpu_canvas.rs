@@ -650,9 +650,12 @@ impl WgpuCanvasRenderer {
     }
 
     pub(crate) fn warm_hardware_cache(preferred_device_name: Option<&str>) {
-        let _initialized = hardware_context_cell().get_or_init(|| {
-            SharedWgpuContext::try_new(preferred_device_name, false)
-        });
+        if hardware_context_cell()
+            .get_or_init(|| SharedWgpuContext::try_new(preferred_device_name, false))
+            .is_none()
+        {
+            debug!("canvas hardware context unavailable");
+        }
     }
 
     pub(crate) fn adapter_name(&self) -> &str {
@@ -805,6 +808,7 @@ impl WgpuCanvasRenderer {
         }
 
         let mut encoder = self
+            .shared
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("openflow-canvas-encoder"),
@@ -907,6 +911,7 @@ impl WgpuCanvasRenderer {
             }
         });
         if self
+            .shared
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .is_err()
@@ -1901,6 +1906,7 @@ fn draw_software_circle(
 
 #[cfg(test)]
 mod tests {
+    use std::panic::panic_any;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc;
@@ -2138,7 +2144,7 @@ mod tests {
                 release_receiver
                     .recv()
                     .expect("wait for panicking initializer release");
-                panic!("simulated shared context initialization failure");
+                panic_any("simulated shared context initialization failure");
             })
         });
         started_receiver
