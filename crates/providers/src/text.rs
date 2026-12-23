@@ -53,7 +53,7 @@ pub(crate) async fn stream(
     let model_id = request.model.clone();
     request.tools = portable_tools(request.tools);
     let limits = model_limits(&client.config.id, &model);
-    let reasoning = model_reasoning(&client.config.id, &model, client.config.protocol);
+    let reasoning = model_reasoning_for_config(&client.config, &model, client.config.protocol);
     let compat = model_compat_for_config(&client.config, &model.id);
     let mut files = deepseek_endpoint(&client.config, client.allow_loopback_deepseek)
         .map(|endpoint| DeepSeekFiles::new(client.config.protocol, endpoint));
@@ -336,7 +336,7 @@ fn validate_request(
     request: &TextRequest,
 ) -> Result<(), ProviderError> {
     let config = &client.config;
-    let reasoning = model_reasoning(&config.id, model, config.protocol);
+    let reasoning = model_reasoning_for_config(config, model, config.protocol);
     if let Some(level) = request.thinking
         && !reasoning.levels.contains(&level)
     {
@@ -3964,7 +3964,7 @@ mod tests {
             &config,
             &TextRequest::new(model_id, Vec::new()).with_thinking_level(Some(level)),
             &model_limits(provider_id, &model),
-            &model_reasoning(provider_id, &model, protocol),
+            &model_reasoning_for_config(&config, &model, protocol),
             &model_compat_for_config(&config, model_id),
             None,
         )

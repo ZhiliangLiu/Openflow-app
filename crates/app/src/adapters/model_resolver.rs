@@ -1,6 +1,7 @@
 use agent::{AgentError, ModelResolveRequest, ModelResolver, ModelSelection};
 use providers::{
-    ProviderConfig, ProviderError, model_limits, model_reasoning, provider_config_from_value,
+    ProviderConfig, ProviderError, model_limits, model_reasoning_for_config,
+    provider_config_from_value,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -62,7 +63,7 @@ impl ModelResolver for SettingsModelResolver {
             let protocol = request.protocol.unwrap_or(provider.config.protocol);
             let thinking = request.thinking_level;
             if let Some(level) = thinking {
-                let reasoning = model_reasoning(&provider.config.id, model, protocol);
+                let reasoning = model_reasoning_for_config(&provider.config, model, protocol);
                 if !reasoning.levels.contains(&level) {
                     return Err(AgentError::UnsupportedReasoningEffort);
                 }

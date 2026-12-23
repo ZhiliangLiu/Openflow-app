@@ -104,6 +104,8 @@ fn canonical_provider(api_url: &url::Url) -> Option<&'static str> {
     let host = api_url.host_str()?.to_ascii_lowercase();
     [
         ("deepseek.com", "deepseek"),
+        ("api.openai.com", "openai"),
+        ("api.anthropic.com", "anthropic"),
         ("api.z.ai", "zai"),
         ("open.bigmodel.cn", "zai-coding-cn"),
         ("api.together.ai", "together"),
@@ -356,10 +358,31 @@ pub(crate) fn model_reasoning(
     model: &ModelConfig,
     protocol: Protocol,
 ) -> ModelReasoning {
+    model_reasoning_with_url(provider_id, model, protocol, None)
+}
+
+pub(crate) fn model_reasoning_for_config(
+    config: &ProviderConfig,
+    model: &ModelConfig,
+    protocol: Protocol,
+) -> ModelReasoning {
+    model_reasoning_with_url(&config.id, model, protocol, Some(&config.api_url))
+}
+
+fn model_reasoning_with_url(
+    provider_id: &str,
+    model: &ModelConfig,
+    protocol: Protocol,
+    api_url: Option<&url::Url>,
+) -> ModelReasoning {
     let matches = catalog_matches(&model.id);
-    let base = matches.iter().copied().find(|entry| {
-        entry.provider.eq_ignore_ascii_case(provider_id) && entry.api == protocol.as_str()
-    });
+    let find_entry = |provider: &str| {
+        matches.iter().copied().find(|entry| {
+            entry.provider.eq_ignore_ascii_case(provider) && entry.api == protocol.as_str()
+        })
+    };
+    let base = find_entry(provider_id)
+        .or_else(|| find_entry(api_url.and_then(canonical_provider)?));
     let candidates = if let Some(entry) = base {
         vec![entry]
     } else {
@@ -896,10 +919,48 @@ mod tests {
     }
 
     #[test]
+    fn custom_providers_inherit_reasoning_levels_from_the_api_host() {
+        use ThinkingLevel::{High, Low, Max, Off};
+
+        for (api_url, model_id, expected) in [
+            (
+                "https://api.deepseek.com/v1",
+                "deepseek-v4.1-flash",
+                vec![Off, Low, High, Max],
+            ),
+            (
+                "https://api.deepseek.com/v1",
+                "deepseek-v4-pro",
+                vec![Off, High, Max],
+            ),
+            // An unknown relay only offers what every same-protocol vendor shares.
+            (
+                "https://relay.example.com/v1",
+                "deepseek-v4.1-flash",
+                vec![Low, High, Max],
+            ),
+        ] {
+            let config = ProviderConfig::new(
+                "custom-ds",
+                url::Url::parse(api_url).unwrap(),
+                Protocol::OpenAiCompletions,
+            );
+            let reasoning = model_reasoning_for_config(
+                &config,
+                &ModelConfig::new(model_id, model_id),
+                config.protocol,
+            );
+            assert_eq!(reasoning.levels, expected, "{api_url} {model_id}");
+        }
+    }
+
+    #[test]
     fn canonical_provider_matches_whole_domains_only() {
         for (host, expected) in [
             ("deepseek.com", Some("deepseek")),
             ("api.deepseek.com", Some("deepseek")),
+            ("api.openai.com", Some("openai")),
+            ("api.anthropic.com", Some("anthropic")),
             ("API.Z.AI", Some("zai")),
             ("open.bigmodel.cn", Some("zai-coding-cn")),
             ("api.together.ai", Some("together")),

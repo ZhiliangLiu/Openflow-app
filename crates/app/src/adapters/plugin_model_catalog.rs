@@ -5,7 +5,7 @@ use plugins::{
     PluginError, PluginErrorCode,
 };
 use providers::{
-    ModelConfig, ProviderConfig, ThinkingLevel, model_limits, model_reasoning,
+    ModelConfig, ProviderConfig, ThinkingLevel, model_limits, model_reasoning_for_config,
     provider_config_from_value,
 };
 use serde_json::Value;
@@ -101,7 +101,7 @@ fn descriptors_for_model(
     model: &ModelConfig,
 ) -> Vec<ModelParameterDescriptor> {
     let mut descriptors = Vec::new();
-    let reasoning = model_reasoning(&config.id, model, config.protocol);
+    let reasoning = model_reasoning_for_config(config, model, config.protocol);
     if reasoning
         .levels
         .iter()
@@ -264,6 +264,27 @@ mod tests {
                 has_low,
                 "{model_id}"
             );
+        }
+    }
+
+    #[test]
+    fn custom_provider_on_an_official_host_keeps_its_thinking_choices() {
+        let config = ProviderConfig::new(
+            "custom-ds",
+            Url::parse("https://api.deepseek.com/v1").unwrap(),
+            Protocol::OpenAiCompletions,
+        );
+        for (model_id, expected) in [
+            ("deepseek-v4.1-flash", vec!["off", "low", "high", "max"]),
+            ("deepseek-v4-pro", vec!["off", "high", "max"]),
+        ] {
+            let parameters =
+                descriptors_for_model(&config, &ModelConfig::new(model_id, "DeepSeek"));
+            let thinking = parameters
+                .iter()
+                .find(|descriptor| descriptor.id == "thinking")
+                .expect("thinking parameter");
+            assert_eq!(thinking.choices, expected, "{model_id}");
         }
     }
 

@@ -5009,6 +5009,15 @@ pub fn model_reasoning(
     crate::text_config::model_reasoning(provider_id, model, protocol)
 }
 
+/// Like [`model_reasoning`], but also recognizes official API hosts behind custom provider ids.
+pub fn model_reasoning_for_config(
+    config: &ProviderConfig,
+    model: &ModelConfig,
+    protocol: Protocol,
+) -> ModelReasoning {
+    crate::text_config::model_reasoning_for_config(config, model, protocol)
+}
+
 pub use crate::text_config::{ModelCompat, model_compat};
 
 #[derive(Clone, Debug, Default, PartialEq)]

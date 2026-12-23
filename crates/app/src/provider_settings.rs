@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use logging::Secret;
 use providers::{
     MediaCheckpoint, MediaClient, ProviderConfig, ProviderError, TaskCheckpointSink, TextClient,
-    model_limits, model_reasoning, provider_config_from_value,
+    model_limits, model_reasoning_for_config, provider_config_from_value,
 };
 use serde_json::{Map, Value};
 use types::{CancellationToken, ErrorCode, TaskId};
@@ -843,7 +843,7 @@ fn text_model_choices(handle: &AppHandle) -> Result<Vec<TextModelChoice>, AppErr
         let connection_revision = connection_digest(&config, secret.expose());
         for model in &config.models {
             let limits = model_limits(&config.id, model);
-            let reasoning = model_reasoning(&config.id, model, config.protocol);
+            let reasoning = model_reasoning_for_config(&config, model, config.protocol);
             let selection = ModelSelection::new(
                 config.id.clone(),
                 config.protocol,
