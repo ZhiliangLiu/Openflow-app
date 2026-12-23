@@ -90,6 +90,77 @@ impl ConcatSegment {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AudioMixTrackRole {
+    #[default]
+    Dialogue,
+    Sfx,
+    Bgm,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct AudioOverlayClip {
+    pub path: PathBuf,
+    pub role: AudioMixTrackRole,
+    pub start_ms: u64,
+    pub trim_start_ms: u64,
+    pub trim_end_ms: Option<u64>,
+    pub duration_ms: u64,
+    pub gain_db: f32,
+    pub fade_in_ms: u64,
+    pub fade_out_ms: u64,
+}
+
+impl AudioOverlayClip {
+    fn end_ms(&self) -> u64 {
+        self.trim_end_ms
+            .map_or(self.duration_ms, |end| end.min(self.duration_ms))
+    }
+
+    fn effective_duration_ms(&self) -> u64 {
+        self.end_ms().saturating_sub(self.trim_start_ms)
+    }
+
+    fn filter(&self, input: usize, index: usize) -> String {
+        let effective_ms = self.effective_duration_ms();
+        let mut filter = format!(
+            "[{input}:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS,{MIX_AUDIO_FORMAT},volume={:.1}dB",
+            seconds(self.trim_start_ms),
+            seconds(self.end_ms()),
+            self.gain_db
+        );
+        let fade_in_ms = self.fade_in_ms.min(effective_ms);
+        if fade_in_ms > 0 {
+            filter.push_str(&format!(",afade=t=in:st=0:d={:.3}", seconds(fade_in_ms)));
+        }
+        let fade_out_ms = self.fade_out_ms.min(effective_ms);
+        if fade_out_ms > 0 {
+            filter.push_str(&format!(
+                ",afade=t=out:st={:.3}:d={:.3}",
+                seconds(effective_ms - fade_out_ms),
+                seconds(fade_out_ms)
+            ));
+        }
+        filter.push_str(&format!(",adelay={0}|{0}[o{index}]", self.start_ms));
+        filter
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct AssembledFilmMixOptions {
+    pub source_gain_db: f32,
+    pub source_muted: bool,
+    pub overlays: Vec<AudioOverlayClip>,
+    pub bgm_ducking_db: Option<f32>,
+    pub target_lufs: Option<f32>,
+    pub burn_subtitles_srt: Option<PathBuf>,
+}
+
+const MIX_AUDIO_FORMAT: &str =
+    "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
 const MIN_PICTURE_WINDOW_MS: u64 = 100;
 const TITLE_CARD_DURATION_MIN: f64 = 0.5;
 const TITLE_CARD_DURATION_MAX: f64 = 60.0;
@@ -696,6 +767,31 @@ impl FfmpegRenderer {
         cancel: &CancellationToken,
         progress: Arc<dyn Fn(f32) + Send + Sync>,
     ) -> Result<PathBuf, MediaProbeError> {
+        self.render_assembled_film_with_mix(
+            segments,
+            width,
+            height,
+            fps,
+            output_path,
+            profile,
+            None,
+            cancel,
+            progress,
+        )
+    }
+
+    pub fn render_assembled_film_with_mix(
+        &self,
+        segments: &[ConcatSegment],
+        width: u32,
+        height: u32,
+        fps: u32,
+        output_path: &Path,
+        profile: AssembledFilmProfile,
+        mix: Option<&AssembledFilmMixOptions>,
+        cancel: &CancellationToken,
+        progress: Arc<dyn Fn(f32) + Send + Sync>,
+    ) -> Result<PathBuf, MediaProbeError> {
         if segments.is_empty() {
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffmpeg".into(),
@@ -719,13 +815,14 @@ impl FfmpegRenderer {
             .iter()
             .map(ConcatSegment::effective_duration_ms)
             .fold(0u64, u64::saturating_add);
-        let args = build_assembled_film_ffmpeg_args(
+        let args = build_assembled_film_ffmpeg_args_with_mix(
             &resolved,
             width,
             height,
             fps,
             output_path,
             profile,
+            mix,
         );
         let preview = matches!(profile, AssembledFilmProfile::Preview);
         let started = Instant::now();
@@ -886,6 +983,26 @@ pub fn build_assembled_film_ffmpeg_args(
     output_path: &Path,
     profile: AssembledFilmProfile,
 ) -> Vec<OsString> {
+    build_assembled_film_ffmpeg_args_with_mix(
+        segments,
+        width,
+        height,
+        fps,
+        output_path,
+        profile,
+        None,
+    )
+}
+
+pub fn build_assembled_film_ffmpeg_args_with_mix(
+    segments: &[ConcatSegment],
+    width: u32,
+    height: u32,
+    fps: u32,
+    output_path: &Path,
+    profile: AssembledFilmProfile,
+    mix: Option<&AssembledFilmMixOptions>,
+) -> Vec<OsString> {
     let preview = matches!(profile, AssembledFilmProfile::Preview);
     let mut args: Vec<OsString> = vec![
         OsString::from("-hide_banner"),
@@ -922,6 +1039,22 @@ pub fn build_assembled_film_ffmpeg_args(
     }
 
     if !segments.is_empty() {
+        let overlays = mix
+            .iter()
+            .flat_map(|mix| &mix.overlays)
+            .filter(|clip| clip.effective_duration_ms() > 0)
+            .collect::<Vec<_>>();
+        for clip in &overlays {
+            args.extend([
+                OsString::from("-protocol_whitelist"),
+                OsString::from("file"),
+                OsString::from("-i"),
+                clip.path.as_os_str().to_os_string(),
+            ]);
+        }
+        let burned_subtitles = mix
+            .filter(|_| !preview)
+            .and_then(|mix| mix.burn_subtitles_srt.as_deref());
         let mut filter_parts = Vec::with_capacity(segments.len() * 2 + 2);
         let mut concat_inputs = String::new();
         for (index, segment) in segments.iter().enumerate() {
@@ -933,10 +1066,18 @@ pub fn build_assembled_film_ffmpeg_args(
             ));
             concat_inputs.push_str(&format!("[v{index}]"));
         }
+        let picture_label = if burned_subtitles.is_some() {
+            "vcat"
+        } else {
+            "vout"
+        };
         filter_parts.push(format!(
-            "{concat_inputs}concat=n={}:v=1:a=0[vout]",
+            "{concat_inputs}concat=n={}:v=1:a=0[{picture_label}]",
             segments.len()
         ));
+        if let Some(path) = burned_subtitles {
+            filter_parts.push(format!("[vcat]{}[vout]", subtitles_filter(path)));
+        }
 
         let mut audio_concat_inputs = String::new();
         for (index, input) in audio_inputs.iter().enumerate() {
@@ -954,10 +1095,23 @@ pub fn build_assembled_film_ffmpeg_args(
             }
             audio_concat_inputs.push_str(&format!("[a{index}]"));
         }
+        let audio_label = if mix.is_some() { "asrc_raw" } else { "aout" };
         filter_parts.push(format!(
-            "{audio_concat_inputs}concat=n={}:v=0:a=1[aout]",
+            "{audio_concat_inputs}concat=n={}:v=0:a=1[{audio_label}]",
             segments.len()
         ));
+        if let Some(mix) = mix {
+            let film_frames = segments
+                .iter()
+                .map(|segment| segment.frame_count(safe_fps))
+                .fold(0u64, u64::saturating_add);
+            filter_parts.extend(film_mix_filters(
+                mix,
+                &overlays,
+                segments.len(),
+                film_frames as f64 / f64::from(safe_fps),
+            ));
+        }
 
         args.extend([
             OsString::from("-filter_complex"),
@@ -997,6 +1151,117 @@ pub fn build_assembled_film_ffmpeg_args(
     args.push(output_path.as_os_str().to_os_string());
 
     args
+}
+
+fn film_mix_filters(
+    mix: &AssembledFilmMixOptions,
+    overlays: &[&AudioOverlayClip],
+    first_input: usize,
+    film_seconds: f64,
+) -> Vec<String> {
+    let source_volume = if mix.source_muted {
+        "volume=0".to_owned()
+    } else {
+        format!("volume={:.1}dB", mix.source_gain_db)
+    };
+    let mut filters = vec![format!("[asrc_raw]{source_volume}[asrc]")];
+    filters.extend(
+        overlays
+            .iter()
+            .enumerate()
+            .map(|(index, clip)| clip.filter(first_input + index, index)),
+    );
+    let has_dialogue = push_overlay_bus(
+        &mut filters,
+        overlays,
+        AudioMixTrackRole::Dialogue,
+        "adlg",
+    );
+    let has_effects =
+        push_overlay_bus(&mut filters, overlays, AudioMixTrackRole::Sfx, "asfx");
+    let has_music = push_overlay_bus(&mut filters, overlays, AudioMixTrackRole::Bgm, "abgm");
+
+    let ducking_db = mix
+        .bgm_ducking_db
+        .filter(|ducking_db| has_dialogue && has_music && *ducking_db < 0.0);
+    if let Some(ducking_db) = ducking_db {
+        let wet = 1.0 - 10f32.powf(ducking_db / 20.0);
+        filters.push("[adlg]asplit=2[adlg_mix][adlg_key]".to_owned());
+        filters.push("[adlg_key]apad[adlg_sc]".to_owned());
+        filters.push(format!(
+            "[abgm][adlg_sc]sidechaincompress=threshold=0.003:ratio=20:attack=20:release=300:mix={wet:.4}[abgm_ducked]"
+        ));
+    }
+    let mut buses = vec!["[asrc]"];
+    if has_dialogue {
+        buses.push(if ducking_db.is_some() {
+            "[adlg_mix]"
+        } else {
+            "[adlg]"
+        });
+    }
+    if has_effects {
+        buses.push("[asfx]");
+    }
+    if has_music {
+        buses.push(if ducking_db.is_some() {
+            "[abgm_ducked]"
+        } else {
+            "[abgm]"
+        });
+    }
+    let mut master = if buses.len() == 1 {
+        "[asrc]anull".to_owned()
+    } else {
+        format!(
+            "{}amix=inputs={}:normalize=0:duration=first",
+            buses.concat(),
+            buses.len()
+        )
+    };
+    if let Some(target_lufs) = mix.target_lufs {
+        master.push_str(&format!(
+            ",loudnorm=I={target_lufs:.1}:TP=-1.5:LRA=11,aresample=48000,atrim=duration={film_seconds:.3}"
+        ));
+    }
+    filters.push(format!("{master}[aout]"));
+    filters
+}
+
+fn push_overlay_bus(
+    filters: &mut Vec<String>,
+    overlays: &[&AudioOverlayClip],
+    role: AudioMixTrackRole,
+    label: &str,
+) -> bool {
+    let inputs = overlays
+        .iter()
+        .enumerate()
+        .filter(|(_, clip)| clip.role == role)
+        .map(|(index, _)| format!("[o{index}]"))
+        .collect::<Vec<_>>();
+    if inputs.is_empty() {
+        return false;
+    }
+    filters.push(format!(
+        "{}amix=inputs={}:normalize=0[{label}]",
+        inputs.concat(),
+        inputs.len()
+    ));
+    true
+}
+
+fn subtitles_filter(path: &Path) -> String {
+    let option = path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace(':', "\\:");
+    format!("subtitles='{}'", option.replace('\'', "'\\''"))
+}
+
+fn seconds(milliseconds: u64) -> f64 {
+    milliseconds as f64 / 1000.0
 }
 
 fn trim_boundary_seconds(rounded_ms: u64) -> f64 {
@@ -1973,6 +2238,163 @@ mod tests {
         assert_eq!(
             args,
             expected.into_iter().map(OsString::from).collect::<Vec<_>>()
+        );
+    }
+
+    fn mix_graph(mix: Option<&AssembledFilmMixOptions>, profile: AssembledFilmProfile) -> String {
+        let args = build_assembled_film_ffmpeg_args_with_mix(
+            &[video_segment("shot_01.mp4", 4000, ConcatAudio::Silence)],
+            1280,
+            720,
+            24,
+            Path::new("out.mp4"),
+            profile,
+            mix,
+        );
+        let index = args
+            .iter()
+            .position(|arg| arg == "-filter_complex")
+            .expect("filter argument");
+        args[index + 1].to_string_lossy().into_owned()
+    }
+
+    fn overlay(path: &str, role: AudioMixTrackRole, start_ms: u64) -> AudioOverlayClip {
+        AudioOverlayClip {
+            path: PathBuf::from(path),
+            role,
+            start_ms,
+            duration_ms: 1500,
+            ..Default::default()
+        }
+    }
+
+    const SILENT_SOURCE: &str = "aevalsrc=0|0:d=4.000:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1";
+
+    #[test]
+    fn source_only_film_keeps_the_graph_without_a_mix() {
+        let segments = [video_segment("shot_01.mp4", 4000, ConcatAudio::Silence)];
+        for profile in [AssembledFilmProfile::Export, AssembledFilmProfile::Preview] {
+            let graph = mix_graph(None, profile);
+            assert_eq!(graph, filter_graph(&segments, profile));
+            assert!(
+                graph.ends_with(&format!("concat=n=1:v=1:a=0[vout];{SILENT_SOURCE}[aout]")),
+                "{graph}"
+            );
+        }
+    }
+
+    #[test]
+    fn four_track_mix_ducks_music_under_dialogue_and_normalizes_loudness() {
+        let mut dialogue = overlay("voice.wav", AudioMixTrackRole::Dialogue, 500);
+        dialogue.trim_start_ms = 100;
+        dialogue.trim_end_ms = Some(1300);
+        dialogue.fade_in_ms = 200;
+        dialogue.fade_out_ms = 300;
+        let mut music = overlay("music.mp3", AudioMixTrackRole::Bgm, 0);
+        music.gain_db = -6.0;
+        let mix = AssembledFilmMixOptions {
+            source_gain_db: -3.0,
+            overlays: vec![
+                dialogue,
+                overlay("empty.wav", AudioMixTrackRole::Sfx, 0),
+                overlay("door.wav", AudioMixTrackRole::Sfx, 1000),
+                music,
+            ],
+            bgm_ducking_db: Some(-12.0),
+            target_lufs: Some(-14.0),
+            ..Default::default()
+        };
+        let mut skipped = mix.clone();
+        skipped.overlays[1].duration_ms = 0;
+        let graph = mix_graph(Some(&skipped), AssembledFilmProfile::Export);
+        let expected = format!(
+            "{SILENT_SOURCE}[asrc_raw];[asrc_raw]volume=-3.0dB[asrc];\
+             [1:a]atrim=start=0.100:end=1.300,asetpts=PTS-STARTPTS,{MIX_AUDIO_FORMAT},volume=0.0dB,afade=t=in:st=0:d=0.200,afade=t=out:st=0.900:d=0.300,adelay=500|500[o0];\
+             [2:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS,{MIX_AUDIO_FORMAT},volume=0.0dB,adelay=1000|1000[o1];\
+             [3:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS,{MIX_AUDIO_FORMAT},volume=-6.0dB,adelay=0|0[o2];\
+             [o0]amix=inputs=1:normalize=0[adlg];\
+             [o1]amix=inputs=1:normalize=0[asfx];\
+             [o2]amix=inputs=1:normalize=0[abgm];\
+             [adlg]asplit=2[adlg_mix][adlg_key];[adlg_key]apad[adlg_sc];\
+             [abgm][adlg_sc]sidechaincompress=threshold=0.003:ratio=20:attack=20:release=300:mix=0.7488[abgm_ducked];\
+             [asrc][adlg_mix][asfx][abgm_ducked]amix=inputs=4:normalize=0:duration=first,loudnorm=I=-14.0:TP=-1.5:LRA=11,aresample=48000,atrim=duration=4.000[aout]"
+        );
+        assert!(graph.ends_with(&expected), "{graph}");
+        let grouped = mix_graph(Some(&mix), AssembledFilmProfile::Export);
+        assert!(
+            grouped.contains("[o1][o2]amix=inputs=2:normalize=0[asfx]"),
+            "{grouped}"
+        );
+    }
+
+    #[test]
+    fn overlay_inputs_follow_the_video_inputs_before_the_filter_graph() {
+        let mix = AssembledFilmMixOptions {
+            overlays: vec![overlay("voice.wav", AudioMixTrackRole::Dialogue, 0)],
+            ..Default::default()
+        };
+        let args = build_assembled_film_ffmpeg_args_with_mix(
+            &[video_segment("shot_01.mp4", 4000, ConcatAudio::Silence)],
+            1280,
+            720,
+            24,
+            Path::new("out.mp4"),
+            AssembledFilmProfile::Export,
+            Some(&mix),
+        );
+        let expected = [
+            "-i",
+            "shot_01.mp4",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "voice.wav",
+            "-filter_complex",
+        ]
+        .map(OsString::from);
+        assert!(args.windows(expected.len()).any(|window| window == expected));
+    }
+
+    #[test]
+    fn burned_subtitles_escape_the_path_and_stay_out_of_previews() {
+        let mix = AssembledFilmMixOptions {
+            burn_subtitles_srt: Some(PathBuf::from("/tmp/we'ird, [d]:x;y/s.srt")),
+            ..Default::default()
+        };
+        let graph = mix_graph(Some(&mix), AssembledFilmProfile::Export);
+        assert!(
+            graph.contains(
+                r"concat=n=1:v=1:a=0[vcat];[vcat]subtitles='/tmp/we\'\''ird, [d]\:x;y/s.srt'[vout];"
+            ),
+            "{graph}"
+        );
+        assert_eq!(
+            subtitles_filter(Path::new(r"C:\film\s.srt")),
+            r"subtitles='C\:\\film\\s.srt'"
+        );
+        let preview = mix_graph(Some(&mix), AssembledFilmProfile::Preview);
+        assert!(!preview.contains("subtitles="), "{preview}");
+        assert!(preview.contains("a=0[vout];"), "{preview}");
+    }
+
+    #[test]
+    fn muted_source_keeps_timing_under_standalone_dialogue() {
+        let mix = AssembledFilmMixOptions {
+            source_gain_db: 3.0,
+            source_muted: true,
+            overlays: vec![overlay("voice.wav", AudioMixTrackRole::Dialogue, 250)],
+            bgm_ducking_db: Some(-12.0),
+            ..Default::default()
+        };
+        let graph = mix_graph(Some(&mix), AssembledFilmProfile::Export);
+        assert!(
+            graph.ends_with(&format!(
+                "{SILENT_SOURCE}[asrc_raw];[asrc_raw]volume=0[asrc];\
+                 [1:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS,{MIX_AUDIO_FORMAT},volume=0.0dB,adelay=250|250[o0];\
+                 [o0]amix=inputs=1:normalize=0[adlg];\
+                 [asrc][adlg]amix=inputs=2:normalize=0:duration=first[aout]"
+            )),
+            "{graph}"
         );
     }
 

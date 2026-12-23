@@ -10,7 +10,11 @@ pub mod schema;
 pub mod storyboard;
 pub mod syntax;
 
-pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
+pub use assemble_film::{
+    FILM_DOCUMENT_VERSION, FilmAudioClip, FilmAudioTrack, FilmAudioTracks, FilmClip, FilmDocument,
+    FilmMixSettings, FilmTimeline, MissingVideoShot, PersistedClipTrim, order_shot_symbols,
+    parse_film_document, serialize_film_document,
+};
 pub use compiler::{
     AudioMode, BoundSlot, CandidateSlot, CompileMode, CompilePlan, CompileResult, Consumer,
     EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,

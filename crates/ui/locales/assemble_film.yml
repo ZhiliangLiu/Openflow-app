@@ -54,8 +54,8 @@ assemble_film.preview.preparing:
   en: 'Preparing preview %{percent}'
   zh-CN: '正在准备预览 %{percent}'
 assemble_film.preview.stale:
-  en: 'Clips changed'
-  zh-CN: '片段已更改'
+  en: 'Clips or sound changed'
+  zh-CN: '片段或声音已更改'
 assemble_film.preview.regenerate:
   en: 'Regenerate preview'
   zh-CN: '重新生成预览'
@@ -69,8 +69,8 @@ assemble_film.action.export_subtitles:
   en: 'Export Subtitles (.srt)'
   zh-CN: '导出字幕 (.srt)'
 assemble_film.subtitles_saved:
-  en: 'Subtitles saved: %{path}'
-  zh-CN: '字幕已保存：%{path}'
+  en: 'Subtitles saved: %{path} · %{timing}'
+  zh-CN: '字幕已保存：%{path} · %{timing}'
 assemble_film.subtitles_empty:
   en: 'No dialogue found for the selected shots. Add spoken lines to the storyboard or the prompts.'
   zh-CN: '所选镜头没有找到台词。请在分镜表或提示词中写入对白。'
@@ -143,3 +143,93 @@ assemble_film.trim.duplicate_frame_hint:
 assemble_film.trim.freeze_padded:
   en: 'Freeze-padded +%{milliseconds} ms'
   zh-CN: '静帧补齐 +%{milliseconds} ms'
+assemble_film.load_failed:
+  en: 'Couldn’t read this canvas’s film.xml. Changes made here aren’t saved until it can be read again.'
+  zh-CN: '无法读取此画布的 film.xml。在它恢复可读之前，这里的改动不会保存。'
+assemble_film.subtitle_timing.measured:
+  en: 'Measured subtitle timing'
+  zh-CN: '字幕时间：实测'
+assemble_film.subtitle_timing.estimated:
+  en: 'Estimated subtitle timing'
+  zh-CN: '字幕时间：估算'
+assemble_film.subtitle_timing.mixed:
+  en: 'Subtitle timing: %{measured} measured, %{estimated} estimated'
+  zh-CN: '字幕时间：%{measured} 条实测，%{estimated} 条估算'
+assemble_film.track.source:
+  en: 'Clip sound'
+  zh-CN: '片段原声'
+assemble_film.track.dialogue:
+  en: 'Dialogue'
+  zh-CN: '对白'
+assemble_film.track.sfx:
+  en: 'Effects'
+  zh-CN: '音效'
+assemble_film.track.bgm:
+  en: 'Music'
+  zh-CN: '音乐'
+assemble_film.mix.title:
+  en: 'Sound and subtitles'
+  zh-CN: '声音与字幕'
+assemble_film.mix.mute_source:
+  en: 'Mute clip sound'
+  zh-CN: '静音片段原声'
+assemble_film.mix.volume:
+  en: 'Volume'
+  zh-CN: '音量'
+assemble_film.mix.volume_down:
+  en: '−1 dB'
+  zh-CN: '−1 dB'
+assemble_film.mix.volume_up:
+  en: '+1 dB'
+  zh-CN: '+1 dB'
+assemble_film.mix.decibels:
+  en: '%{value} dB'
+  zh-CN: '%{value} dB'
+assemble_film.mix.starts_at:
+  en: 'Starts at'
+  zh-CN: '开始于'
+assemble_film.mix.back_1s:
+  en: '−1 s'
+  zh-CN: '−1 秒'
+assemble_film.mix.forward_1s:
+  en: '+1 s'
+  zh-CN: '+1 秒'
+assemble_film.mix.align_to_shot:
+  en: 'Align to shot'
+  zh-CN: '对齐到镜头'
+assemble_film.mix.remove:
+  en: 'Remove %{title}'
+  zh-CN: '移除 %{title}'
+assemble_film.mix.track_empty:
+  en: 'No audio on this track'
+  zh-CN: '此轨道没有音频'
+assemble_film.mix.sources:
+  en: 'Audio on this canvas'
+  zh-CN: '此画布上的音频'
+assemble_film.mix.sources_empty:
+  en: 'Adopt a take on an audio generation node to add it here.'
+  zh-CN: '在音频生成节点上采纳一条候选后，即可添加到这里。'
+assemble_film.mix.attach:
+  en: 'Add %{title} to %{track}'
+  zh-CN: '将 %{title} 添加到%{track}'
+assemble_film.mix.ducking:
+  en: 'Lower music under dialogue'
+  zh-CN: '对白时压低音乐'
+assemble_film.mix.ducking_description:
+  en: 'Music gets quieter while a dialogue clip plays.'
+  zh-CN: '对白片段播放时自动降低音乐音量。'
+assemble_film.mix.loudness:
+  en: 'Loudness (LUFS)'
+  zh-CN: '响度 (LUFS)'
+assemble_film.mix.loudness_description:
+  en: 'Evens out the overall volume of the rendered film.'
+  zh-CN: '统一成片的整体音量。'
+assemble_film.mix.loudness_off:
+  en: 'Off'
+  zh-CN: '关闭'
+assemble_film.mix.burn_subtitles:
+  en: 'Burn in subtitles'
+  zh-CN: '烧录字幕'
+assemble_film.mix.burn_subtitles_description:
+  en: 'Draws the subtitles into the picture when you render. The preview doesn’t show them.'
+  zh-CN: '渲染时将字幕写入画面，预览中不显示。'
