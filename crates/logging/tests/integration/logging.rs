@@ -449,10 +449,23 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             log::debug!(target: "naga::front::wgsl", "wgsl debug noise");
             log::info!(target: "wgpu_core::instance", "wgpu core info noise");
             log::debug!(target: "wgpu_hal::metal", "wgpu hal debug noise");
+            log::debug!(target: "cranelift_codegen::context", "cranelift debug noise");
+            log::info!(target: "cranelift_codegen::context", "cranelift info noise");
+            logging::debug!(target: "h2::codec", "h2 debug noise");
+            logging::info!(target: "h2::codec", "h2 info noise");
+            log::warn!(target: "cranelift_codegen::context", "cranelift warning kept");
+            logging::warn!(target: "h2::codec", "h2 warning kept");
+            log::warn!(target: "naga::front::wgsl", "naga warning kept");
+            log::warn!(target: "wgpu_core::instance", "wgpu core warning kept");
             log::warn!(target: "wgpu_hal::metal", "wgpu hal warning kept");
-            if cfg!(debug_assertions) {
-                logging::debug!(target: "app", state = "running");
-            }
+            logging::info!(target: "app", state = "running");
+            logging::info!(target: "document::perf", state = "running");
+            logging::info!(target: "node_graph", state = "running");
+            logging::info!(target: "workspace", state = "running");
+            logging::debug!(target: "app", state = "running");
+            logging::debug!(target: "document::perf", state = "running");
+            logging::debug!(target: "node_graph", state = "running");
+            logging::debug!(target: "workspace", state = "running");
             assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
             let page = logging.query(LogQuery::new().with_min_level(Level::TRACE))?;
             let third_party: Vec<_> = page
@@ -460,24 +473,37 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
                 .iter()
                 .filter(|record| record.target() == "third_party")
                 .collect();
-            assert_eq!(third_party.len(), 1);
-            assert_eq!(
-                third_party.first().map(|record| record.level()),
-                Some(Level::WARN)
+            assert_eq!(third_party.len(), 5);
+            assert!(
+                third_party
+                    .iter()
+                    .all(|record| record.level() == Level::WARN)
             );
-            if cfg!(debug_assertions) {
-                assert_eq!(page.records().len(), 2);
-                assert!(page.records().iter().any(|record| {
-                    record.level() == Level::DEBUG
-                        && record.target() == "app"
-                        && record
-                            .fields()
-                            .iter()
-                            .any(|(key, value)| key == "state" && value == "running")
-                }));
+            let enabled_levels: &[Level] = if cfg!(debug_assertions) {
+                &[Level::INFO, Level::DEBUG]
             } else {
-                assert_eq!(page.records().len(), 1);
+                &[Level::INFO]
+            };
+            let modules = ["app", "document", "node_graph", "workspace"];
+            for module in modules {
+                for level in enabled_levels {
+                    assert!(
+                        page.records().iter().any(|record| {
+                            record.level() == *level
+                                && record.target() == module
+                                && record
+                                    .fields()
+                                    .iter()
+                                    .any(|(key, value)| key == "state" && value == "running")
+                        }),
+                        "missing {level} record for {module}"
+                    );
+                }
             }
+            assert_eq!(
+                page.records().len(),
+                third_party.len() + modules.len() * enabled_levels.len()
+            );
         }
         "filter-invalid" => {
             assert_eq!(

@@ -121,9 +121,8 @@ impl Shared {
 
     pub(crate) fn enqueue(&self, record: Arc<LogRecord>) {
         let level = level_number(record.level) - 1;
-        if let Some(mut queues) = try_lock(&self.queues)
-            && !self.stop.load(Ordering::Acquire)
-        {
+        let mut queues = lock(&self.queues);
+        if !self.stop.load(Ordering::Acquire) {
             let urgent = level <= 1;
             let available = if urgent {
                 queues.urgent.len() < self.urgent_capacity
@@ -144,6 +143,7 @@ impl Shared {
                 return;
             }
         }
+        drop(queues);
         self.dropped[level].fetch_add(1, Ordering::SeqCst);
     }
 
@@ -811,6 +811,36 @@ mod tests {
         shared.complete(&batch, true);
         assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
         assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
+    }
+
+    #[test]
+    fn enqueue_keeps_records_during_brief_lock_contention() -> Result<(), Box<dyn Error>> {
+        let shared = Shared::new(7, 1, 1);
+        let (ready, held) = mpsc::sync_channel(0);
+        thread::scope(|scope| {
+            let queues = &shared.queues;
+            scope.spawn(move || {
+                let _held_queues = lock(queues);
+                if ready.send(()).is_ok() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            held.recv()?;
+            shared.enqueue(event(Level::DEBUG));
+            shared.enqueue(event(Level::WARN));
+            Ok::<(), mpsc::RecvError>(())
+        })?;
+        let mut batch = Vec::new();
+        shared.take_batch(&mut batch);
+        assert_eq!(
+            batch
+                .iter()
+                .map(|queued| queued.record.level)
+                .collect::<Vec<_>>(),
+            [Level::DEBUG, Level::WARN],
+        );
+        assert_eq!(shared.status("test").dropped, [0; 5]);
+        Ok(())
     }
 
     #[test]

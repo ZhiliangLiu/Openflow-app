@@ -12,8 +12,20 @@ pub use crate::handle::{LogGuard, LogHandle, init, record_startup_failure};
 pub use crate::live::LogStream;
 pub use crate::redact::Secret;
 
-const DEFAULT_DEBUG_FILTER: &str = "debug,naga=warn,wgpu_core=warn,wgpu_hal=warn";
-const DEFAULT_INFO_FILTER: &str = "info,naga=warn,wgpu_core=warn,wgpu_hal=warn";
+use crate::redact::MODULES;
+
+fn default_filter() -> String {
+    let level = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "info"
+    };
+    let mut directives = String::from("warn");
+    for module in MODULES {
+        directives.push_str(&format!(",{module}={level}"));
+    }
+    directives
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct LogEvents {
@@ -63,12 +75,7 @@ impl LogConfig {
         Self {
             directory: directory.into(),
             app_version: app_version.into(),
-            filter: if cfg!(debug_assertions) {
-                DEFAULT_DEBUG_FILTER
-            } else {
-                DEFAULT_INFO_FILTER
-            }
-            .into(),
+            filter: default_filter(),
             retention_days: 7,
             max_database_bytes: 500_000_000,
             live_capacity: 5000,
