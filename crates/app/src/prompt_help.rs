@@ -23,8 +23,7 @@ use workspace::{
 use crate::adapters::attachment_store::WorkspaceAttachmentStore;
 use crate::adapters::run_admission::AgentManager;
 use crate::agent_queries::{
-    CHEAT_SHEET, agent_cards, annotate_media_cards, diagnostic_message, frozen_images,
-    project_overview_value,
+    CHEAT_SHEET, agent_cards, annotate_media_cards, diagnostic_message, project_overview_value,
 };
 use crate::local_compositor::TITLE_CARD_MODEL_ID;
 use crate::platform_entry::{
@@ -2807,18 +2806,6 @@ pub(crate) async fn build_frozen_context_from_parts(
     let overview = project_overview_value(semantic_snapshot);
     let mut cards = agent_cards(semantic_snapshot, message);
     annotate_media_cards(handle, &mut cards).await;
-    let mut images = prompt_images;
-    for image in frozen_images(handle, message).await {
-        if images.len() >= PROMPT_HELP_IMAGE_LIMIT {
-            break;
-        }
-        if !images
-            .iter()
-            .any(|existing| existing.path == image.path && existing.mime_type == image.mime_type)
-        {
-            images.push(image);
-        }
-    }
     let semantic = handle.semantic_project()?;
     let epoch = format!(
         "{}:{}:{}",
@@ -2829,7 +2816,7 @@ pub(crate) async fn build_frozen_context_from_parts(
     Ok(
         FrozenProjectContext::new(CHEAT_SHEET.to_owned(), overview, cards)
             .with_epoch(epoch)
-            .with_images(images)
+            .with_images(prompt_images)
             .with_prompt_help_context(context_text),
     )
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent::{ToolError, ToolRequest, ToolScope, WorkspaceId};
+use agent::{ExecutionMode, ToolError, ToolRequest, ToolScope, WorkspaceId};
 use app::{
     App, AppConfig, AppHandle, ApprovalDecision, ConnectorSettingsChange, NewSemanticProject,
     PlatformPorts, ProjectLocation,
@@ -611,13 +611,15 @@ async fn keeps_web_fetch_when_search_credentials_are_missing() {
         .connector_tool_set(request, CancellationToken::new())
         .await
         .expect("list tools");
-    let names: Vec<String> = tools
-        .definitions()
-        .iter()
-        .map(|tool| tool.name.clone())
-        .collect();
+    let definitions = tools.definitions();
+    let names: Vec<String> = definitions.iter().map(|tool| tool.name.clone()).collect();
     assert!(names.iter().any(|name| name == "web_fetch"));
     assert!(!names.iter().any(|name| name == "web_search"));
+    let browser = definitions
+        .iter()
+        .find(|tool| tool.name == "browser")
+        .expect("browser tool");
+    assert_eq!(browser.execution_mode, ExecutionMode::Sequential);
     handle
         .close_connector_clients()
         .await

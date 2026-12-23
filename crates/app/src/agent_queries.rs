@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 use agent::{
-    AgentMention, FrozenProjectContext, ImageReference, MentionSource, MessagePart,
-    ModelResolveRequest, ModelResolver, ProjectAgentContext, SessionHandle, SessionMessageRole,
-    SkillCatalog, SkillEntry, UserMessage, WorkspaceId,
+    AgentMention, FrozenProjectContext, MentionSource, MessagePart, ModelResolveRequest,
+    ModelResolver, ProjectAgentContext, SessionHandle, SessionMessageRole, SkillCatalog,
+    SkillEntry, UserMessage, WorkspaceId,
 };
 use agent::plugin_audit::{PluginAuditEvent, PluginAuditStore};
 use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
@@ -1103,7 +1103,6 @@ impl ProjectAgentContext for AppProjectAgentContext {
             let overview = project_overview_value(&snapshot);
             let mut cards = agent_cards(&snapshot, &message);
             annotate_media_cards(&handle, &mut cards).await;
-            let images = frozen_images(&handle, &message).await;
             let epoch = format!(
                 "{}:{}:{}",
                 semantic.epoch().project().as_str(),
@@ -1112,8 +1111,7 @@ impl ProjectAgentContext for AppProjectAgentContext {
             );
             Ok(Some(
                 FrozenProjectContext::new(CHEAT_SHEET.to_owned(), overview, cards)
-                    .with_epoch(epoch)
-                    .with_images(images),
+                    .with_epoch(epoch),
             ))
         })
     }
@@ -1280,44 +1278,6 @@ pub(crate) async fn annotate_media_cards(handle: &AppHandle, cards: &mut [Value]
             );
         }
     }
-}
-
-pub(crate) async fn frozen_images(handle: &AppHandle, message: &UserMessage) -> Vec<ImageReference> {
-    let Ok((workspace, _)) = handle.semantic_workspace() else {
-        return Vec::new();
-    };
-    let mut images = Vec::new();
-    for attachment in message
-        .attachments
-        .iter()
-        .filter(|attachment| attachment.mime_type.starts_with("image/"))
-    {
-        let Ok(path) = WorkspacePath::parse(&attachment.path) else {
-            continue;
-        };
-        let Ok(Some(info)) = workspace.stat(&path).await else {
-            continue;
-        };
-        if info.entry_type() != EntryType::File || info.size() == 0 {
-            continue;
-        }
-        let id = path
-            .as_str()
-            .rsplit('/')
-            .next()
-            .and_then(|name| name.split('.').next())
-            .unwrap_or(path.as_str())
-            .to_owned();
-        images.push(ImageReference {
-            id,
-            path: path.as_str().to_owned(),
-            source_path: attachment.name.clone(),
-            mime_type: attachment.mime_type.clone(),
-            bytes: info.size(),
-            note: None,
-        });
-    }
-    images
 }
 
 pub(crate) fn agent_cards(snapshot: &SemanticSnapshot, message: &UserMessage) -> Vec<Value> {

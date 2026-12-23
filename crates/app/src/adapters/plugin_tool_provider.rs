@@ -5,8 +5,8 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use agent::{
-    AgentError, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation,
-    ToolOutput, ToolProvider, ToolRequest, ToolScope,
+    AgentError, ExecutionMode, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError,
+    ToolInvocation, ToolOutput, ToolProvider, ToolRequest, ToolScope,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -269,12 +269,17 @@ impl ToolProvider for PluginToolProvider {
                         contribution.description_key(),
                     );
                     let name = tool_model_name(&snapshot.plugin_id, contribution.name());
-                    let access = match contribution.access() {
-                        plugins::AssistantToolAccess::Read => ToolAccess::ReadOnly,
-                        plugins::AssistantToolAccess::Write => ToolAccess::Mutating,
+                    let (access, execution_mode) = match contribution.access() {
+                        plugins::AssistantToolAccess::Read => {
+                            (ToolAccess::ReadOnly, ExecutionMode::Parallel)
+                        }
+                        plugins::AssistantToolAccess::Write => {
+                            (ToolAccess::Mutating, ExecutionMode::Sequential)
+                        }
                     };
                     let definition = ToolDefinition::new(name, description, schema)
                         .with_access(access)
+                        .with_execution_mode(execution_mode)
                         .with_timeout(Duration::from_secs(u64::from(contribution.timeout_secs())))
                         .with_plugin(snapshot.plugin.clone());
                     tools.push(Arc::new(PluginTool {
@@ -379,6 +384,7 @@ mod tests {
             serde_json::from_str::<Value>(INTERACTIVE_V1_4_TOOL_SCHEMA).expect("schema")
         );
         assert_eq!(definition.access, ToolAccess::ReadOnly);
+        assert_eq!(definition.execution_mode, ExecutionMode::Parallel);
         assert_eq!(definition.timeout, Some(Duration::from_secs(42)));
         let plugin_ref = definition.plugin.expect("plugin ref");
         assert_eq!(plugin_ref.id, plugin.as_str());
@@ -391,6 +397,7 @@ mod tests {
             .expect("write tool");
         let write_definition = write.definition();
         assert_eq!(write_definition.access, ToolAccess::Mutating);
+        assert_eq!(write_definition.execution_mode, ExecutionMode::Sequential);
         assert_eq!(write_definition.timeout, Some(Duration::from_secs(60)));
 
         let child_request =

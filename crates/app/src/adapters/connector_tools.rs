@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use agent::{
-    AgentError, Tool, ToolContent, ToolContext, ToolDefinition, ToolError, ToolInvocation,
-    ToolOutput, ToolProvider, ToolRequest,
+    AgentError, ExecutionMode, Tool, ToolContent, ToolContext, ToolDefinition, ToolError,
+    ToolInvocation, ToolOutput, ToolProvider, ToolRequest,
 };
 use connectors::{
     BrowserAction, BrowserOutput, BrowserRequest, FetchOptions, McpClient, McpConnectConfig,
@@ -500,7 +500,6 @@ impl ConnectorTool {
                 let value = json!({
                     "url": page.url(),
                     "statusCode": page.status_code(),
-                    "text": page.text(),
                     "truncated": page.truncated(),
                 });
                 ToolOutput::text(page.text()).with_details(value)
@@ -998,6 +997,7 @@ fn browser_definition() -> ToolDefinition {
         }),
     )
     .with_access(agent::ToolAccess::Mutating)
+    .with_execution_mode(ExecutionMode::Sequential)
     .with_timeout(CONNECTOR_TOOL_TIMEOUT)
 }
 

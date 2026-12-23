@@ -1,4 +1,9 @@
+use std::io::Cursor;
+
 use agent::{AgentError, AttachmentStore, ImageInput, ImageReference, MentionMedia, WorkspaceId};
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::{self, FilterType};
+use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage};
 use types::CancellationToken;
 use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
 
@@ -6,6 +11,9 @@ use crate::PortFuture;
 
 pub(crate) const MAX_MENTION_BYTES: u64 = 100 * 1024 * 1024;
 const ATTACHMENT_ROOT: &str = ".openflow/attachments";
+const MAX_DECODED_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+const SEND_JPEG_QUALITIES: [u8; 3] = [85, 75, 65];
+const SEND_LONGEST_SIDES: [u32; 5] = [2048, 1536, 1024, 768, 512];
 
 pub(crate) const fn attachment_root() -> &'static str {
     ATTACHMENT_ROOT
@@ -217,12 +225,30 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             if image.bytes.is_empty() || image.bytes.len() as u64 > MAX_MENTION_BYTES {
                 return Err(AgentError::AttachmentInvalid);
             }
-            let mime_type = image.mime_type.to_ascii_lowercase();
+            let mut mime_type = image.mime_type.to_ascii_lowercase();
             if !mime_type.starts_with("image/") {
                 return Err(AgentError::AttachmentInvalid);
             }
-            let extension = extension_for(&mime_type).ok_or(AgentError::AttachmentInvalid)?;
-            let hash = sha256_hex(&image.bytes);
+            let mut extension = extension_for(&mime_type).ok_or(AgentError::AttachmentInvalid)?;
+            let mut bytes = image.bytes;
+            if let Some(limit) = image.max_send_bytes
+                && bytes.len() as u64 > limit
+            {
+                let (original, compressed) = tokio::task::spawn_blocking(move || {
+                    let compressed = compress_to_send_limit(&bytes, limit);
+                    (bytes, compressed)
+                })
+                .await
+                .map_err(|_| AgentError::AttachmentPublishFailed)?;
+                if let Some(compressed) = compressed {
+                    bytes = compressed;
+                    mime_type = "image/jpeg".to_owned();
+                    extension = "jpg";
+                } else {
+                    bytes = original;
+                }
+            }
+            let hash = sha256_hex(&bytes);
             let relative = format!("{ATTACHMENT_ROOT}/{hash}.{extension}");
             let path =
                 WorkspacePath::parse(&relative).map_err(|_| AgentError::AttachmentPublishFailed)?;
@@ -230,17 +256,63 @@ impl AttachmentStore for WorkspaceAttachmentStore {
                 return Err(AgentError::Cancelled);
             }
             self.ensure_directory(ATTACHMENT_ROOT).await?;
-            self.store(&path, &image.bytes, &cancel).await?;
+            self.store(&path, &bytes, &cancel).await?;
             Ok(ImageReference {
                 id: image.id,
                 path: relative.clone(),
                 source_path: relative,
                 mime_type,
-                bytes: image.bytes.len() as u64,
+                bytes: bytes.len() as u64,
                 note: None,
             })
         })
     }
+}
+
+fn compress_to_send_limit(bytes: &[u8], limit: u64) -> Option<Vec<u8>> {
+    let source = decode_opaque(bytes)?;
+    encode_jpeg_within(&source, limit).or_else(|| {
+        let longest_side = source.width().max(source.height());
+        SEND_LONGEST_SIDES
+            .into_iter()
+            .filter(|side| *side < longest_side)
+            .find_map(|side| {
+                encode_jpeg_within(&source.resize(side, side, FilterType::Triangle), limit)
+            })
+    })
+}
+
+fn decode_opaque(bytes: &[u8]) -> Option<DynamicImage> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    if decoder.total_bytes() > MAX_DECODED_IMAGE_BYTES {
+        return None;
+    }
+    let orientation = decoder.orientation().ok();
+    let mut decoded = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        decoded.apply_orientation(orientation);
+    }
+    if decoded.color().has_alpha() {
+        let mut background =
+            RgbaImage::from_pixel(decoded.width(), decoded.height(), Rgba([255; 4]));
+        imageops::overlay(&mut background, &decoded.to_rgba8(), 0, 0);
+        decoded = DynamicImage::ImageRgba8(background);
+    }
+    Some(DynamicImage::ImageRgb8(decoded.into_rgb8()))
+}
+
+fn encode_jpeg_within(source: &DynamicImage, limit: u64) -> Option<Vec<u8>> {
+    SEND_JPEG_QUALITIES.into_iter().find_map(|quality| {
+        let mut encoded = Vec::new();
+        source
+            .write_with_encoder(JpegEncoder::new_with_quality(&mut encoded, quality))
+            .ok()?;
+        (encoded.len() as u64 <= limit).then_some(encoded)
+    })
 }
 
 fn attachment_path_parts(path: &str) -> Option<(&str, &str)> {
@@ -407,7 +479,95 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{extension_for, infer_mime};
+    use super::*;
+    use image::{ImageFormat, RgbImage};
+
+    fn encode_png(source: DynamicImage) -> Vec<u8> {
+        let mut encoded = Cursor::new(Vec::new());
+        source
+            .write_to(&mut encoded, ImageFormat::Png)
+            .expect("encode png");
+        encoded.into_inner()
+    }
+
+    fn noise_png(width: u32, height: u32) -> Vec<u8> {
+        let mut state = 0x1234_5678u32;
+        let source = RgbImage::from_fn(width, height, |_, _| {
+            image::Rgb(std::array::from_fn(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            }))
+        });
+        encode_png(DynamicImage::ImageRgb8(source))
+    }
+
+    async fn publish_png(bytes: Vec<u8>, limit: u64) -> (ImageReference, Vec<u8>) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open(directory.path())
+            .await
+            .expect("workspace root");
+        let workspace = WorkspaceId::new();
+        let store = WorkspaceAttachmentStore::new(root, workspace.clone());
+        let reference = store
+            .publish(
+                workspace.clone(),
+                ImageInput {
+                    id: "image".to_owned(),
+                    bytes,
+                    mime_type: "image/png".to_owned(),
+                    max_send_bytes: Some(limit),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("publish");
+        let stored = store
+            .read(workspace, reference.clone(), CancellationToken::new())
+            .await
+            .expect("read");
+        (reference, stored)
+    }
+
+    #[tokio::test]
+    async fn publish_compresses_images_over_the_send_limit() {
+        let original = noise_png(1200, 600);
+        let limit = 200_000;
+        assert!(original.len() as u64 > limit);
+        let (reference, stored) = publish_png(original, limit).await;
+        assert_eq!(reference.mime_type, "image/jpeg");
+        assert_eq!(
+            reference.path,
+            format!("{ATTACHMENT_ROOT}/{}.jpg", sha256_hex(&stored))
+        );
+        assert_eq!(reference.bytes, stored.len() as u64);
+        assert!(reference.bytes <= limit);
+        assert_eq!(
+            image::guess_format(&stored).expect("format"),
+            ImageFormat::Jpeg
+        );
+        let decoded = image::load_from_memory(&stored).expect("decode");
+        assert_eq!(decoded.width(), decoded.height() * 2);
+    }
+
+    #[tokio::test]
+    async fn publish_keeps_images_within_the_send_limit_or_impossible_to_shrink() {
+        let original = noise_png(32, 32);
+        for limit in [original.len() as u64, 1] {
+            let (reference, stored) = publish_png(original.clone(), limit).await;
+            assert_eq!(reference.mime_type, "image/png");
+            assert_eq!(stored, original);
+        }
+    }
+
+    #[test]
+    fn compression_flattens_transparency_onto_white() {
+        let source = encode_png(DynamicImage::ImageRgba8(RgbaImage::new(16, 16)));
+        let compressed = compress_to_send_limit(&source, u64::MAX).expect("compressed");
+        let decoded = image::load_from_memory(&compressed)
+            .expect("decode")
+            .into_rgb8();
+        assert!(decoded.pixels().all(|pixel| pixel.0.iter().all(|channel| *channel > 250)));
+    }
 
     #[test]
     fn audio_webm_extension_round_trips_through_infer_mime() {
