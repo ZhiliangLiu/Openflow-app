@@ -497,12 +497,12 @@ impl ConnectorTool {
                     .fetch(&url, request_context(cancel))
                     .await
                     .map_err(|error| tool_error(AppError::from(error)))?;
-                let value = json!({
-                    "url": page.url(),
-                    "statusCode": page.status_code(),
-                    "truncated": page.truncated(),
-                });
-                ToolOutput::text(page.text()).with_details(value)
+                web_fetch_output(
+                    page.url(),
+                    page.status_code(),
+                    page.text(),
+                    page.truncated(),
+                )
             }
             ConnectorToolKind::Browser => {
                 let (client, owner) = self
@@ -687,6 +687,14 @@ fn browser_tab_id(arguments: &Value) -> Result<connectors::BrowserTabId, ToolErr
             connectors::BrowserTabId::parse(&text)
                 .map_err(|error| tool_error(AppError::from(error)))
         })
+}
+
+fn web_fetch_output(url: &str, status_code: u16, text: &str, truncated: bool) -> ToolOutput {
+    ToolOutput::text(text).with_details(json!({
+        "url": url,
+        "statusCode": status_code,
+        "truncated": truncated,
+    }))
 }
 
 fn browser_output(state: &connectors::BrowserState, output: &BrowserOutput) -> ToolOutput {
@@ -1004,6 +1012,20 @@ fn browser_definition() -> ToolDefinition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_fetch_details_do_not_repeat_the_page_text() {
+        let output = web_fetch_output("https://example.com/", 200, "page body", false);
+        assert_eq!(output.text_content(), "page body");
+        assert_eq!(
+            output.details,
+            Some(json!({
+                "url": "https://example.com/",
+                "statusCode": 200,
+                "truncated": false,
+            }))
+        );
+    }
 
     #[test]
     fn sha256_matches_known_vectors() {

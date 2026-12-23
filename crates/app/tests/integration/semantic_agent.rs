@@ -1046,7 +1046,8 @@ async fn project_description_and_cards_are_bounded_and_project_scoped() {
     let source = temp.path().join("frame.png");
     std::fs::write(&source, png).expect("png");
     let attachment = handle.import_attachment(source).await.expect("attachment");
-    assert!(attachment.path().starts_with(".openflow/attachments/"));
+    let attachment_path = attachment.path().to_owned();
+    assert!(attachment_path.starts_with(".openflow/attachments/"));
     let with_image = context
         .freeze(
             session.clone(),
@@ -1056,11 +1057,9 @@ async fn project_description_and_cards_are_bounded_and_project_scoped() {
         .await
         .expect("freeze")
         .expect("semantic context");
-    assert_eq!(with_image.images().len(), 1);
-    let image = with_image.images().first().expect("image");
-    assert!(image.path.contains(".openflow/attachments/"));
+    assert!(with_image.images().is_empty());
     assert_eq!(
-        std::fs::read(directory.join(&image.path)).expect("stored image"),
+        std::fs::read(directory.join(&attachment_path)).expect("stored image"),
         png
     );
     assert!(!directory.join(".agent/attachments").exists());

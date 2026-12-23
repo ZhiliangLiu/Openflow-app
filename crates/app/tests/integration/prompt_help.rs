@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use agent::{AgentMention, ProjectAgentContext};
+use agent::AgentMention;
 use app::{
     AgentMessage, CompileResult, CreativeDefaults, NewSemanticProject, PromptHelpIntent,
     PromptHelpTurn, PromptProposalStatus, RenameSubject, RunOptions, RunOutcome, SettingsPatch,
