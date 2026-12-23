@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -107,7 +106,9 @@ const IMPORT_WARN_MS: f64 = 500.0;
 const INTERACTION_WARN_MS: f64 = 200.0;
 const GESTURE_SAMPLES: usize = 4096;
 
-static DETAILED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static DETAILED: Cell<bool> = const { Cell::new(false) };
+}
 
 pub(crate) struct ScopedTimer {
     started: Instant,
@@ -126,11 +127,11 @@ impl ScopedTimer {
 }
 
 pub fn set_detailed(enabled: bool) {
-    DETAILED.store(enabled, Ordering::Relaxed);
+    DETAILED.set(enabled);
 }
 
 pub fn detailed() -> bool {
-    DETAILED.load(Ordering::Relaxed)
+    DETAILED.get()
 }
 
 #[non_exhaustive]

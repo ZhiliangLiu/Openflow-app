@@ -20892,6 +20892,7 @@ summary: First episode
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");
         cx.update(|cx| {
+            cx.set_reduce_motion(true);
             gpui_kit::init(cx);
             theme::install(
                 theme::ThemeRegistry::with_builtins()
