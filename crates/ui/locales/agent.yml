@@ -815,3 +815,90 @@ agent.approval.plugin_tool.tool:
 agent.approval.plugin_tool.source:
   en: 'Source: %{plugin_id}'
   zh-CN: '来源：%{plugin_id}'
+agent.composer.context_plugin_injected:
+  en: '+%{tokens} plugin'
+  zh-CN: '+%{tokens} 插件注入'
+agent.context.plugin_injected:
+  en: 'Plugin-injected'
+  zh-CN: '插件注入'
+agent.plugin.checking:
+  en: 'Checking with plugins…'
+  zh-CN: '插件检查中'
+agent.plugin.overlay_modified:
+  en: 'Model request view modified by %{plugin} (this request only, not saved to history)'
+  zh-CN: '模型请求视图已由 %{plugin} 修改（仅本次请求，未写入历史）'
+agent.plugin.overlay_edits:
+  en: 'Edits'
+  zh-CN: '修改数'
+agent.plugin.overlay_inserted:
+  en: 'Inserted messages'
+  zh-CN: '插入消息数'
+agent.plugin.overlay_tools:
+  en: 'Tools'
+  zh-CN: '工具'
+agent.plugin.overlay_tools_transition:
+  en: '%{before} → %{after}'
+  zh-CN: '%{before} → %{after}'
+agent.plugin.overlay_drop_tool_messages:
+  en: 'Dropped tool messages'
+  zh-CN: '丢弃工具消息'
+agent.plugin.overlay_repairs:
+  en: 'Host repairs'
+  zh-CN: '宿主修复'
+agent.plugin.overlay_base_digest:
+  en: 'Base digest'
+  zh-CN: '基础摘要'
+agent.plugin.overlay_effective_digest:
+  en: 'Effective digest'
+  zh-CN: '生效摘要'
+agent.plugin.none:
+  en: 'None'
+  zh-CN: '无'
+agent.plugin.yes:
+  en: 'Yes'
+  zh-CN: '是'
+agent.plugin.no:
+  en: 'No'
+  zh-CN: '否'
+agent.plugin.param_adjusted:
+  en: 'Parameters adjusted by %{plugin}'
+  zh-CN: '参数由 %{plugin} 调整'
+agent.plugin.param_detail:
+  en: '%{id}: %{requested} → %{effective}'
+  zh-CN: '%{id}：%{requested} → %{effective}'
+agent.plugin.param_clamped:
+  en: 'Clamped'
+  zh-CN: '已限幅'
+agent.plugin.replayed_badge:
+  en: 'Plugin replayed'
+  zh-CN: '插件回放'
+agent.plugin.extra_usage:
+  en: 'Plugin retries: %{count} · extra tokens: +%{input} in / +%{output} out'
+  zh-CN: '插件重试：%{count} 次 · 额外 Token：+%{input} 输入 / +%{output} 输出'
+agent.plugin.tool_original_rewritten:
+  en: 'Original / Rewritten'
+  zh-CN: '原文 / 改写'
+agent.plugin.tool_original:
+  en: 'Original'
+  zh-CN: '原文'
+agent.plugin.tool_rewritten:
+  en: 'Rewritten'
+  zh-CN: '改写'
+agent.plugin.tool_text_missing:
+  en: 'This version of the tool result is not available.'
+  zh-CN: '此版本的工具结果不可用。'
+agent.plugin.surface_close:
+  en: 'Close plugin panel'
+  zh-CN: '关闭插件面板'
+agent.plugin.surface_from:
+  en: 'From %{plugin}'
+  zh-CN: '来自 %{plugin}'
+agent.plugin.surface_action_tooltip:
+  en: '%{title} (from %{plugin})'
+  zh-CN: '%{title}（来自 %{plugin}）'
+agent.plugin.surface_unavailable:
+  en: 'Plugin surface unavailable'
+  zh-CN: '插件界面不可用'
+agent.plugin.surface_empty:
+  en: 'This plugin panel has no content yet.'
+  zh-CN: '此插件面板暂无内容。'
