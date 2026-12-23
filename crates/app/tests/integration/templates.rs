@@ -350,6 +350,7 @@ async fn creative_skill_default_templates_all_exist() {
         "voice/profile",
         "doc/script-scene",
         "doc/storyboard-table",
+        "doc/idea-bank",
         "lighting/cinematic-mood",
     ];
     for id in expected {

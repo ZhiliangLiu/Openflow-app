@@ -45,6 +45,8 @@ If a clip's picture ends before its declared duration, for example because its a
 
 ## Previewing Selected Clips
 
+Check single shots and [seams](04-canvas-and-generation.md#seam-inspection) first, then use the preview to judge the whole episode (see [the three review tiers](06-ai-assistant-skills-and-templates.md#standalone-creative-skills)).
+
 Click `Preview` to render the selected clips, in shot order, into one temporary low-resolution video and play it in a single player above the clip list. Openflow reuses a cached preview when the selected clips, their order, their trims, and the clip files have not changed, so repeated previews start immediately; the cache keeps the three most recently used previews in the app data cache and does not add files to the project.
 
 While a preview is being prepared, the preview area dims the first clip's poster and shows a determinate progress bar with `Preparing preview {percent}` and `Cancel`. Click `Cancel` to stop preparing and return to idle. Cached previews skip this step.

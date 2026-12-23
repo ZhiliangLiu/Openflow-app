@@ -74,6 +74,26 @@ Label each inference **observed** (clear sampled frame with address and index/ti
 
 Distinguish valid realized variation (a different but valid pose, timing, contact, or blocking that can be matched) from generation errors (identity drift or swap, missing or extra prop, wrong plot event). A drifted frame is not a reliable handover: `long-video-chaining` says when an earlier frame is safe and when to cut or re-anchor instead. Never adopt identity drift or a plot mistake as canon.
 
+## Three review tiers
+
+Review in this order, because a later tier cannot repair an earlier one:
+
+1. **Single shot**: closed questions per clip (next section).
+2. **Seam**: every join between neighboring clips (**Joins** below). The user can see and play the same join in the Seam inspection dialog (`seam_review`, `接缝检查`; a dialog, not a tool).
+3. **Full episode**: ask the user to watch the Assemble film preview once without stopping, and check hook, rhythm, total duration, voice consistency, and states carried across scenes. You cannot watch it, so mark these Uncertain until the user answers.
+
+Give every rejected item one reason code, the earliest cause rather than the most visible symptom, and record it in the generation-attempt ledger (`workflow` reference `references/methods/canvasAndDelivery.md` section 5), so repeated failures of one kind can be counted:
+
+| Code | Covers |
+|---|---|
+| `identity` | Face, age, build, wardrobe or variant is wrong, or people are swapped |
+| `location` | Geometry, landmarks, scale, light direction or prop placement drifts |
+| `contact-action` | Contact, grip, support, weight, handover or action is wrong or unfinished |
+| `audio-lipsync` | Line, voice, timing, lip sync or phantom speech is wrong |
+| `pacing` | Beat, cut point, shot length or hook misses the planned rhythm |
+
+A leaked label, watermark or sheet artifact takes the code of the layer it damages.
+
 ## Generated output and opening-still review
 
 Look first and compare second, because a reviewer who starts from the plan tends to see the plan. Before accepting a result or asking for a repair, inspect actual frames with `view_reference`, starting with the opening or `#first` plus representative adaptive samples; for video also sample around the motion boundary and near the end, and request `#last` before claiming the tail is blurred. Write down what is visible: how many people, who stands in front of whom, which way each torso and face points, what touches what, and what each hand holds.

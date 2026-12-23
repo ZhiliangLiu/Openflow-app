@@ -74,6 +74,8 @@ The built-in `Storyboard table` template and the Assistant use the same 11 colum
 | `台词/声音` (dialogue / sound) | Spoken lines in their original language, or ambient sound |
 | `关联资产` (assets) | `@{...}` references to the Library |
 
+Above each scene's table, the template has a short scene header: visual strategy, space (landmarks, key light, camera side), the characters, places, and props the scene shares with their exact variants, and rhythm. Fill it in before the rows, and start a new header and table for the next scene.
+
 Write the node ID as plain text: documents cannot reference generation nodes. A table with other columns still opens and can be edited; ask the Assistant to convert it when you want the new layout.
 
 ## The `@` Reference Picker and Inline Pills

@@ -21,6 +21,8 @@ Keep three axis systems distinct; mixing them flips left and right and breaks ey
 | Anatomical | The character's own body | "his right hand" |
 | Frame | Image left/right, upper/lower, foreground/background | "frame left, midground" |
 
+Settle the scene before its shots: one spatial map with landmarks, one key-light direction and one camera side of the axis, declared once in the storyboard's scene header and inherited by every shot, because decisions made shot by shot drift apart.
+
 Place bodies and props in world axes first, attach anatomical parts, then convert to frame axes for this camera. A reverse angle changes frame left/right and visible face sides while world positions stay fixed.
 
 - **State the scale trio** — shot size, the person's share of frame height, and a same-depth comparison against a fixed-size object plus a body landmark — because reference images carry identity, shape, and material but no size. A character close-up never means the person fills the shot, and a wide location reference never sets furniture scale.

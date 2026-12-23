@@ -17,13 +17,13 @@ Do not enter category determination when the first five hit.
 
 ## 2. Then judge what you have on hand
 
-This decides which step to start from, not which type of film to make. Whatever the starting point, first complete "Must ask before starting" in the category SOP, settle specifications such as per-episode duration and episode count, then fill in the table.
+This decides which step to start from, not which type of film to make. Except for a novel, whatever the starting point, first complete "Must ask before starting" in the category SOP, settle specifications such as per-episode duration and episode count, then fill in the table.
 
 | On hand | Where to start | What to do |
 |---|---|---|
 | A task (from a leader, client, teacher, competition) | Fill in requirements first | Audience, result, acceptance person, deadline; write them into S0 |
 | An idea (a point, an emotion, a one-line setting) | Establish the story first | After must-ask and specs, give three one-sentence stories, pick one, enter S1 |
-| A novel (two or three chapters or more) | Select material first | Select passages and episode outline; do not split evenly by chapter number; enter S1 |
+| A novel (two or three chapters or more) | Read and frame first | Initial reading, then one grouped framing card (format and look, episode length and count, adaptation tier, voice), then art style; read every chapter before locking the multi-episode outline; enter S1. Follow `references/methods/novelAdaptation.md` |
 | A script (with lines + scenes + characters) | Health-check first | Filmability, scene count and duration; enter S1 |
 | Material or a finished film (to revise, cut or continue) | Look at the material first | Handle only the affected scope; do not rerun the whole chain |
 
@@ -81,7 +81,7 @@ All 48 SOPs are starting values; follow what they say (see "Basis and precedence
 
 Every SOP is a short brief with the same headings: Applies / does not apply; Must ask before starting; What makes it work; AI-generation specifics and pitfalls; Assets and reference sheets.
 
-- Read the selected SOP in full, then ask its questions one at a time and settle the conservative defaults where answers are missing.
+- Read the selected SOP in full, then ask its questions one at a time, skipping what a novel's framing card already answered, and settle the conservative defaults where answers are missing.
 - Read methods directly from `references/methods/` when a stage needs them; each method stands alone.
 - Before delivery, check the film against the SOP's criteria and pitfalls and the methods' own checks. Common generation failures live in `references/methods/generationAndRevision.md`.
 

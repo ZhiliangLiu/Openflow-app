@@ -278,6 +278,12 @@ file_tree.template.builtin.character_variant_state:
 file_tree.template.builtin.character_variant_state.description:
   en: 'Delta skeleton for costume, age, or injury variants of an existing character.'
   zh-CN: '用于为已有角色创建服装、年龄或受伤状态变体的增量骨架。'
+file_tree.template.builtin.doc_idea_bank:
+  en: 'Idea bank'
+  zh-CN: '点子库'
+file_tree.template.builtin.doc_idea_bank.description:
+  en: 'Parking list for sharp or risky ideas cut in review, revisited once before locking.'
+  zh-CN: '存放评审中删掉的有锋芒或有风险的点子，锁稿前统一复看一次。'
 file_tree.template.builtin.doc_script_scene:
   en: 'Script scene'
   zh-CN: '剧本场次'

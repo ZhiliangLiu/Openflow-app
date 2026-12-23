@@ -796,6 +796,7 @@ mod tests {
         let ids = [
             "character/profile",
             "character/variant-state",
+            "doc/idea-bank",
             "doc/script-scene",
             "doc/storyboard-table",
             "framing/location-establishing",
@@ -809,7 +810,7 @@ mod tests {
             "style/art-direction",
             "voice/profile",
         ];
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 15);
         for locale in [LocalePreference::En, LocalePreference::ZhCn] {
             let _locale_guard = scope_locale(locale, None);
             for id in ids {

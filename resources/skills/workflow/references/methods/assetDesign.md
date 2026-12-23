@@ -18,6 +18,16 @@ When you do not need this document: existing assets suffice and can be reused di
 - **Numbers in frame**: on-screen numbers (phone, license plate, house/building/order numbers) use one notation throughout script, asset table, and prompts; spelled-out words and Arabic numerals are two notations ("four-zero-three" vs "403").
 - **Voice characters**: keep voice identity, line source, and a voice description (age/accent, pitch/timbre, speech rate/manner, emotional changes). Dialogue does not require an external voice sample; when native voice is supported, confirmed text description is enough.
 
+**Tier by appearance frequency × narrative weight**, and spend the work from the top:
+
+| Tier | Which | Build |
+|---|---|---|
+| Core | Recurs and drives the plot: protagonist, opponent, main location, core prop | Full sheet, variants, motion test (section 6) |
+| Recurring | Recurs with a small part, or appears rarely but turns the plot | One sheet or main image; variants only when the state changes |
+| Single-episode | Extras and one-off places or props | The single-episode rule above; never saved in the Global Library, because later episodes would inherit clutter |
+
+**Location masters rank with character sheets**: a space drifts faster than a face, since every new angle invents walls, doors, and light. **In a pilot, build only what appears in it**: episodes 1–3 for a 3-episode pilot, episode 1 for a 1-episode pilot. List later assets without images until the pilot passes.
+
 ## 2. Inventory and asset table
 
 Merge aliases of the same identity; record source (scene, event, segment) and applicable scope; mark what exists in the original text versus proposals and which old images are usable. Reuse a genuinely readable, sufficient old image directly rather than redoing it to unify layout. Do not claim the whole film is complete because the first segment is ready.
@@ -27,7 +37,7 @@ The asset table may merge into an existing production document; keep at least:
 | Field | Content |
 |---|---|
 | Identifier and name | Stable ID, name |
-| Type and state | Character / location / prop; default or named variant |
+| Type and state | Character / location / prop; state number and its exact variant ID (section 7) |
 | Source and scope | Scene, event, segment, or designated design use |
 | Anchors and keep items | Appearance or structure anchors; what must be kept or may change |
 | Existing file | Actual location; write "missing" if missing |
@@ -56,7 +66,7 @@ Priority is fixed: **identity > space and action > optics and light > style**. A
 
 ## 6. Adoption and acceptance
 
-A pretty sheet proves nothing; an asset only counts if it survives in motion. Start with a single test matching the storyboard: one action, shot size, and location, testing the character together with the location. Expand testing—different actions, shot sizes, locations, repeated generations until recognizable as the same person—only when the asset is central or a failure suggests more coverage. Add pressures (crying, laughing, speaking, phone call) only when those states are planned; a calm close-up is the most alike and most deceptive. Testing is generation; every batch asks the user first; test a small batch first and fill up after passing. If it breaks, revise wording first; rebuild the asset only when the same problem appears a second time.
+A pretty sheet proves nothing; an asset only counts if it survives in motion. Start with a single test matching the storyboard: one action, shot size, and location, testing the character together with the location. Expand testing—different actions, shot sizes, locations, repeated generations until recognizable as the same person—only when the asset is central or a failure suggests more coverage. Add pressures (crying, laughing, speaking, phone call) only when those states are planned; a calm close-up is the most alike and most deceptive. **Before expanding the full batch, test the four core assets in motion**: protagonist, opponent, main location master, core prop, in as few short clips as cover them. A flaw found here costs four images, not the whole batch. Testing is generation; every batch asks the user first; test a small batch first and fill up after passing. If it breaks, revise wording first; rebuild the asset only when the same problem appears a second time.
 
 Acceptance: identity and structure correct; body complete (not cropped); panel/view order and state consistent; spatial layout traversable; character sheet contains only the character and location sheet only the place; plot cross-check (character can do scripted actions, scene traversable, props usable). Keep test records—action, shot size, location, pass count—with one conclusion: **pass / revise wording / rebuild**.
 
@@ -72,4 +82,4 @@ Acceptance: identity and structure correct; body complete (not cropped); panel/v
 
 **How much change stops being retouching**: one place only, everything else unchanged → retouching; two or more places, or composition/identity/shot size → rebuild the whole sheet. Retouching uses the four lines in `references/methods/formatRules/assets.md` section 6. Change one theme at a time. **The face is a no-touch zone**: preserve face shape, skin texture, age, and lighting exactly so a coat change does not flatten or beautify the face.
 
-**Give a new state a new variant.** Add `<variant id="...">` with its own `<desc>` and media inside the owning entity XML under `entities/**/*.xml`, and keep old variants and files intact. Name variant IDs by the project `AGENTS.md` naming convention when set; day, night, and rain in the same space are separate variants or media states. Entity storage and schema follow skills `protocol/entity` and `asset-design`.
+**Give a new state a new variant.** Add `<variant id="...">` with its own `<desc>` and media inside the owning entity XML under `entities/**/*.xml`, and keep old variants and files intact. Number states in story order and put the same number in the asset table and the variant ID, so a storyboard row binds one exact look: state 01 is `default`, the next is `state02-torn-sleeve`, referenced as `@{linxiao/state02-torn-sleeve}`. Use the project `AGENTS.md` naming convention instead when set; day, night, and rain in the same space are separate variants or media states. Entity storage and schema follow skills `protocol/entity` and `asset-design`.

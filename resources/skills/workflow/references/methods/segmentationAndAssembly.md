@@ -24,7 +24,14 @@ If the beats are below the range, usually some scene was written as one sentence
 
 Record four durations separately: time the story needs, the model's per-generation cap, total duration of generated material, and final edit duration.
 
-**Storyboard the whole episode first, then group into clips.** Estimate each shot's seconds scene by scene and write the episode storyboard, then group rows into clips at the boundaries of section 3; do not first decide "6 clips × 15 seconds" and spread content evenly. **After the storyboard, add up shots once**; if total differs from episode duration by more than ten percent, delete or merge shots on the spot. Once clip grouping is fixed, return to the asset table and resolve items pending on clip count.
+**Rhythm before pictures.** For each scene, first write its header (skill `storyboard-shot`), then work in this order, because a picture written for the wrong length is written twice:
+
+1. **Dramatic beats**: what changes, in order.
+2. **Audio duration**: with external voice (narration, dubbed comic drama), measure a scratch reading or an authorized scratch TTS; with native audio, check that the line fits its shot at roughly 4–5 Chinese characters per second plus breath and reaction. Mark each figure measured or estimated.
+3. **Shot durations**: lock them from beats and audio.
+4. **Rows**: write the 11 columns, including opening and ending states.
+
+**Storyboard the whole episode first, then group into clips.** Write the episode storyboard scene by scene, then group rows into clips at the boundaries of section 3; do not first decide "6 clips × 15 seconds" and spread content evenly. **After the storyboard, add up shots once**; if total differs from episode duration by more than ten percent, delete or merge shots on the spot. Once clip grouping is fixed, return to the asset table and resolve items pending on clip count.
 
 **Minimum clip count = ⌈total duration ÷ per-generation cap⌉.** Use it for the budget; the real count follows from the storyboard and is usually higher. The cap follows the chosen model's capability (platform UI or model docs); changing models changes only the cap, not the formula.
 
@@ -38,6 +45,8 @@ Record four durations separately: time the story needs, the model's per-generati
 A scene carries continuous drama; a segment, or clip, is one generation; a shot is the viewing unit inside it. **One clip = one generation node = 1–N storyboard rows**: rows with the same node ID in `片段/生成方式` share one prompt and one generation, so do not create one node per row by default.
 
 **Choose segment boundaries at four places**: an action result, a turn-taking reaction, an information reveal, a change of stage goal. Do not mechanically fill the cap; keep a complete handover, contact, or decisive reaction inside one generation where possible (end after B finishes reading and looks up, not at "the hand has just touched the letter" jumping to "already read").
+
+**Dialogue clips**: a long line spoken to camera or in a clear frontal view with visible lips gets its own clip, so lip sync can be rerun alone; as a starting value, long means about 4 seconds of speech. Continuous action, reactions, and rapid short exchanges stay together in one clip, because splitting them rebuilds the space and breaks the timing between people.
 
 **The storyboard settles only on text and shot numbers.** Multi-reference direct generation takes asset images plus text, with no first-frame image in between; do not produce a first-frame image for every segment first.
 
@@ -62,11 +71,18 @@ If the model cannot shoot it, wording is not the problem. Fix these four at stor
 
 First ask "can one camera position shoot it?". If yes and none of the reasons below apply, it is a single shot. Reasons to go multi-shot: the user asks for cuts or montage; insert shots or shot–reverse-shot; one camera position cannot hold the action; a key detail needs a close-up; two simultaneous reactions need different angles; one scene needs geography, reaction, and detail at once; trailer-style, fragmented, memory, dream, impact, or beat-cut editing. "It would look better cut" does not count; "impact" and "beat" must point to specific seconds and actions. Write multiple shots in one clip with internal hard cuts; do not split them into several generations—splitting creates a new world each time.
 
+**Clips of 15–30 seconds are not the default**, even when the model allows them: the scene sets the length, and one failure in a long clip costs all of it. Merge rows into a longer multi-shot clip only when every condition can be checked in the storyboard or the ledger:
+
+- no complex body contact, no prop handover, and no new face entering;
+- no time jump inside the clip;
+- every internal hard cut has its timestamp fixed and written in the clip, in the notation of the active format file;
+- similar shot types have no recent consecutive failures in the generation-attempt ledger (`references/methods/canvasAndDelivery.md` section 5). With too few attempts to tell, mark this unknown and run a small pilot of one clip first.
+
 ## 7. Cut-point discipline
 
 - **Fix every cut point before writing**: the row durations of a clip give its cut seconds (3.5 s + 3 s + 1.5 s puts cuts at 3.5 s and 6.5 s), and a cut that is not planned will be invented by the model. How a cut or a time inside a shot is written follows the active format file under `references/methods/formatRules/`.
 - **Cut in the middle of an action, on the frame where it is not yet complete**; cutting at a still point looks like a jump. Serialized drama's episode-end cliffhanger stops at the peak of suspense (hand suspended mid-air, half a truth revealed, pupils contracted and held for 0.5 seconds for editing margin) and writes no deflating closing beat; group the key cliffhanger shot separately from the preceding transition so hook strength can be revised alone.
-- **Rest at the tail, not at the head**: action completes 0.5 seconds before the end, and the action of a clip that follows another starts with its first frame. Assemble film (`拼接成片`) joins whole clips and cannot trim, so a rest on both sides of a join stands still for a second. Leave 0.5 seconds at the head only in the film's first clip, or in every clip when the user will trim them in an external editor. **Exception: the opening shot of episode 1 in a vertical short drama or AI comic drama has no rest at the head**; its action or conflict is already under way in frame 0, because viewers decide in the first second whether to stay.
+- **Rest at the tail, not at the head**: action completes 0.5 seconds before the end, and the action of a clip that follows another starts with its first frame. A rest on both sides of a join stands still for a second unless the user trims it (section 11). Leave 0.5 seconds at the head only in the film's first clip, or in every clip when the user plans to trim them. **Exception: the opening shot of episode 1 in a vertical short drama or AI comic drama has no rest at the head**; its action or conflict is already under way in frame 0, because viewers decide in the first second whether to stay.
 - Write no fades, dissolves, or transition effects, only hard cuts.
 
 ## 8. Start and end state: the first second full, the ending fixed
@@ -98,3 +114,12 @@ For the previous clip's tail frame, the per-clip first-frame versus reference de
 Anything that must be identical across two or more prompts is written as a verbatim constant at project level before work starts: appearance descriptions, spatial maps, the lighting contract, voice, commonly used lock sentences (the style section does not go into video prompts; reference images carry it). One test: it must be exactly the same in more than one shot; what you cannot answer does not go into a constant.
 
 Write constants in one fixed place—a production notes document under `docs/` in the Library—not `AGENTS.md` (only the style entity ID and workflow preferences); per shot change only action, timeline, camera position, viewing angle, and shot-specific locks, and paste the rest verbatim. Changing wording resamples: the same character's clothing, hair color, and accent differ subtly between adjacent shots, and the audience cannot say what is odd, only that it "is not the same film".
+
+## 11. Assemble film
+
+Assemble film (`拼接成片`) joins the adopted videos of one canvas in shot order. The user operates it; you name the clip and the time.
+
+- **Trim**: each clip has a `Trim` (`裁剪`) button with `Start` and `End` points, moved by one frame or 100 ms. Preview and the generated film use the trims, and the source file stays unchanged. Trims are lost when the user switches projects, closes the app, or adopts another video for the shot, so trim just before generating the film.
+- **Duplicate frame**: when a clip's `first-frame` is the previous clip's `#last`, the row suggests `Trim 1 duplicate frame` (`裁掉首部 1 帧重复`), which cuts one frame from its head. The suggestion comes from the input link, not from comparing pictures.
+- **Seam review**: the Seam inspection dialog (`seam_review`, `接缝检查`), opened with `Inspect seams` on a selected video card, shows the last frame of one shot beside the first frame of the next and can play the join. It is a dialog for the user, not a tool; you inspect the same frames as skill `visual-review` describes.
+- **Subtitles**: `Export Subtitles (.srt)` (`导出字幕 (.srt)`) writes the dialogue of the selected clips to an `.srt` file. It reads the storyboard row with the same node ID, or the dialogue in the video prompt when there is no row, so keep `片段/生成方式` and `台词/声音` accurate. Timing is estimated from trims and row durations; ask the user to check it against the film.

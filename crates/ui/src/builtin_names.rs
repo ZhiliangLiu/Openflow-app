@@ -38,6 +38,10 @@ fn builtin_template_keys(id: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.template.builtin.character_variant_state",
             "file_tree.template.builtin.character_variant_state.description",
         )),
+        "doc/idea-bank" => Some((
+            "file_tree.template.builtin.doc_idea_bank",
+            "file_tree.template.builtin.doc_idea_bank.description",
+        )),
         "doc/script-scene" => Some((
             "file_tree.template.builtin.doc_script_scene",
             "file_tree.template.builtin.doc_script_scene.description",
@@ -182,6 +186,11 @@ mod tests {
             "character/variant-state",
             "Character variant state",
             "Delta skeleton for costume, age, or injury variants of an existing character.",
+        ),
+        (
+            "doc/idea-bank",
+            "Idea bank",
+            "Parking list for sharp or risky ideas cut in review, revisited once before locking.",
         ),
         (
             "doc/script-scene",
@@ -335,7 +344,7 @@ mod tests {
 
     #[test]
     fn every_built_in_template_has_a_localized_name_and_description() {
-        assert_eq!(BUILTIN_TEMPLATES.len(), 14);
+        assert_eq!(BUILTIN_TEMPLATES.len(), 15);
         let _locale_guard = scope_locale(LocalePreference::En, None);
         for &(id, name, description) in BUILTIN_TEMPLATES {
             assert_eq!(builtin_template_name(id, ""), name);
@@ -361,6 +370,7 @@ mod tests {
             );
         }
         assert_eq!(builtin_template_name("character/profile", ""), "人物设定");
+        assert_eq!(builtin_template_name("doc/idea-bank", ""), "点子库");
         assert_eq!(builtin_template_name("doc/script-scene", ""), "剧本场次");
     }
 
