@@ -293,12 +293,14 @@ fn clamp_system_prompt_chars(value: usize) -> usize {
 }
 
 fn parse_system_prompt_chars(value: &str) -> Option<usize> {
-    value
+    let chars = value
         .trim()
         .replace([',', '_'], "")
         .parse::<usize>()
-        .ok()
-        .map(clamp_system_prompt_chars)
+        .ok()?;
+    (MIN_MAX_SYSTEM_PROMPT_CHARS..=MAX_MAX_SYSTEM_PROMPT_CHARS)
+        .contains(&chars)
+        .then_some(chars)
 }
 
 fn format_policy_limit_bytes(effective: u64, hard: u64) -> SharedString {
@@ -2536,8 +2538,8 @@ mod tests {
         clamp_system_prompt_chars, format_policy_limit_bytes, format_policy_limit_chars,
         parse_system_prompt_chars,
     };
-    use crate::i18n::{LocalePreference, scope_locale};
     use crate::design::StatusTone;
+    use crate::i18n::{LocalePreference, scope_locale};
 
     #[test]
     fn assistant_rows_include_only_declared_contributions_with_permissions() {
@@ -2685,7 +2687,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_budget_values_clamp_to_the_supported_range() {
+    fn prompt_budget_values_validate_the_supported_range() {
         assert_eq!(clamp_system_prompt_chars(0), 8_000);
         assert_eq!(clamp_system_prompt_chars(7_999), 8_000);
         assert_eq!(clamp_system_prompt_chars(8_000), 8_000);
@@ -2693,8 +2695,16 @@ mod tests {
         assert_eq!(clamp_system_prompt_chars(100_000), 100_000);
         assert_eq!(clamp_system_prompt_chars(100_001), 100_000);
         assert_eq!(parse_system_prompt_chars(" 64,000 "), Some(64_000));
-        assert_eq!(parse_system_prompt_chars("1"), Some(8_000));
-        assert_eq!(parse_system_prompt_chars("999999"), Some(100_000));
+        assert_eq!(parse_system_prompt_chars("8,000"), Some(8_000));
+        assert_eq!(parse_system_prompt_chars("100,000"), Some(100_000));
+        assert_eq!(parse_system_prompt_chars("1"), None);
+        assert_eq!(parse_system_prompt_chars("7,999"), None);
+        assert_eq!(parse_system_prompt_chars("100,001"), None);
+        assert_eq!(parse_system_prompt_chars("999999"), None);
+        assert_eq!(
+            parse_system_prompt_chars("999999999999999999999999999999"),
+            None
+        );
         assert_eq!(parse_system_prompt_chars(""), None);
         assert_eq!(parse_system_prompt_chars("not a number"), None);
     }
