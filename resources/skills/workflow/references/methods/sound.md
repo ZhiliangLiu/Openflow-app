@@ -4,23 +4,27 @@ The sound written into video prompts at S4, and the dubbing, sound effects, scor
 
 ## 1. Generated audio is on by default
 
-The project `AGENTS.md` production preferences turn on same-pass audio for video by default. On does not mean unwritten: still write room tone, sound events with seconds, and positive diegetic-sound wording—`Only on-location ambience and diegetic sound: ...`—and keep the audio block. Turn audio off temporarily only for a singing shot, as failure handling, not the default (the model cannot sing well, lips do not match, or it refuses): record the vocal track first → turn off generated audio for this shot → write lip movement to the recorded track → lay the track in post. Before turning it off, state which shots are affected, why, and what will make sound in that segment afterwards.
+The project `AGENTS.md` production preferences turn on same-pass audio for video by default. On does not mean unwritten: still write room tone, sound events, and positive diegetic-sound wording (`Only on-location ambience and diegetic sound: ...`). Choose one of three routes per shot:
 
-MiniMax H3 states the absence of a non-diegetic score with `non_diegetic_music: N/A`; that key belongs to `references/methods/formatRules/minimaxH3.md`.
+1. **Native audio** (default): the model speaks the line and moves the lips in the same pass, for example `<d>[Chinese] ...</d>` on MiniMax H3 or a quoted line on Gemini Omni.
+2. **Fixed voice timbre**: on MiniMax H3 bind up to 3 clips of the character's voice as `audio-reference`, next to at least one image or video reference and without a frame input. Gemini Omni takes no audio reference.
+3. **External voice**: add it in post where no lips are visible (off-screen narration, a back view, a wide shot). A visible mouth needs an external lip-sync tool outside Openflow, because the H3 and Omni plugins currently expose no `lip-sync-audio` input (the node's input roles in the Inspector show whether that has changed). This also covers a song the model cannot sing: tell the user which shots are affected and what will make their sound.
+
+Audio syntax and limits belong to the active format file (`references/methods/formatRules/minimaxH3.md`, `references/methods/formatRules/geminiOmni.md`, or `references/methods/formatRules/generic.md`). That file also decides whether times may be written: where this method gives seconds, plan with them, and put them in the prompt only when the format uses timed events; otherwise write the same order in words.
 
 ## 2. Four layers: room tone, events, distance, ending
 
 A sound paragraph must be tickable item by item:
 
 - **Room tone is a list of sources**: fluorescent tube hum, room low frequency, rain on the roof. Only named sources let the model fill it; "quiet" yields emptiness.
-- **At least three sound events with seconds**, each at a specific moment, one audible event per item, separated by semicolons, in time order.
+- **Sound events in time order**, usually about three, each tied to a visible action, one audible event per item.
 - **Three distance layers**: footsteps down the corridor far away, a chair creaking at mid distance, breathing close to the body. With only one layer the sound sits on the viewer's face.
 - **The whole film has only one "loudest moment"**, landing on the second where the action is.
 - **The ending states how sound recedes**: "all sound recedes to nothing but rain and breathing".
 
 ## 3. Sound and picture share one clock
 
-Sound seconds come from the same source as the action timeline: a drip written at 15.7 seconds falls at 15.7 seconds on screen; when they do not match, the audience hears and sees two different things. Every silence fits one of three functions—**evaluating, deciding, refusing to answer** ("this silence is an evaluation: he swallows the answer and then speaks"). Cut any silence that does not fit a function; it looks like a dropped frame.
+Sound moments come from the same source as the action timeline: a drip planned at 15.7 seconds falls at 15.7 seconds on screen; when they do not match, the audience hears and sees two different things. Every silence fits one of three functions—**evaluating, deciding, refusing to answer** ("this silence is an evaluation: he swallows the answer and then speaks"). Cut any silence that does not fit a function; it looks like a dropped frame.
 
 ## 4. Voice identity: one voice block, unchanged across shots
 
@@ -32,7 +36,7 @@ The performance section writes how speaking plays in the scene (rhythm changes, 
 
 The dialogue block states four facts: **who speaks, in what time window, who stays silent, and how the mix makes room**.
 
-- Speaker and time window: "A (0.5–2.0 s, left half of frame)".
+- Speaker and moment: "A (0.5–2.0 s, left half of frame)" in a timed format, "once she stops at the bench, A says" in an untimed one.
 - **Say only the line in quotation marks**: verbatim from the script; outside the dialogue there is only breathing and room sound. Do not write "hey" or "wait" that would add words the script does not have.
 - **People who are not speaking keep their lips still**, with only breathing and blinking, closed between lines.
 - If a shot starts speaking immediately, the first syllable comes within 0.3 seconds after the action begins (at 0.5–0.8 seconds in a clip with the head margin of `references/methods/segmentationAndAssembly.md` section 7); when resonance is needed, leave more than 1 second before and after the line. If the first two seconds are all action, the line gets squeezed into the later part and truncated.
@@ -43,22 +47,22 @@ The dialogue block states four facts: **who speaks, in what time window, who sta
 
 ## 6. Score and music
 
-Shot prompts write positive diegetic-sound wording for on-location ambience, diegetic sound, and in-frame voices (`Only on-location ambience and diegetic sound: ...`); score belongs to S6. When an in-frame source plays (radio, street musician), write it in sound events as sourced sound. When score counts as this shot's storytelling (beat cuts, music video, lyric version), set the track and beat points at project level; in the shot write only how action aligns to the beat and do not let the model compose. Music sources and TTS voices are recorded as workflow preferences in the project `AGENTS.md`; ask when not set. MiniMax H3's `non_diegetic_music: N/A` syntax is owned by `references/methods/formatRules/minimaxH3.md`.
+Shot prompts write positive diegetic-sound wording for on-location ambience, diegetic sound, and in-frame voices (`Only on-location ambience and diegetic sound: ...`); score belongs to S6. When an in-frame source plays (radio, street musician), write it in sound events as sourced sound. When score counts as this shot's storytelling (beat cuts, music video, lyric version), set the track and beat points at project level; in the shot write only how action aligns to the beat and do not let the model compose. Music sources and TTS voices are recorded as workflow preferences in the project `AGENTS.md`; ask when not set.
 
 ## 7. How script sound markers become sound
 
 | Script marker | How to write it in the prompt |
 |---|---|
-| Character dialogue | Dialogue block: speaker, time window, original text; others keep their lips still |
+| Character dialogue | Dialogue block: speaker, moment, original text; others keep their lips still |
 | `voice-over` (off-screen voice) | State that the speaker is not in frame; visible characters keep their lips closed |
 | `narration` / `inner voice` | Not generated with the video by default; added in post at S6; characters in frame keep their lips closed |
 | `read-aloud text` (letter reading) | The picture shows the document or letter and the voice is added in post; do not let the model read it |
-| `system voice` (system audio) | Write it into the timeline as a sound event ("at 3.2 s a broadcast chime sounds") |
+| `system voice` (system audio) | Write it into the timeline as a sound event ("a broadcast chime sounds as she looks up") |
 | `on-screen text` | Goes into the picture description, keeping the original text in quotation marks |
 
 ## 8. Ready-to-use wording
 
-**Audio block** (laid out item by item by material, with time points as they actually are in this shot): room tone as a list of sources; timed sound events with seconds in time order, one per item; the single loudest moment on its second; three distance layers from far to close; ending receding to the remaining sources; and `Only on-location ambience and diegetic sound: [named sources and timed events].`
+**Audio block** (laid out item by item by material): room tone as a list of sources; sound events in time order, one per item; the single loudest moment on its action; three distance layers from far to close; ending receding to the remaining sources; and `Only on-location ambience and diegetic sound: [named sources and events].`
 
 **Ending constants** (choose one per shot and paste verbatim):
 

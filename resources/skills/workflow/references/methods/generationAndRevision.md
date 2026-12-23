@@ -31,7 +31,7 @@ Before changing anything, pin the symptom to one layer and check its usual cause
 | The more you ban, the more it appears | Negative | Descriptive body contains "do not X"? Change to a positive state. |
 | Rim light and studio light from sheet enter every shot | Sheet/shot boundary | Sheet has rim or studio light? Sheet delivers only identity, structure, true color. |
 
-For evidence-based visual inspection, use skill `visual-review`; for layer-specific fixes use the matching skill or workflow method conditionally (skill `shot-craft` for contact, reactions, camera; skill `continuity` for an adjacent handover). Then climb five steps, **one step per round**: (1) **change wording**—description, units, viewpoint, locks; cheapest, and after the first failure only this step is allowed; (2) **change reference or asset** only when the same place fails a second time, because rebuilding the sheet after one failure rebuilds a good sheet three times; (3) **change parameters**—clips, duration, viewpoint, temporarily turn off generated audio for singing shots; (4) **change content**—when action cannot finish within duration or a complex action is mid-shot, go back to the storyboard: change transitional action into an already-arrived state, split two big actions; (5) **only work around** model priors (section 4).
+For evidence-based visual inspection, use skill `visual-review`; for layer-specific fixes use the matching skill or workflow method conditionally (skill `shot-craft` for contact, reactions, camera; skill `continuity` for an adjacent handover). Then climb five steps, **one step per round**: (1) **change wording**—description, units, viewpoint, locks; cheapest, and after the first failure only this step is allowed; (2) **change reference or asset** only when the same place fails a second time, because rebuilding the sheet after one failure rebuilds a good sheet three times; (3) **change parameters**—clips, duration, viewpoint, the sound route (`references/methods/sound.md` section 1); (4) **change content**—when action cannot finish within duration or a complex action is mid-shot, go back to the storyboard: change transitional action into an already-arrived state, split two big actions; (5) **only work around** model priors (section 4).
 
 Three rules: **patch only the failed part**, not the whole thing, because rewriting throws away what was right and makes versions incomparable; **read back the reference material, not the previous prompt**, because repeated misses mean the description has come loose from the material; **be able to say which layer is wrong before changing it**; if the text self-check passes but the result is still off, record generation bias, do not back-propagate into story changes, and do not promise that changing a few lines will definitely work.
 
@@ -54,7 +54,7 @@ The table records current observed model priors, not timeless laws; recheck them
 | More than 15 people collapse to 3–5 | Crowds are countable individuals | Work around: crowd asset plus foreground extras, bodies at edges, no headcount |
 | "Ultra-wide" deforms the face | Takes the widest stereotype | Work around: write degrees plus distance |
 | Compound camera moves average out | Two camera moves in one shot | Work around: keep one main axis |
-| Mouth off sync, refuses to sing | Capability gap | Work around: record track first, turn off generated audio, lock lip sync, lay track in post |
+| Mouth off sync, refuses to sing | Capability gap | Work around: choose another sound route (`references/methods/sound.md` section 1) |
 | Adjectives have no binding force | Decorative words expand sampling | Fixable: replace with checkable facts |
 | Final clip only one or two seconds | Duration mechanism | Work around: rearrange clip count into an even split |
 | Equipment words are ineffective | Video models do not understand equipment | Work around: write results for video; keep equipment words for images |
@@ -63,17 +63,11 @@ For anything ruled "work around", write the workaround into the production notes
 
 ## 5. Stop-loss: see whether failures share a shape
 
-Every time it fails in the same place (same shape) → change only that line of wording, not the structure. Every time it fails differently (different shapes) → simplify the shot, not the sentence: split it in two, remove one action, change the angle. If one shot goes through a dozen versions without passing, change the shot, not the sentence; it is beyond the model's capability boundary. After crossing stop-loss, do not submit the original wording again; deleting adjectives alone will not save a shot that cannot contain it.
+Every time it fails in the same place (same shape) → change only that line of wording, not the structure. Every time it fails differently (different shapes) → simplify the shot, not the sentence: split it in two, remove one action, change the angle. If one shot uses up the repair rounds allowed by skill `visual-review` without passing, change the shot, not the sentence; it is beyond the model's capability boundary. After crossing stop-loss, do not submit the original wording again; deleting adjectives alone will not save a shot that cannot contain it.
 
 ## 6. Attribute a failure to one word first
 
-When reworking, ask first: can this failure be attributed to **one word**? If yes, record it in the trigger-word ledger in the production notes document under `docs/`, and clean by word family, not individual word:
-
-| Trigger word (word family) | What the model actually did | Change to |
-|---|---|---|
-| soft, gentle, softly | soft light, soft focus, soft shadows | low, light, small, faint |
-
-Recording only a phenomenon such as "the eyes look fake" cannot be searched next time; recording only one word misses related forms such as "softly" when the log says "soft". The full easily-mis-triggered word table lives in `references/methods/promptWriting.md` section 6.
+When reworking, ask first: can this failure be attributed to **one word**? If yes, record it in the trigger-word ledger in the production notes document under `docs/` as trigger word, what the model actually did, and replacement, and clean by word family, not individual word. Recording only a phenomenon such as "the eyes look fake" cannot be searched next time; recording only one word misses related forms such as "softly" when the log says "soft". The known trigger words and their replacements are in `references/methods/promptWriting.md` section 6.
 
 ## 7. Solidify judgment into rules
 

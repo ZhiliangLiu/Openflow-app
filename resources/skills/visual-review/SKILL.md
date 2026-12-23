@@ -78,11 +78,19 @@ Distinguish valid realized variation (a different but valid pose, timing, contac
 
 Look first and compare second, because a reviewer who starts from the plan tends to see the plan. Before accepting a result or asking for a repair, inspect actual frames with `view_reference`, starting with the opening or `#first` plus representative adaptive samples; for video also sample around the motion boundary and near the end, and request `#last` before claiming the tail is blurred. Write down what is visible: how many people, who stands in front of whom, which way each torso and face points, what touches what, and what each hand holds.
 
-Then check that description against the approved prompt or storyboard, inspected references, and actual adopted opening image or previous sampled ending: identity and count, positions and facing, wardrobe and prop state, action phase, hand contact, gaze and reaction, camera framing/angle/movement, lighting and exposure, relative scale and landmarks, style, and text or numbers.
+Then turn the storyboard row (opening state, action, ending state, dialogue, assets), or the approved prompt when there is no row, into 5–8 closed questions, and answer each from the frames with **Pass**, **Fail** or **Uncertain** plus the frame address. A closed question about one visible fact keeps a reviewer from approving a general impression. Ask about what this shot could get wrong: identity and count, positions and facing, contact and hands, wardrobe and props, ending state, light, scale and landmarks, and text. For example:
 
-**Joins.** A clip that passes alone can still fail beside its neighbors. Before the clips are assembled, view the last frame of each clip next to the first frame of the following one, up to four joins per call (`["shot01#last","shot02#first","shot02#last","shot03#first"]`): a continuation matches in everything, a cut keeps positions, contact, props and the side of the frame each person faces, while the camera visibly changes. After replacing a clip, check the joins on both of its sides again, because a fix for one can break the other.
+| Question | Verdict | Frame |
+|---|---|---|
+| Is the man in the navy sweater behind the woman in the grey coat? | Pass | `shot02#at=50%` |
+| Do both torsos point to frame left in the last frame? | Fail | `shot02#last` |
+| Do her lips match the line? | Uncertain | playback |
 
-Record Pass, Fail, Uncertain, or Unchecked per dimension with sample address and actual frame index/time; never merge distinct failures into "looks wrong" because each dimension needs a targeted repair, and use the earliest concrete failure as the repair target while keeping passing dimensions unchanged. If inspection is inconclusive, name the missing sample instead of guessing.
+Compare with the original intent, not with the last attempt, because a chain of repairs drifts. Still frames cannot settle camera motion, lip sync or acting nuance: mark those Uncertain and ask the user to play the clip.
+
+**Joins.** A clip that passes alone can still fail beside its neighbors. Before the clips are assembled, view the last frame of each clip next to the first frame of the following one, up to four joins per call (`["shot01#last","shot02#first","shot02#last","shot03#first"]`): a continuation matches in everything, a cut keeps positions, contact, props and the side of the frame each person faces, while the framing or angle visibly changes. Ask only whether it changed; a still does not give the angle in degrees, so do not estimate whether a cut reaches 30. After replacing a clip, check the joins on both of its sides again, because a fix for one can break the other.
+
+A question whose frames were not inspected is Uncertain, with the missing sample named. Never merge distinct failures into "looks wrong" because each dimension needs a targeted repair, and use the earliest concrete failure as the repair target while keeping passing dimensions unchanged.
 
 | Failed dimension | Minimal targeted repair |
 |---|---|
@@ -112,4 +120,5 @@ Some models (such as MiniMax H3, Seedance, and Google Gemini Omni in some modes)
 - Fix only the failing dimension: keep passing block wording, references, model, and parameters word for word instead of rewriting the whole prompt or rerolling the frame for one wrong detail, because a rewrite can lose details that already passed.
 - Change the cheapest layer first per `workflow` reference `references/methods/generationAndRevision.md`: wording, then reference or asset only after the same failure repeats, then parameters, then storyboard content; model priors and stop-loss live there.
 - Inspection is not authorization, and only the user adopts a result. Before any regeneration, rerun, or extra sample, confirm count, model, prompt, references, and specs stay inside the user's explicit batch; a changed prompt, model, or spec, added quantity, or failure rerun needs fresh compute confirmation (give a cost estimate only when reliable, otherwise state compute is unknown). Authorization and delivery evidence follow `workflow` reference `references/methods/canvasAndDelivery.md`.
-- After an authorized repair, inspect the new actual frames for both the repaired dimension and previously passing dimensions, record the verdict and evidence, and if the same failure repeats follow the workflow stop-loss and model-prior rules rather than stacking retries.
+- After an authorized repair, inspect the new actual frames for both the repaired dimension and previously passing dimensions, and record the verdict and evidence.
+- Stop after 4 repair rounds on one shot and hand the decision to the user. A round changes something and inspects the result; rerolls of the same wording inside the authorized batch are not rounds. When the same question fails in 2 rounds in a row, stop rewording: change the input (another reference, a composed still as a frame) or split the shot, because the wording is not what the model is missing.
