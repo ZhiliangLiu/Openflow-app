@@ -9,6 +9,7 @@ use agent::{
     ModelResolveRequest, ModelResolver, ProjectAgentContext, SessionHandle, SessionMessageRole,
     SkillCatalog, SkillEntry, UserMessage, WorkspaceId,
 };
+use agent::plugin_audit::{PluginAuditEvent, PluginAuditStore};
 use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
 use project_model::{
     Consumer, Diagnostic, ModelSchema, SearchForms, SearchMatcher, SearchQuery, SymbolId,
@@ -23,6 +24,28 @@ use crate::adapters::model_resolver::SettingsModelResolver;
 use crate::adapters::model_stream::provider_values_from_settings;
 use crate::adapters::run_admission::AgentManager;
 use crate::*;
+
+fn read_plugin_audit_blob(store: &PluginAuditStore, sha256: &str) -> Option<String> {
+    store
+        .read_blob(sha256)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+fn merge_retry_summary(summary: &mut SessionPluginAuditSummary, entry: PluginRetrySummaryView) {
+    if let Some(existing) = summary.retries.iter_mut().find(|existing| {
+        existing.request_id == entry.request_id
+            && existing.attempt == entry.attempt
+            && existing.plugin_id == entry.plugin_id
+            && existing.reason == entry.reason
+    }) {
+        existing.extra_input_tokens = existing.extra_input_tokens.max(entry.extra_input_tokens);
+        existing.extra_output_tokens = existing.extra_output_tokens.max(entry.extra_output_tokens);
+        return;
+    }
+    summary.retries.push(entry);
+}
 
 impl AppHandle {
     pub async fn list_agent_sessions(&self) -> Result<Vec<SessionSummary>, AppError> {
@@ -72,6 +95,170 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move { handle.resolve_mention_in_runtime(candidate).await })
             .await
+    }
+
+    pub fn session_plugin_audit_summary(&self, session_id: &str) -> SessionPluginAuditSummary {
+        let store = PluginAuditStore::new(self.0.data_directory.clone());
+        let mut summary = SessionPluginAuditSummary {
+            truncated: store.session_truncated(session_id),
+            ..SessionPluginAuditSummary::default()
+        };
+        for record in store.read_events(session_id) {
+            if record.truncated {
+                summary.truncated = true;
+            }
+            match record.event {
+                PluginAuditEvent::PluginRequestOverlay {
+                    request_id,
+                    build,
+                    attempt,
+                    plugin_id,
+                    applied,
+                    edits,
+                    inserted_ids,
+                    tools_before,
+                    tools_after,
+                    drop_tool_messages,
+                    repairs,
+                    base_sha256,
+                    effective_sha256,
+                    ..
+                } => {
+                    summary.overlays.push(PluginOverlayBadgeView {
+                        request_id,
+                        build,
+                        attempt,
+                        plugin_id,
+                        applied,
+                        edits_count: edits.len(),
+                        inserted_count: inserted_ids.len(),
+                        tools_before,
+                        tools_after,
+                        drop_tool_messages,
+                        repairs,
+                        base_sha256,
+                        effective_sha256,
+                    });
+                }
+                PluginAuditEvent::PluginRequestParams {
+                    request_id,
+                    plugin_id,
+                    id,
+                    requested_value,
+                    effective_value,
+                    clamped,
+                    applied,
+                    reason,
+                    ..
+                } => {
+                    summary.param_adjustments.push(PluginParamAdjustmentView {
+                        request_id,
+                        plugin_id,
+                        id,
+                        requested_value,
+                        effective_value,
+                        clamped,
+                        applied,
+                        reason,
+                    });
+                }
+                PluginAuditEvent::PluginToolResultRewrite {
+                    tool_call_id,
+                    plugin_id,
+                    turn,
+                    original_sha256,
+                    rewritten_sha256,
+                    ..
+                } => {
+                    let original_text = read_plugin_audit_blob(&store, &original_sha256);
+                    let rewritten_text = read_plugin_audit_blob(&store, &rewritten_sha256);
+                    summary.tool_rewrites.push(PluginToolRewriteView {
+                        tool_call_id,
+                        plugin_id,
+                        turn,
+                        original_sha256,
+                        rewritten_sha256,
+                        original_text,
+                        rewritten_text,
+                    });
+                }
+                PluginAuditEvent::PluginRetryAttempt {
+                    request_id,
+                    attempt,
+                    plugin_id,
+                    reason,
+                    usage,
+                    ..
+                } => {
+                    merge_retry_summary(
+                        &mut summary,
+                        PluginRetrySummaryView {
+                            request_id,
+                            attempt,
+                            plugin_id,
+                            reason,
+                            extra_input_tokens: usage.input,
+                            extra_output_tokens: usage.output,
+                        },
+                    );
+                }
+                PluginAuditEvent::PluginUsageExtra {
+                    request_id,
+                    attempt,
+                    plugin_id,
+                    reason,
+                    usage,
+                    ..
+                } => {
+                    merge_retry_summary(
+                        &mut summary,
+                        PluginRetrySummaryView {
+                            request_id,
+                            attempt,
+                            plugin_id,
+                            reason,
+                            extra_input_tokens: usage.input,
+                            extra_output_tokens: usage.output,
+                        },
+                    );
+                }
+                PluginAuditEvent::PluginRetryFallback {
+                    request_id,
+                    attempt,
+                    plugin_id,
+                    source_attempt,
+                    outcome,
+                    ..
+                } => {
+                    summary.replays.push(PluginReplayBadgeView {
+                        request_id,
+                        attempt,
+                        plugin_id,
+                        source_attempt,
+                        outcome,
+                    });
+                }
+                _ => {}
+            }
+        }
+        summary.extra_input_tokens = summary
+            .retries
+            .iter()
+            .fold(0u64, |total, retry| {
+                total.saturating_add(retry.extra_input_tokens)
+            });
+        summary.extra_output_tokens = summary
+            .retries
+            .iter()
+            .fold(0u64, |total, retry| {
+                total.saturating_add(retry.extra_output_tokens)
+            });
+        summary
+    }
+
+    pub fn session_plugin_audit_blob(&self, sha256: &str) -> Option<String> {
+        let store = PluginAuditStore::new(self.0.data_directory.clone());
+        read_plugin_audit_blob(&store, sha256)
     }
 
     async fn list_agent_sessions_in_runtime(&self) -> Result<Vec<SessionSummary>, AppError> {
@@ -1508,4 +1695,197 @@ fn line_column(text: &str, offset: usize) -> (usize, usize) {
         .next()
         .map_or(1, |tail| tail.chars().count() + 1);
     (line, column)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use agent::plugin_audit::{
+        AuditInsertedMessage, AuditOverlayEdit, AuditTokenUsage, PluginAuditEvent, PluginAuditStore,
+    };
+
+    use super::*;
+    use crate::test_support::TestAppHarness;
+
+    #[tokio::test]
+    async fn session_plugin_audit_summary_collects_badges_and_blob_text() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let store = PluginAuditStore::new(harness.data_directory());
+        let session_id = "session-audit";
+        let original = store
+            .store_blob(session_id, b"original tool output")
+            .expect("original blob");
+        let rewritten = store
+            .store_blob(session_id, b"rewritten tool output")
+            .expect("rewritten blob");
+        store.append_event(
+            session_id,
+            Some("session-audit.jsonl"),
+            None,
+            &PluginAuditEvent::PluginRequestOverlay {
+                request_id: "req-1".to_owned(),
+                build: "build-1".to_owned(),
+                attempt: 1,
+                provider_attempt: 1,
+                plugin_id: "example.assistant-v15".to_owned(),
+                plugin_version: "1.5.0".to_owned(),
+                submitted: true,
+                applied: true,
+                reason: None,
+                edits: vec![AuditOverlayEdit {
+                    message_id: "message-1".to_owned(),
+                    field: "text".to_owned(),
+                    original_sha256: None,
+                    rewritten_sha256: None,
+                    chars: 4,
+                    truncated: false,
+                }],
+                inserted_ids: vec![AuditInsertedMessage {
+                    id: "message-2".to_owned(),
+                    role: "user".to_owned(),
+                    sha256: "inserted".to_owned(),
+                    chars: 3,
+                    truncated: false,
+                }],
+                tools_before: vec!["lookup".to_owned()],
+                tools_after: vec!["lookup".to_owned(), "extra".to_owned()],
+                drop_tool_messages: true,
+                repairs: vec!["orphan_tool_result".to_owned()],
+                base_sha256: Some("base".to_owned()),
+                effective_sha256: Some("effective".to_owned()),
+            },
+        );
+        store.append_event(
+            session_id,
+            None,
+            None,
+            &PluginAuditEvent::PluginRequestParams {
+                request_id: "req-1".to_owned(),
+                build: "build-1".to_owned(),
+                attempt: 1,
+                provider_attempt: 1,
+                plugin_id: "example.assistant-v15".to_owned(),
+                plugin_version: "1.5.0".to_owned(),
+                id: "thinking".to_owned(),
+                requested_value: serde_json::json!("high"),
+                effective_value: serde_json::json!("medium"),
+                clamped: true,
+                applied: true,
+                reason: Some("clamped".to_owned()),
+            },
+        );
+        store.append_event(
+            session_id,
+            None,
+            None,
+            &PluginAuditEvent::PluginToolResultRewrite {
+                tool_call_id: "call-1".to_owned(),
+                plugin_id: "example.assistant-v15".to_owned(),
+                plugin_version: "1.5.0".to_owned(),
+                turn: 2,
+                original_sha256: original.sha256.clone(),
+                rewritten_sha256: rewritten.sha256.clone(),
+            },
+        );
+        store.append_event(
+            session_id,
+            None,
+            None,
+            &PluginAuditEvent::PluginRetryAttempt {
+                request_id: "req-1".to_owned(),
+                build: "build-1".to_owned(),
+                attempt: 2,
+                provider_attempt: 2,
+                trigger: "stream_gate".to_owned(),
+                plugin_id: "example.assistant-v15".to_owned(),
+                reason: "retry_requested".to_owned(),
+                discarded_sha256: None,
+                parameters: serde_json::json!({}),
+                contexts_sha256: None,
+                overlay_sha256: None,
+                usage: AuditTokenUsage {
+                    input: 10,
+                    output: 4,
+                    cache_read: 0,
+                    cache_write: 0,
+                },
+            },
+        );
+        store.append_event(
+            session_id,
+            None,
+            None,
+            &PluginAuditEvent::PluginUsageExtra {
+                request_id: "req-1".to_owned(),
+                build: "build-1".to_owned(),
+                attempt: 2,
+                plugin_id: "example.assistant-v15".to_owned(),
+                reason: "retry_requested".to_owned(),
+                usage: AuditTokenUsage {
+                    input: 10,
+                    output: 4,
+                    cache_read: 0,
+                    cache_write: 0,
+                },
+            },
+        );
+        store.append_event(
+            session_id,
+            None,
+            None,
+            &PluginAuditEvent::PluginRetryFallback {
+                request_id: "req-1".to_owned(),
+                build: "build-1".to_owned(),
+                attempt: 2,
+                provider_attempt: 3,
+                plugin_id: "example.assistant-v15".to_owned(),
+                outcome: "replayed".to_owned(),
+                source_attempt: 1,
+                replayed_sha256: None,
+                usage_ref: None,
+                reason: None,
+            },
+        );
+
+        let handle = harness.handle();
+        let summary = handle.session_plugin_audit_summary(session_id);
+        assert_eq!(summary.overlays.len(), 1);
+        assert_eq!(summary.overlays[0].request_id, "req-1");
+        assert_eq!(summary.overlays[0].edits_count, 1);
+        assert_eq!(summary.overlays[0].inserted_count, 1);
+        assert!(summary.overlays[0].applied);
+        assert_eq!(summary.overlays[0].tools_after.len(), 2);
+        assert!(summary.overlays[0].drop_tool_messages);
+        assert_eq!(summary.param_adjustments.len(), 1);
+        assert_eq!(summary.param_adjustments[0].id, "thinking");
+        assert!(summary.param_adjustments[0].clamped);
+        assert_eq!(summary.tool_rewrites.len(), 1);
+        assert_eq!(
+            summary.tool_rewrites[0].original_text.as_deref(),
+            Some("original tool output")
+        );
+        assert_eq!(
+            summary.tool_rewrites[0].rewritten_text.as_deref(),
+            Some("rewritten tool output")
+        );
+        assert_eq!(summary.retries.len(), 1);
+        assert_eq!(summary.retries[0].extra_input_tokens, 10);
+        assert_eq!(summary.retries[0].extra_output_tokens, 4);
+        assert_eq!(summary.replays.len(), 1);
+        assert_eq!(summary.replays[0].source_attempt, 1);
+        assert_eq!(summary.replays[0].outcome, "replayed");
+        assert_eq!(summary.extra_input_tokens, 10);
+        assert_eq!(summary.extra_output_tokens, 4);
+        assert!(!summary.truncated);
+        assert_eq!(
+            handle.session_plugin_audit_blob(&rewritten.sha256).as_deref(),
+            Some("rewritten tool output")
+        );
+        assert!(handle.session_plugin_audit_blob("invalid").is_none());
+        let truncated = PluginAuditStore::with_blob_quota(harness.data_directory(), 1)
+            .store_blob(session_id, b"tool")
+            .expect("truncated blob");
+        assert!(truncated.truncated);
+        assert!(handle.session_plugin_audit_summary(session_id).truncated);
+        harness.shutdown().await.expect("shutdown");
+    }
 }

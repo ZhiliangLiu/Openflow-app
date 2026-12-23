@@ -26,6 +26,10 @@ const DEFAULT_FILE_READ_BYTES: u64 = 64 * 1024;
 const HARD_FILE_READ_BYTES: u64 = 1024 * 1024;
 const DEFAULT_REQUEST_CONTEXT_CHARS: u32 = 8192;
 const HARD_REQUEST_CONTEXT_CHARS: u32 = 32768;
+pub(crate) const DEFAULT_MAX_SYSTEM_PROMPT_CHARS: usize = 100_000;
+pub(crate) const MIN_MAX_SYSTEM_PROMPT_CHARS: usize = 8_000;
+pub(crate) const MAX_MAX_SYSTEM_PROMPT_CHARS: usize = 100_000;
+const POLICY_AUDIT_SESSION_ID: &str = "host-policy";
 
 const ALL_CONTRIBUTIONS: [plugins::AssistantContribution; 12] = [
     plugins::AssistantContribution::Skills,
@@ -381,6 +385,12 @@ pub(crate) fn assistant_team_roots(
                 snapshot.plugin.version.clone(),
                 snapshot.plugin.package_digest.clone(),
                 unpacked.join("teams"),
+            )
+            .with_allowed_teams(
+                snapshot
+                    .content_selection
+                    .as_ref()
+                    .map(|selection| selection.teams.iter().cloned().collect()),
             ))
         })
         .collect()
@@ -446,6 +456,61 @@ impl AssistantPluginSnapshot {
 pub(crate) struct PendingAssistantConfirmation {
     pub(crate) plugin: plugins::PluginId,
     pub(crate) sender: oneshot::Sender<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SurfaceCacheKey {
+    plugin_id: plugins::PluginId,
+    surface_id: String,
+    slot: plugins::AssistantSurfaceSlot,
+    scope: Option<plugins::RunScope>,
+    session_id: Option<String>,
+    message_id: Option<String>,
+    locale: String,
+    assistant_revision: u64,
+}
+
+#[derive(Clone)]
+struct SurfaceCacheEntry {
+    revision: u64,
+    tree: plugins::UiTree,
+}
+
+#[derive(Default)]
+pub(crate) struct SurfaceCache {
+    entries: HashMap<SurfaceCacheKey, SurfaceCacheEntry>,
+    revisions: HashMap<(plugins::PluginId, String), (u64, u64)>,
+    next_revision: u64,
+}
+
+impl SurfaceCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.revisions.clear();
+    }
+
+    fn clear_plugin(&mut self, plugin: &plugins::PluginId) {
+        self.entries.retain(|key, _| &key.plugin_id != plugin);
+        self.revisions.retain(|(owner, _), _| owner != plugin);
+    }
+
+    fn current_revision(
+        &self,
+        plugin: &plugins::PluginId,
+        surface_id: &str,
+        assistant_revision: u64,
+    ) -> Option<u64> {
+        self.revisions
+            .get(&(plugin.clone(), surface_id.to_owned()))
+            .and_then(|(revision, generation)| {
+                (*generation == assistant_revision).then_some(*revision)
+            })
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.next_revision = self.next_revision.saturating_add(1);
+        self.next_revision
+    }
 }
 
 fn ensure_available(handle: &AppHandle) -> Result<(), plugins::PluginError> {
@@ -1267,45 +1332,90 @@ impl PluginCoordinator {
         if !policy_enabled {
             return Err(permission_denied());
         }
-        let mut limits = stored_limits.unwrap_or_else(default_runtime_limits);
-        limits.hard_tool_output_bytes = HARD_TOOL_OUTPUT_BYTES;
-        limits.hard_file_read_bytes = HARD_FILE_READ_BYTES;
-        limits.hard_request_context_chars = HARD_REQUEST_CONTEXT_CHARS;
+        let base_limits = normalized_runtime_limits(stored_limits);
         if changes.is_empty() {
-            return Ok(limits);
+            return Ok(base_limits);
         }
-        for change in &changes {
-            let hard = match change.key {
-                plugins::PolicyKey::ToolOutputBytes => HARD_TOOL_OUTPUT_BYTES,
-                plugins::PolicyKey::FileReadBytes => HARD_FILE_READ_BYTES,
-                plugins::PolicyKey::RequestContextChars => {
-                    u64::from(HARD_REQUEST_CONTEXT_CHARS)
-                }
-            };
-            if change.value == 0 || change.value > hard {
-                return Err(invalid_input());
-            }
+        let (_, confirmation_changes) = build_policy_confirmation(base_limits, &changes)?;
+        let confirmation_id = uuid::Uuid::new_v4().simple().to_string();
+        let plugin = call.plugin().clone();
+        let (sender, receiver) = oneshot::channel();
+        {
+            let mut pending = self
+                .pending_policy_confirmations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            pending.insert(
+                confirmation_id.clone(),
+                PendingAssistantConfirmation {
+                    plugin: plugin.clone(),
+                    sender,
+                },
+            );
         }
-        for change in &changes {
-            match change.key {
-                plugins::PolicyKey::ToolOutputBytes => {
-                    limits.tool_output_bytes = change.value;
-                }
-                plugins::PolicyKey::FileReadBytes => {
-                    limits.file_read_bytes = change.value;
-                }
-                plugins::PolicyKey::RequestContextChars => {
-                    limits.request_context_chars =
-                        u32::try_from(change.value).map_err(|_| invalid_input())?;
-                }
+        let listening = {
+            let mut state = handle.state();
+            if state
+                .events
+                .as_ref()
+                .is_none_or(|events| events.receiver_count() == 0)
+            {
+                false
+            } else {
+                state.emit(AppEvent::PluginPolicyConfirmRequested {
+                    confirmation_id: confirmation_id.clone(),
+                    plugin_id: plugin.as_str().to_owned(),
+                    plugin_name: binding.manifest.name().to_owned(),
+                    changes: confirmation_changes,
+                });
+                true
             }
+        };
+        if !listening {
+            self.remove_pending_policy_confirmation(&confirmation_id);
+            return Err(permission_denied());
+        }
+        let approved = {
+            let _suspension = call.suspend_deadline();
+            tokio::select! {
+                biased;
+                () = call.cancellation().cancelled() => {
+                    self.remove_pending_policy_confirmation(&confirmation_id);
+                    return Err(cancelled_error());
+                }
+                reply = receiver => match reply {
+                    Ok(approved) => approved,
+                    Err(_) => return Err(cancelled_error()),
+                },
+            }
+        };
+        if !approved {
+            return Err(permission_denied());
+        }
+        self.binding_for_call(call)?;
+        call.check()?;
+        let latest_stored = {
+            let state = self.state();
+            let record = state.plugins.get(&plugin).ok_or_else(stale_error)?;
+            if !record
+                .assistant
+                .as_ref()
+                .is_some_and(|assistant| assistant.policy_enabled)
+            {
+                return Err(permission_denied());
+            }
+            record.policy_limits
+        };
+        let mut limits = normalized_runtime_limits(latest_stored);
+        for change in &changes {
+            apply_policy_change(&mut limits, change.key, change.value)?;
         }
         let cancel = CancellationToken::new();
         let storage = self.storage()?;
         let guard = self.registry_lock.lock().await;
         let read = self.read_registry(&storage, &cancel).await?;
         let mut registry = read.document;
-        let Some(entry) = registry.find_mut(call.plugin()) else {
+        let Some(entry) = registry.find_mut(&plugin) else {
             return Err(stale_error());
         };
         entry.policy_limits = Some(limits);
@@ -1321,7 +1431,7 @@ impl PluginCoordinator {
         drop(guard);
         let changed = {
             let mut state = self.state_mut();
-            if let Some(record) = state.plugins.get_mut(call.plugin()) {
+            if let Some(record) = state.plugins.get_mut(&plugin) {
                 record.policy_limits = Some(limits);
                 record.assistant_revision = record.assistant_revision.saturating_add(1);
                 true
@@ -1331,8 +1441,9 @@ impl PluginCoordinator {
         };
         if changed {
             self.bump_assistant_revision();
-            emit_plugin_assistant_changed(&handle, call.plugin().clone());
+            emit_plugin_assistant_changed(&handle, plugin.clone());
         }
+        self.record_policy_state_audit(&handle, &plugin, limits);
         Ok(limits)
     }
 
@@ -1400,6 +1511,13 @@ impl PluginCoordinator {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(request_id);
+    }
+
+    fn remove_pending_policy_confirmation(&self, confirmation_id: &str) {
+        self.pending_policy_confirmations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(confirmation_id);
     }
 
     fn assistant_states_for_kinds(
@@ -1516,6 +1634,493 @@ impl PluginCoordinator {
             .sender
             .send(approved)
             .map_err(|_| app_error("app.request_expired"))
+    }
+
+    pub(crate) fn cancel_pending_policy_confirmations_for_plugin(
+        &self,
+        plugin: &plugins::PluginId,
+    ) {
+        {
+            let mut pending = self
+                .pending_policy_confirmations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ids: Vec<String> = pending
+                .iter()
+                .filter(|(_, entry)| &entry.plugin == plugin)
+                .map(|(confirmation_id, _)| confirmation_id.clone())
+                .collect();
+            for confirmation_id in ids {
+                pending.remove(&confirmation_id);
+            }
+        }
+        self.surface_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear_plugin(plugin);
+    }
+
+    pub(crate) fn answer_policy_confirmation(
+        &self,
+        confirmation_id: &str,
+        approved: bool,
+    ) -> Result<(), AppError> {
+        let pending = self
+            .pending_policy_confirmations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(confirmation_id)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        pending
+            .sender
+            .send(approved)
+            .map_err(|_| app_error("app.request_expired"))
+    }
+
+    fn assistant_setting_grants(
+        &self,
+        plugin: &plugins::PluginId,
+    ) -> Result<plugins::PermissionGrants, AppError> {
+        let state = self.state();
+        let record = state
+            .plugins
+            .get(plugin)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if record.assistant.is_none() {
+            return Err(capability_unavailable().into());
+        }
+        Ok(match record.binding.as_ref() {
+            Some(binding) => binding.effective_grants(),
+            None => record.assistant_grants.clone(),
+        })
+    }
+
+    async fn persist_assistant_options(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        retry_enabled: Option<bool>,
+        policy_enabled: Option<bool>,
+        reset_policy_limits: bool,
+    ) -> Result<bool, plugins::PluginError> {
+        ensure_available(handle)?;
+        let cancel = CancellationToken::new();
+        let guard = self.registry_lock.lock().await;
+        let storage = self.storage()?;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        let Some(entry) = registry.find_mut(plugin) else {
+            return Err(stale_error());
+        };
+        if entry.assistant.is_none() {
+            return Err(capability_unavailable());
+        }
+        let mut changed = false;
+        if let Some(assistant) = entry.assistant.as_mut() {
+            if let Some(value) = retry_enabled
+                && assistant.retry_enabled != value
+            {
+                assistant.retry_enabled = value;
+                changed = true;
+            }
+            if let Some(value) = policy_enabled
+                && assistant.policy_enabled != value
+            {
+                assistant.policy_enabled = value;
+                changed = true;
+            }
+        }
+        if reset_policy_limits && entry.policy_limits.take().is_some() {
+            changed = true;
+        }
+        if changed {
+            self.write_registry(&storage, &registry, read.revision.as_deref(), &cancel)
+                .await
+                .map_err(|error| {
+                    if error.code() == plugins::PluginErrorCode::StaleHandle {
+                        stale_error()
+                    } else {
+                        error
+                    }
+                })?;
+            let mut state = self.state_mut();
+            if let Some(record) = state.plugins.get_mut(plugin) {
+                if let Some(value) = retry_enabled
+                    && let Some(assistant) = record.assistant.as_mut()
+                {
+                    assistant.retry_enabled = value;
+                }
+                if let Some(value) = policy_enabled
+                    && let Some(assistant) = record.assistant.as_mut()
+                {
+                    assistant.policy_enabled = value;
+                }
+                if reset_policy_limits {
+                    record.policy_limits = None;
+                }
+                record.assistant_revision = record.assistant_revision.saturating_add(1);
+            }
+        }
+        drop(guard);
+        if changed {
+            self.bump_assistant_revision();
+            emit_plugin_assistant_changed(handle, plugin.clone());
+        }
+        Ok(changed)
+    }
+
+    pub(crate) async fn set_plugin_assistant_retry_enabled_inner(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        handle.state().available()?;
+        let grants = self.assistant_setting_grants(plugin)?;
+        if enabled && !grants.assistant_retry() {
+            return Err(permission_denied().into());
+        }
+        self.persist_assistant_options(handle, plugin, Some(enabled), None, false)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn set_plugin_assistant_policy_enabled_inner(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        handle.state().available()?;
+        let grants = self.assistant_setting_grants(plugin)?;
+        if enabled && !grants.assistant_policy() {
+            return Err(permission_denied().into());
+        }
+        self.persist_assistant_options(handle, plugin, None, Some(enabled), false)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn reset_plugin_policy_limits_inner(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+    ) -> Result<(), AppError> {
+        handle.state().available()?;
+        self.assistant_setting_grants(plugin)?;
+        self.persist_assistant_options(handle, plugin, None, None, true)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) fn assistant_surfaces_for(
+        &self,
+        slot: plugins::AssistantSurfaceSlot,
+        scope: Option<plugins::RunScope>,
+    ) -> Vec<AssistantSurfaceDescriptor> {
+        let locale = rust_i18n::locale().to_string();
+        let mut descriptors = Vec::new();
+        for snapshot in self.assistant_plugin_snapshot() {
+            if snapshot.wit_version != semver::Version::new(1, 5, 0)
+                || !snapshot.grants.assistant_surface()
+                || !snapshot
+                    .switches
+                    .enabled(plugins::AssistantContribution::Surfaces)
+            {
+                continue;
+            }
+            for surface in snapshot.contributions.surfaces() {
+                if surface.slot() != slot {
+                    continue;
+                }
+                if let Some(scope) = scope
+                    && !surface.scopes().contains(&scope)
+                {
+                    continue;
+                }
+                descriptors.push(AssistantSurfaceDescriptor {
+                    plugin_id: snapshot.plugin_id.as_str().to_owned(),
+                    plugin_name: snapshot.plugin.name.clone(),
+                    surface_id: surface.id().to_owned(),
+                    slot: surface.slot(),
+                    title: self.assistant_plugin_text(
+                        &snapshot.plugin_id,
+                        &locale,
+                        surface.title_key(),
+                    ),
+                    scopes: surface.scopes().iter().copied().collect(),
+                });
+            }
+        }
+        descriptors
+    }
+
+    fn resolve_assistant_surface(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        surface_id: &str,
+        slot: Option<plugins::AssistantSurfaceSlot>,
+        scope: Option<plugins::RunScope>,
+    ) -> Result<plugins::PluginHandle, AppError> {
+        handle.state().available()?;
+        let state = self.state();
+        let record = state
+            .plugins
+            .get(plugin)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if !record.enabled || !matches!(&record.status, PluginRuntimeStatus::Active) {
+            return Err(stale_error().into());
+        }
+        let binding = record
+            .binding
+            .as_ref()
+            .ok_or_else(|| AppError::from(stale_error()))?;
+        if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+            return Err(stale_error().into());
+        }
+        let main_handle = record
+            .handle
+            .clone()
+            .ok_or_else(|| AppError::from(stale_error()))?;
+        if main_handle.state() != plugins::PluginState::Active {
+            return Err(stale_error().into());
+        }
+        if binding.manifest.wit_version() != &semver::Version::new(1, 5, 0) {
+            return Err(capability_unavailable().into());
+        }
+        let assistant = record
+            .assistant
+            .as_ref()
+            .ok_or_else(|| AppError::from(capability_unavailable()))?;
+        let contributions = binding.manifest.contributions().assistant();
+        let grants = binding.effective_grants();
+        if !assistant_kind_authorized(
+            contributions,
+            &grants,
+            plugins::AssistantContribution::Surfaces,
+        ) || !assistant.get(plugins::AssistantContribution::Surfaces)
+        {
+            return Err(permission_denied().into());
+        }
+        let surface = contributions
+            .surfaces()
+            .iter()
+            .find(|surface| surface.id() == surface_id)
+            .ok_or_else(|| AppError::from(capability_unavailable()))?;
+        if let Some(slot) = slot
+            && surface.slot() != slot
+        {
+            return Err(capability_unavailable().into());
+        }
+        if let Some(scope) = scope
+            && !surface.scopes().contains(&scope)
+        {
+            return Err(permission_denied().into());
+        }
+        Ok(main_handle)
+    }
+
+    fn surface_revision(&self, plugin: &plugins::PluginId, surface_id: &str) -> Option<u64> {
+        let assistant_revision = self.assistant_revision.load(Ordering::SeqCst);
+        let cache = self
+            .surface_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.current_revision(plugin, surface_id, assistant_revision)
+    }
+
+    pub(crate) async fn render_assistant_surface_view(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        request: plugins::SurfaceRequest,
+        cancel: CancellationToken,
+    ) -> Result<AssistantSurfaceView, AppError> {
+        let main_handle = self.resolve_assistant_surface(
+            handle,
+            plugin,
+            &request.surface_id,
+            Some(request.slot),
+            request.scope,
+        )?;
+        let plugin_id = plugin.as_str().to_owned();
+        let surface_id = request.surface_id.clone();
+        if self.plugin_action_running(plugin, main_handle.generation()) {
+            return Ok(AssistantSurfaceView {
+                plugin_id,
+                surface_id: surface_id.clone(),
+                revision: self.surface_revision(plugin, &surface_id).unwrap_or(0),
+                tree: None,
+                busy: true,
+                error: None,
+            });
+        }
+        let assistant_revision = self.assistant_revision.load(Ordering::SeqCst);
+        let key = SurfaceCacheKey {
+            plugin_id: plugin.clone(),
+            surface_id: surface_id.clone(),
+            slot: request.slot,
+            scope: request.scope,
+            session_id: request.session_id.clone(),
+            message_id: request.message_id.clone(),
+            locale: request.locale.clone(),
+            assistant_revision,
+        };
+        let cached = {
+            let cache = self
+                .surface_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache
+                .entries
+                .get(&key)
+                .map(|entry| (entry.revision, entry.tree.clone()))
+        };
+        if let Some((revision, tree)) = cached {
+            return Ok(AssistantSurfaceView {
+                plugin_id,
+                surface_id,
+                revision,
+                tree: Some(tree),
+                busy: false,
+                error: None,
+            });
+        }
+        let json = match self.assistant_render_surface(plugin, request, cancel).await {
+            Ok(json) => json,
+            Err(error) if error.code() == plugins::PluginErrorCode::PluginBusy => {
+                return Ok(AssistantSurfaceView {
+                    plugin_id,
+                    surface_id: surface_id.clone(),
+                    revision: self.surface_revision(plugin, &surface_id).unwrap_or(0),
+                    tree: None,
+                    busy: true,
+                    error: None,
+                });
+            }
+            Err(error) => return Err(plugin_error_to_app_error(&main_handle, error)),
+        };
+        let tree = plugins::UiTree::parse(&json)
+            .map_err(|error| plugin_error_to_app_error(&main_handle, error))?;
+        let revision = {
+            let mut cache = self
+                .surface_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache
+                .entries
+                .retain(|cached, _| cached.assistant_revision == assistant_revision);
+            let revision = cache.next_revision();
+            cache.revisions.insert(
+                (plugin.clone(), surface_id.clone()),
+                (revision, assistant_revision),
+            );
+            cache.entries.insert(
+                key,
+                SurfaceCacheEntry {
+                    revision,
+                    tree: tree.clone(),
+                },
+            );
+            revision
+        };
+        Ok(AssistantSurfaceView {
+            plugin_id,
+            surface_id,
+            revision,
+            tree: Some(tree),
+            busy: false,
+            error: None,
+        })
+    }
+
+    pub(crate) async fn send_assistant_surface_event_view(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        surface_id: &str,
+        expected_revision: u64,
+        event_json: String,
+        cancel: CancellationToken,
+    ) -> Result<AssistantSurfaceView, AppError> {
+        let main_handle =
+            self.resolve_assistant_surface(handle, plugin, surface_id, None, None)?;
+        let current_revision = self
+            .surface_revision(plugin, surface_id)
+            .ok_or_else(|| AppError::from(stale_error()))?;
+        if expected_revision != current_revision {
+            return Err(stale_error().into());
+        }
+        if self.plugin_action_running(plugin, main_handle.generation()) {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::PluginBusy).into());
+        }
+        let json = self
+            .assistant_surface_event(plugin, surface_id.to_owned(), event_json, cancel)
+            .await
+            .map_err(|error| plugin_error_to_app_error(&main_handle, error))?;
+        let tree = plugins::UiTree::parse(&json)
+            .map_err(|error| plugin_error_to_app_error(&main_handle, error))?;
+        let assistant_revision = self.assistant_revision.load(Ordering::SeqCst);
+        let revision = {
+            let mut cache = self
+                .surface_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache
+                .entries
+                .retain(|cached, _| cached.assistant_revision == assistant_revision);
+            let revision = cache.next_revision();
+            cache.revisions.insert(
+                (plugin.clone(), surface_id.to_owned()),
+                (revision, assistant_revision),
+            );
+            for (key, entry) in cache.entries.iter_mut() {
+                if &key.plugin_id == plugin && key.surface_id.as_str() == surface_id {
+                    entry.revision = revision;
+                    entry.tree = tree.clone();
+                }
+            }
+            revision
+        };
+        Ok(AssistantSurfaceView {
+            plugin_id: plugin.as_str().to_owned(),
+            surface_id: surface_id.to_owned(),
+            revision,
+            tree: Some(tree),
+            busy: false,
+            error: None,
+        })
+    }
+
+    fn record_policy_state_audit(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        limits: plugins::RuntimeLimits,
+    ) {
+        let confirmed_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+            .unwrap_or(0);
+        let event = agent::plugin_audit::PluginAuditEvent::PluginPolicyState {
+            plugin_id: plugin.as_str().to_owned(),
+            limits: serde_json::json!({
+                "tool_output_bytes": limits.tool_output_bytes,
+                "file_read_bytes": limits.file_read_bytes,
+                "request_context_chars": limits.request_context_chars,
+                "hard_tool_output_bytes": limits.hard_tool_output_bytes,
+                "hard_file_read_bytes": limits.hard_file_read_bytes,
+                "hard_request_context_chars": limits.hard_request_context_chars,
+            }),
+            confirmed_at_ms,
+        };
+        agent::plugin_audit::PluginAuditStore::new(handle.0.data_directory.clone()).append_event(
+            POLICY_AUDIT_SESSION_ID,
+            None,
+            None,
+            &event,
+        );
     }
 
     pub(crate) fn assistant_extension_order(&self) -> Vec<plugins::PluginId> {
@@ -2412,11 +3017,56 @@ impl PluginCoordinator {
                     && (other_order < own_order
                         || (other_order == own_order && &other.plugin < plugin))
             });
+        let locale = rust_i18n::locale().to_string();
+        let surfaces_authorized = assistant_kind_authorized(
+            &contributions,
+            &grants,
+            plugins::AssistantContribution::Surfaces,
+        );
+        let surfaces_enabled = surfaces_authorized
+            && record.assistant.as_ref().is_some_and(|assistant| {
+                assistant.get(plugins::AssistantContribution::Surfaces)
+            });
+        let surfaces = contributions
+            .surfaces()
+            .iter()
+            .map(|surface| {
+                let title_key = surface.title_key().to_owned();
+                let title = record
+                    .handle
+                    .as_ref()
+                    .and_then(|handle| handle.translate(&locale, &title_key))
+                    .unwrap_or_else(|| title_key.clone());
+                PluginAssistantSurfaceSummary::new(
+                    surface.id().to_owned(),
+                    surface.slot(),
+                    title_key,
+                    title,
+                    surface.scopes().iter().copied().collect(),
+                    surfaces_authorized,
+                    surfaces_enabled,
+                )
+            })
+            .collect();
+        let retry_enabled = record
+            .assistant
+            .as_ref()
+            .is_some_and(|assistant| assistant.retry_enabled);
+        let policy_enabled = record
+            .assistant
+            .as_ref()
+            .is_some_and(|assistant| assistant.policy_enabled);
         Ok(PluginAssistantView::new(
             plugin.clone(),
             states,
             record.hook_status.clone(),
+            record.runtime_status.clone(),
             replace_all_conflicts,
+            retry_enabled,
+            policy_enabled,
+            record.policy_limits,
+            record.content_selection.clone(),
+            surfaces,
         ))
     }
 
@@ -2548,6 +3198,71 @@ fn default_runtime_limits() -> plugins::RuntimeLimits {
         hard_file_read_bytes: HARD_FILE_READ_BYTES,
         hard_request_context_chars: HARD_REQUEST_CONTEXT_CHARS,
     }
+}
+
+fn normalized_runtime_limits(stored: Option<plugins::RuntimeLimits>) -> plugins::RuntimeLimits {
+    let mut limits = stored.unwrap_or_else(default_runtime_limits);
+    limits.hard_tool_output_bytes = HARD_TOOL_OUTPUT_BYTES;
+    limits.hard_file_read_bytes = HARD_FILE_READ_BYTES;
+    limits.hard_request_context_chars = HARD_REQUEST_CONTEXT_CHARS;
+    limits
+}
+
+fn policy_hard_limit(key: plugins::PolicyKey) -> u64 {
+    match key {
+        plugins::PolicyKey::ToolOutputBytes => HARD_TOOL_OUTPUT_BYTES,
+        plugins::PolicyKey::FileReadBytes => HARD_FILE_READ_BYTES,
+        plugins::PolicyKey::RequestContextChars => u64::from(HARD_REQUEST_CONTEXT_CHARS),
+    }
+}
+
+fn policy_effective_value(limits: &plugins::RuntimeLimits, key: plugins::PolicyKey) -> u64 {
+    match key {
+        plugins::PolicyKey::ToolOutputBytes => limits.tool_output_bytes,
+        plugins::PolicyKey::FileReadBytes => limits.file_read_bytes,
+        plugins::PolicyKey::RequestContextChars => u64::from(limits.request_context_chars),
+    }
+}
+
+fn apply_policy_change(
+    limits: &mut plugins::RuntimeLimits,
+    key: plugins::PolicyKey,
+    value: u64,
+) -> Result<(), plugins::PluginError> {
+    if value == 0 || value > policy_hard_limit(key) {
+        return Err(invalid_input());
+    }
+    match key {
+        plugins::PolicyKey::ToolOutputBytes => limits.tool_output_bytes = value,
+        plugins::PolicyKey::FileReadBytes => limits.file_read_bytes = value,
+        plugins::PolicyKey::RequestContextChars => {
+            limits.request_context_chars = u32::try_from(value).map_err(|_| invalid_input())?;
+        }
+    }
+    Ok(())
+}
+
+fn build_policy_confirmation(
+    base: plugins::RuntimeLimits,
+    changes: &[plugins::PolicyChange],
+) -> Result<(plugins::RuntimeLimits, Vec<PluginPolicyConfirmChange>), plugins::PluginError> {
+    let mut limits = base;
+    let mut confirmation = Vec::with_capacity(changes.len());
+    for change in changes {
+        let old_value = policy_effective_value(&limits, change.key);
+        apply_policy_change(&mut limits, change.key, change.value)?;
+        confirmation.push(PluginPolicyConfirmChange {
+            key: change.key,
+            old_value,
+            new_value: change.value,
+            hard_limit: policy_hard_limit(change.key),
+        });
+    }
+    Ok((limits, confirmation))
+}
+
+fn parse_plugin_id(plugin_id: &str) -> Result<plugins::PluginId, AppError> {
+    plugins::PluginId::parse(plugin_id).map_err(|_| invalid_input().into())
 }
 
 struct RawTranscriptEntry {
@@ -3366,6 +4081,146 @@ impl AppHandle {
             .plugins
             .answer_contribution_confirmation(request_id, approved)
     }
+
+    pub fn answer_plugin_policy_confirmation(
+        &self,
+        confirmation_id: impl AsRef<str>,
+        approved: bool,
+    ) -> Result<(), AppError> {
+        self.0
+            .plugins
+            .answer_policy_confirmation(confirmation_id.as_ref(), approved)
+    }
+
+    pub async fn reset_plugin_policy_limits(
+        &self,
+        plugin_id: impl AsRef<str> + Send,
+    ) -> Result<(), AppError> {
+        let handle = self.clone();
+        let plugin_id = plugin_id.as_ref().to_owned();
+        self.on_runtime(async move {
+            let plugin = parse_plugin_id(&plugin_id)?;
+            handle
+                .0
+                .plugins
+                .reset_plugin_policy_limits_inner(&handle, &plugin)
+                .await
+        })
+        .await
+    }
+
+    pub async fn set_plugin_assistant_retry_enabled(
+        &self,
+        plugin_id: impl AsRef<str> + Send,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        let handle = self.clone();
+        let plugin_id = plugin_id.as_ref().to_owned();
+        self.on_runtime(async move {
+            let plugin = parse_plugin_id(&plugin_id)?;
+            handle
+                .0
+                .plugins
+                .set_plugin_assistant_retry_enabled_inner(&handle, &plugin, enabled)
+                .await
+        })
+        .await
+    }
+
+    pub async fn set_plugin_assistant_policy_enabled(
+        &self,
+        plugin_id: impl AsRef<str> + Send,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        let handle = self.clone();
+        let plugin_id = plugin_id.as_ref().to_owned();
+        self.on_runtime(async move {
+            let plugin = parse_plugin_id(&plugin_id)?;
+            handle
+                .0
+                .plugins
+                .set_plugin_assistant_policy_enabled_inner(&handle, &plugin, enabled)
+                .await
+        })
+        .await
+    }
+
+    pub fn assistant_surfaces(
+        &self,
+        slot: plugins::AssistantSurfaceSlot,
+        scope: Option<plugins::RunScope>,
+    ) -> Vec<AssistantSurfaceDescriptor> {
+        self.0.plugins.assistant_surfaces_for(slot, scope)
+    }
+
+    pub async fn render_assistant_surface(
+        &self,
+        plugin_id: impl AsRef<str> + Send,
+        request: plugins::SurfaceRequest,
+        cancel: CancellationToken,
+    ) -> Result<AssistantSurfaceView, AppError> {
+        let handle = self.clone();
+        let plugin_id = plugin_id.as_ref().to_owned();
+        self.on_runtime(async move {
+            let plugin = parse_plugin_id(&plugin_id)?;
+            handle
+                .0
+                .plugins
+                .render_assistant_surface_view(&handle, &plugin, request, cancel)
+                .await
+        })
+        .await
+    }
+
+    pub async fn send_assistant_surface_event(
+        &self,
+        plugin_id: impl AsRef<str> + Send,
+        surface_id: impl AsRef<str> + Send,
+        expected_revision: u64,
+        event_json: impl AsRef<str> + Send,
+        cancel: CancellationToken,
+    ) -> Result<AssistantSurfaceView, AppError> {
+        let handle = self.clone();
+        let plugin_id = plugin_id.as_ref().to_owned();
+        let surface_id = surface_id.as_ref().to_owned();
+        let event_json = event_json.as_ref().to_owned();
+        self.on_runtime(async move {
+            let plugin = parse_plugin_id(&plugin_id)?;
+            handle
+                .0
+                .plugins
+                .send_assistant_surface_event_view(
+                    &handle,
+                    &plugin,
+                    &surface_id,
+                    expected_revision,
+                    event_json,
+                    cancel,
+                )
+                .await
+        })
+        .await
+    }
+
+    pub fn max_system_prompt_chars(&self) -> usize {
+        self.0.plugins.max_system_prompt_chars()
+    }
+
+    pub async fn set_max_system_prompt_chars(&self, chars: usize) -> Result<usize, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .0
+                .plugins
+                .set_max_system_prompt_chars(&handle, chars)
+                .await
+        })
+        .await
+    }
+
+    pub fn default_sensitive_workspace_patterns(&self) -> &'static [&'static str] {
+        crate::adapters::plugin_workspace_read::default_sensitive_workspace_patterns()
+    }
 }
 
 #[cfg(test)]
@@ -3566,6 +4421,64 @@ teams = true
         assert!(!all.commands);
         assert!(!all.before_turn);
         assert!(!all.after_assistant);
+    }
+
+    #[test]
+    fn policy_confirmation_builds_changes_and_rejects_out_of_range_values() {
+        let base = default_runtime_limits();
+        let changes = vec![
+            plugins::PolicyChange {
+                key: plugins::PolicyKey::ToolOutputBytes,
+                value: 128 * 1024,
+            },
+            plugins::PolicyChange {
+                key: plugins::PolicyKey::RequestContextChars,
+                value: 16_384,
+            },
+        ];
+        let (limits, confirmation) =
+            build_policy_confirmation(base, &changes).expect("confirmation");
+        assert_eq!(limits.tool_output_bytes, 128 * 1024);
+        assert_eq!(limits.request_context_chars, 16_384);
+        assert_eq!(confirmation.len(), 2);
+        assert_eq!(confirmation[0].key, plugins::PolicyKey::ToolOutputBytes);
+        assert_eq!(confirmation[0].old_value, DEFAULT_TOOL_OUTPUT_BYTES);
+        assert_eq!(confirmation[0].new_value, 128 * 1024);
+        assert_eq!(confirmation[0].hard_limit, HARD_TOOL_OUTPUT_BYTES);
+        assert_eq!(
+            confirmation[1].key,
+            plugins::PolicyKey::RequestContextChars
+        );
+        assert_eq!(
+            confirmation[1].old_value,
+            u64::from(DEFAULT_REQUEST_CONTEXT_CHARS)
+        );
+        assert_eq!(confirmation[1].new_value, 16_384);
+        assert_eq!(
+            confirmation[1].hard_limit,
+            u64::from(HARD_REQUEST_CONTEXT_CHARS)
+        );
+        for invalid in [
+            plugins::PolicyChange {
+                key: plugins::PolicyKey::ToolOutputBytes,
+                value: 0,
+            },
+            plugins::PolicyChange {
+                key: plugins::PolicyKey::ToolOutputBytes,
+                value: HARD_TOOL_OUTPUT_BYTES + 1,
+            },
+            plugins::PolicyChange {
+                key: plugins::PolicyKey::FileReadBytes,
+                value: 0,
+            },
+            plugins::PolicyChange {
+                key: plugins::PolicyKey::RequestContextChars,
+                value: u64::from(HARD_REQUEST_CONTEXT_CHARS) + 1,
+            },
+        ] {
+            let error = build_policy_confirmation(base, &[invalid]).expect_err("invalid value");
+            assert_eq!(error.code(), plugins::PluginErrorCode::InvalidInput);
+        }
     }
 }
 
@@ -5083,6 +5996,56 @@ pub(crate) mod app_tests {
                 .any(|skill| skill.name == "plugin-only")
         );
         assert!(assistant_team_roots(&handle).is_empty());
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn max_system_prompt_chars_setting_validates_range_and_updates_handle() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        assert_eq!(
+            handle.max_system_prompt_chars(),
+            DEFAULT_MAX_SYSTEM_PROMPT_CHARS
+        );
+        assert!(
+            handle
+                .default_sensitive_workspace_patterns()
+                .contains(&".env")
+        );
+        assert_eq!(
+            handle
+                .set_max_system_prompt_chars(MIN_MAX_SYSTEM_PROMPT_CHARS)
+                .await
+                .expect("minimum"),
+            MIN_MAX_SYSTEM_PROMPT_CHARS
+        );
+        assert_eq!(
+            handle.max_system_prompt_chars(),
+            MIN_MAX_SYSTEM_PROMPT_CHARS
+        );
+        assert_eq!(
+            handle
+                .set_max_system_prompt_chars(MAX_MAX_SYSTEM_PROMPT_CHARS)
+                .await
+                .expect("maximum"),
+            MAX_MAX_SYSTEM_PROMPT_CHARS
+        );
+        for invalid in [
+            0,
+            MIN_MAX_SYSTEM_PROMPT_CHARS - 1,
+            MAX_MAX_SYSTEM_PROMPT_CHARS + 1,
+            usize::MAX,
+        ] {
+            let error = handle
+                .set_max_system_prompt_chars(invalid)
+                .await
+                .expect_err("out of range");
+            assert_eq!(error.code().as_str(), "plugins.invalid_input");
+        }
+        assert_eq!(
+            handle.max_system_prompt_chars(),
+            MAX_MAX_SYSTEM_PROMPT_CHARS
+        );
         harness.shutdown().await.expect("shutdown");
     }
 }

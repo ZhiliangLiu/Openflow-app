@@ -57,6 +57,12 @@ impl fmt::Display for PluginId {
     }
 }
 
+impl AsRef<str> for PluginId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PluginGeneration(u64);
 
