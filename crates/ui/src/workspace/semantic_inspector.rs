@@ -80,6 +80,7 @@ use crate::design::{
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::app_state::MAX_QUEUED_GENERATIONS;
 use crate::state::{AppState, ErrorCenter, UiPreferences};
+use crate::workspace::seam_review::frame_label;
 use crate::workspace::semantic_library::{
     EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag, entries_from_snapshot,
     search_entries,
@@ -138,6 +139,9 @@ pub enum SemanticInspectorEvent {
     },
     OpenTrash,
     OpenFfmpegSettings,
+    InspectSeams {
+        node: app::NodeKey,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -805,6 +809,11 @@ pub struct SemanticInspector {
     generation_schema_error: Option<SharedString>,
     newer_source_shot: Option<String>,
     newer_source_shot_task: Option<Task<()>>,
+    staleness: app::NodeStaleness,
+    staleness_expanded: bool,
+    staleness_job: Option<(CancellationToken, Task<()>)>,
+    last_frame_times: HashMap<app::WorkspacePath, Duration>,
+    last_frame_job: Option<(CancellationToken, Task<()>)>,
     generation_busy: bool,
     generation_error: Option<SharedString>,
     generation_tokens: HashMap<app::SymbolId, u64>,
@@ -1094,6 +1103,9 @@ impl SemanticInspector {
                 }
                 crate::state::AppStateEvent::ExternalChange { path, .. } => {
                     this.media_file_changed(path.as_str(), window, cx);
+                    if path.as_str().starts_with("media/") {
+                        this.refresh_staleness(cx);
+                    }
                 }
                 crate::state::AppStateEvent::SettingsChanged
                 | crate::state::AppStateEvent::CapabilitiesChanged
@@ -1101,6 +1113,7 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::PluginsChanged
                 | crate::state::AppStateEvent::PluginSettingsChanged { .. } => {
                     this.refresh_generation_choices(window, cx);
+                    this.refresh_staleness(cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
                     this.sync_generation_ticker(cx);
@@ -1219,6 +1232,11 @@ impl SemanticInspector {
             generation_schema_error: None,
             newer_source_shot: None,
             newer_source_shot_task: None,
+            staleness: app::NodeStaleness::Indeterminate,
+            staleness_expanded: false,
+            staleness_job: None,
+            last_frame_times: HashMap::new(),
+            last_frame_job: None,
             generation_busy: false,
             generation_error: None,
             generation_tokens: HashMap::new(),
@@ -2167,6 +2185,7 @@ impl SemanticInspector {
         self.generation_schema_error = None;
         self.newer_source_shot = None;
         self.newer_source_shot_task = None;
+        self.clear_generation_checks();
         self.generation_busy = false;
         self.generation_error = None;
         self.generation_kind = None;
@@ -2417,6 +2436,19 @@ impl SemanticInspector {
             editor.update(cx, |editor, cx| editor.focus_handle(cx).focus(window, cx));
         }
         cx.notify();
+    }
+
+    pub fn open_prompt_help(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.generation_node.as_deref() == Some(address.as_str());
+        self.request_prompt_focus(address, window, cx);
+        if selected && self.prompt_help_bar.is_none() {
+            self.toggle_prompt_help(window, cx);
+        }
     }
 
     pub fn request_inputs_focus(
@@ -7133,6 +7165,43 @@ fn generation_input_bindings(
         .unwrap_or_default()
 }
 
+fn resolved_frame_choice(role: &str, target: &str) -> Option<FrameChoice> {
+    let selector = app::Target::parse(target)
+        .ok()
+        .and_then(|target| target.selector());
+    match selector {
+        Some(SelectorValue::Last) => Some(FrameChoice::Last),
+        Some(SelectorValue::First) => Some(FrameChoice::First),
+        Some(SelectorValue::Time(_)) => Some(FrameChoice::Time),
+        Some(SelectorValue::Frame(_)) => Some(FrameChoice::Frame),
+        _ if role == "first-frame" => Some(FrameChoice::First),
+        _ if role == "last-frame" => Some(FrameChoice::Last),
+        _ => None,
+    }
+}
+
+fn bound_video_clip(
+    snapshot: &app::SemanticSnapshot,
+    scope: &app::SymbolScope,
+    target: &str,
+) -> Option<app::WorkspacePath> {
+    binding_target_is_video(snapshot, scope, target)
+        .then(|| input_primary_image_path(snapshot, scope, target))
+        .flatten()
+        .filter(|path| media_asset_type(path) == app::AssetType::Video)
+        .and_then(|path| app::WorkspacePath::parse(path).ok())
+}
+
+fn stale_reason_key(reason: app::StaleReason) -> &'static str {
+    match reason {
+        app::StaleReason::PromptChanged => "workspace.inspector.stale.reason.prompt",
+        app::StaleReason::ParamsOrModelChanged => "workspace.inspector.stale.reason.model",
+        app::StaleReason::ReferenceMediaChanged => "workspace.inspector.stale.reason.media",
+        app::StaleReason::UpstreamOutputChanged => "workspace.inspector.stale.reason.upstream",
+        _ => "workspace.inspector.stale.reason.unknown",
+    }
+}
+
 fn canonical_target(target: &str) -> String {
     app::Target::parse(target)
         .map(|target| target.as_str().to_owned())
@@ -8331,7 +8400,10 @@ fn input_picker_bound_targets(
     generation_input_bindings(snapshot, row)
         .into_iter()
         .filter(|binding| binding.role() == role)
-        .map(|binding| canonical_target(binding.target()))
+        .flat_map(|binding| {
+            let base = (role == "first-frame").then(|| target_base_address(binding.target()));
+            std::iter::once(canonical_target(binding.target())).chain(base)
+        })
         .collect()
 }
 
@@ -11246,6 +11318,7 @@ impl SemanticInspector {
             self.generation_error = None;
             self.newer_source_shot = None;
             self.newer_source_shot_task = None;
+            self.clear_generation_checks();
             self.inputs_frame_editor = None;
             self.inputs_error = None;
             self.generation_params_expanded = true;
@@ -11427,7 +11500,203 @@ impl SemanticInspector {
         }
         self.refresh_generation_schema(window, cx);
         self.refresh_newer_source_shot(cx);
+        self.refresh_staleness(cx);
+        self.refresh_last_frame_times(&row, snapshot, cx);
         self.sync_title_card_preview_state(node_changed, source_signature, window, cx);
+    }
+
+    fn clear_generation_checks(&mut self) {
+        for (cancel, _) in self
+            .staleness_job
+            .take()
+            .into_iter()
+            .chain(self.last_frame_job.take())
+        {
+            cancel.cancel();
+        }
+        self.staleness = app::NodeStaleness::Indeterminate;
+        self.staleness_expanded = false;
+        self.last_frame_times.clear();
+    }
+
+    fn refresh_staleness(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        if let Some((cancel, _)) = self.staleness_job.take() {
+            cancel.cancel();
+        }
+        let node_key = self.generation_node_key(&node, cx);
+        let handle = self.app_state.read(cx).handle().clone();
+        let cancel = CancellationToken::new();
+        let job_cancel = cancel.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let staleness = match handle.node_staleness_summary(node_key, job_cancel).await {
+                Ok(staleness) => staleness,
+                Err(error) => {
+                    if error.code().as_str() == "app.cancelled" {
+                        return;
+                    }
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "inspector staleness unavailable"
+                    );
+                    app::NodeStaleness::Indeterminate
+                }
+            };
+            if let Err(error) = this.update(cx, |inspector, cx| {
+                if inspector.staleness != staleness {
+                    inspector.staleness = staleness;
+                    cx.notify();
+                }
+            }) {
+                logging::debug!(reason = ?error, "inspector staleness update dropped");
+            }
+        });
+        self.staleness_job = Some((cancel, task));
+    }
+
+    fn refresh_last_frame_times(
+        &mut self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((cancel, _)) = self.last_frame_job.take() {
+            cancel.cancel();
+        }
+        let clips = generation_input_bindings(snapshot, row)
+            .iter()
+            .filter(|binding| {
+                resolved_frame_choice(binding.role(), binding.target()) == Some(FrameChoice::Last)
+            })
+            .filter_map(|binding| bound_video_clip(snapshot, row.scope(), binding.target()))
+            .collect::<BTreeSet<_>>();
+        self.last_frame_times.retain(|clip, _| clips.contains(clip));
+        if clips.is_empty() {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let cancel = CancellationToken::new();
+        let job_cancel = cancel.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut times = HashMap::new();
+            for clip in clips {
+                match handle
+                    .video_edge_time(clip.clone(), app::SeamEdge::Last, job_cancel.clone())
+                    .await
+                {
+                    Ok(time) => {
+                        times.insert(clip, time);
+                    }
+                    Err(error) => logging::debug!(
+                        error.code = %error.code(),
+                        "inspector last frame time unavailable"
+                    ),
+                }
+                if job_cancel.is_cancelled() {
+                    return;
+                }
+            }
+            if let Err(error) = this.update(cx, |inspector, cx| {
+                if inspector.last_frame_times != times {
+                    inspector.last_frame_times = times;
+                    cx.notify();
+                }
+            }) {
+                logging::debug!(reason = ?error, "inspector last frame update dropped");
+            }
+        });
+        self.last_frame_job = Some((cancel, task));
+    }
+
+    fn staleness_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.staleness.is_stale()
+            || self.active_generation_status(cx).is_some()
+            || self.generation_run_active(cx)
+        {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let busy = self.saving || self.generation_busy;
+        let configured = self.generation_recipe_configured();
+        let expanded = self.staleness_expanded;
+        let mut regenerate = action_button_sized(
+            "generation-stale-regenerate",
+            configured && !busy,
+            Size::Small,
+            cx,
+        )
+        .label(if self.is_title_card_recipe() {
+            t!("title_card.action.render")
+        } else {
+            t!("workspace.inspector.stale.regenerate")
+        })
+        .on_click(cx.listener(|inspector, _, window, cx| {
+            inspector.generate_selected(window, cx);
+        }));
+        if !configured {
+            regenerate = regenerate
+                .tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
+        } else if busy {
+            regenerate =
+                regenerate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
+        }
+        let mut alert = InlineAlert::new(
+            "generation-stale-alert",
+            t!("workspace.inspector.stale.title"),
+        )
+        .tone(StatusTone::Warning);
+        if !expanded {
+            alert = alert.detail(t!("workspace.inspector.stale.detail"));
+        }
+        Some(
+            v_flex()
+                .id("generation-stale")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(alert)
+                .when(expanded, |panel| {
+                    panel.children(self.staleness.reasons().iter().map(|reason| {
+                        typography(div().w_full(), TypographyRole::Body, Size::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(
+                                t!(stale_reason_key(*reason)).into_owned(),
+                            ))
+                    }))
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            action_button_sized(
+                                "generation-stale-reasons",
+                                true,
+                                Size::Small,
+                                cx,
+                            )
+                            .ghost()
+                            .label(if expanded {
+                                t!("workspace.inspector.stale.hide_changes")
+                            } else {
+                                t!("workspace.inspector.stale.show_changes")
+                            })
+                            .aria_expanded(expanded)
+                            .on_click(cx.listener(|inspector, _, _, cx| {
+                                inspector.staleness_expanded = !inspector.staleness_expanded;
+                                cx.notify();
+                            })),
+                        )
+                        .child(regenerate),
+                )
+                .into_any_element(),
+        )
     }
 
     fn refresh_newer_source_shot(&mut self, cx: &mut Context<Self>) {
@@ -14109,26 +14378,30 @@ impl SemanticInspector {
             let selector = app::Target::parse(&target)
                 .ok()
                 .and_then(|target| target.selector());
-            let active = match selector {
-                Some(SelectorValue::Last) => Some(FrameChoice::Last),
-                Some(SelectorValue::First) => Some(FrameChoice::First),
-                Some(SelectorValue::Time(_)) => Some(FrameChoice::Time),
-                Some(SelectorValue::Frame(_)) => Some(FrameChoice::Frame),
-                _ if role == "first-frame" => Some(FrameChoice::First),
-                _ if role == "last-frame" => Some(FrameChoice::Last),
-                _ => None,
-            };
+            let active = resolved_frame_choice(&role, &target);
             let choices = [
                 (FrameChoice::Last, "workspace.inspector.inputs.frame.last"),
                 (FrameChoice::First, "workspace.inspector.inputs.frame.first"),
                 (FrameChoice::Time, "workspace.inspector.inputs.frame.time"),
                 (FrameChoice::Frame, "workspace.inspector.inputs.frame.frame"),
             ];
-            let active_label = choices
-                .iter()
-                .copied()
-                .find(|(choice, _)| active == Some(*choice))
-                .map(|(_, label_key)| t!(label_key).into_owned())
+            let edge_label = match active {
+                Some(FrameChoice::First) => {
+                    Some(frame_label(app::SeamEdge::First, Duration::ZERO))
+                }
+                Some(FrameChoice::Last) => bound_video_clip(snapshot, row.scope(), &target)
+                    .and_then(|clip| self.last_frame_times.get(&clip))
+                    .map(|time| frame_label(app::SeamEdge::Last, *time)),
+                Some(FrameChoice::Time | FrameChoice::Frame) | None => None,
+            };
+            let active_label = edge_label
+                .or_else(|| {
+                    choices
+                        .iter()
+                        .copied()
+                        .find(|(choice, _)| active == Some(*choice))
+                        .map(|(_, label_key)| t!(label_key).into_owned())
+                })
                 .unwrap_or_else(|| {
                     t!("workspace.inspector.inputs.frame.mode_label").into_owned()
                 });
@@ -14416,7 +14689,35 @@ impl SemanticInspector {
             .on_click(cx.listener(move |inspector, _, window, cx| {
                 inspector.open_input_picker_dialog("sequence".to_owned(), window, cx);
             }));
-        panel = panel.child(h_flex().w_full().min_w_0().child(add_button));
+        let node = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        let has_other_shot = is_video
+            && snapshot.symbols().any(|other| {
+                other.scope() == row.scope()
+                    && other.root() != row.root()
+                    && other.category() == app::SymbolCategory::GenerationNode
+                    && other.generation_kind() == Some(GenerationKind::Video)
+            });
+        panel = panel.child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .gap(theme.style.space.control_gap)
+                .child(add_button)
+                .when(has_other_shot, |actions| {
+                    actions.child(
+                        action_button_sized("generation-inspect-seams", true, Size::Small, cx)
+                            .ghost()
+                            .icon(Icon::new(concept(Concept::Compare)))
+                            .label(t!("canvas.semantic.seams"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SemanticInspectorEvent::InspectSeams {
+                                    node: node.clone(),
+                                });
+                            })),
+                    )
+                }),
+        );
         Some(panel.into_any_element())
     }
 
@@ -15329,6 +15630,7 @@ impl SemanticInspector {
             });
         let output_block = generation_output_media(row, snapshot, self.generation_output_revision)
             .map(|output| self.generation_output_block(row, output, window, cx));
+        let staleness_notice = self.staleness_notice(cx);
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let sequence_panel = self.generation_sequence_panel(row, snapshot, window, cx);
         let proposal_actions = self
@@ -16049,6 +16351,7 @@ impl SemanticInspector {
             .when_some(running_banner, |panel, banner| panel.child(banner))
             .when_some(source_link, |panel, link| panel.child(link))
             .when_some(output_block, |panel, output| panel.child(output))
+            .when_some(staleness_notice, |panel, notice| panel.child(notice))
             .when(!title_card_model, |panel| {
                 panel.child(
                 Field::new(t!("workspace.inspector.generation.prompt")).child(
@@ -20273,7 +20576,8 @@ mod tests {
         alias_replacement, canvas_image_candidates, compact_candidate_title, compact_path,
         description_replacement, empty_state_variant, entity_name_value_range, fenced_markdown,
         generation_model_options, generation_outcome_error, generation_provider_options,
-        generation_warning_kind, image_extension, input_picker_filtered_candidates,
+        generation_warning_kind, image_extension, input_picker_bound_targets,
+        input_picker_filtered_candidates,
         input_primary_image_path, input_target_display_name, is_multi_select_role, line_diff,
         media_display_name, media_element, media_filename, media_info_rows, media_insertion,
         media_path, media_primary_badge_label, media_reference, media_reorder_replacement,
@@ -22575,6 +22879,37 @@ summary: First episode
                 "lip-sync-audio",
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    fn first_frame_picker_marks_a_video_bound_by_its_last_frame(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/clipgen.xml",
+            "<video-gen id=\"clipgen\" name=\"Clipgen\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <inputs>\n    <ref role=\"first-frame\" target=\"opening#last\" />\n  </inputs>\n  <prompt>animate</prompt>\n</video-gen>\n",
+            cx,
+        );
+        let snapshot = cx.update(|cx| {
+            project
+                .state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("snapshot")
+        });
+        let row = snapshot.resolve_row("clipgen").expect("clipgen row");
+        assert_eq!(
+            input_picker_bound_targets(&snapshot, row, "first-frame"),
+            BTreeSet::from(["opening".to_owned(), "opening#last".to_owned()])
+        );
+        assert!(input_picker_bound_targets(&snapshot, row, "last-frame").is_empty());
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 
     #[gpui_kit::test]

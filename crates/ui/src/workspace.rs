@@ -3,6 +3,7 @@ pub mod assemble_film_view;
 pub mod file_tree;
 pub mod project_history;
 pub mod project_trash;
+pub mod seam_review;
 pub mod search;
 pub mod semantic_inspector;
 pub mod semantic_library;

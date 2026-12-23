@@ -49,6 +49,7 @@ pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
 pub use text_search::is_binary_extension;
 pub use creative_workflow::{CreativeWorkflowService, FilmPreviewFile};
+pub use media_generation::{NodeStaleness, StaleReason};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
@@ -68,6 +69,7 @@ pub use semantic::{
     EntityMediaDeleteReceipt, ManifestOverview, ProjectLocalState, SemanticRenameRequest,
     SemanticSnapshot,
 };
+pub use semantic_canvas::{SEAM_PREVIEW, SeamEdge, SeamFrame, SeamJoin, SeamShot, VideoSeam};
 pub use semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
     SemanticProviderRequest, SemanticRunScope,

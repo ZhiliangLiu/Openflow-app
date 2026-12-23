@@ -65,6 +65,9 @@ canvas.semantic.status.missing:
 canvas.semantic.status.invalid:
   en: 'Needs a fix'
   zh-CN: '需要修复'
+canvas.semantic.status.stale:
+  en: 'May be outdated'
+  zh-CN: '可能过期'
 canvas.semantic.status.locked:
   en: 'Locked'
   zh-CN: '已锁定'
@@ -200,6 +203,9 @@ canvas.semantic.node_menu.arrange_vertical:
 canvas.semantic.node_menu.arrange_grid:
   en: 'Arrange in grid'
   zh-CN: '网格排列'
+canvas.semantic.seams:
+  en: 'Inspect seams'
+  zh-CN: '接缝检查'
 canvas.semantic.arrange:
   en: 'Arrange canvas'
   zh-CN: '排列画布'

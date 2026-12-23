@@ -13,7 +13,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::resizable::ResizableState;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
@@ -61,6 +61,7 @@ use crate::workspace::file_tree::{
 };
 use crate::workspace::project_history::ProjectHistoryPanel;
 use crate::workspace::project_trash::ProjectTrashPanel;
+use crate::workspace::seam_review::{SeamReview, SeamReviewEvent, open_seam_review_dialog};
 use crate::workspace::search::{CloseSearch, OpenSearchDocument, ProjectSearchPanel};
 use crate::workspace::semantic_inspector::{SemanticInspector, SemanticInspectorEvent};
 use crate::workspace::semantic_library::{
@@ -802,6 +803,9 @@ impl WorkspaceShell {
                 }
                 SemanticInspectorEvent::OpenFfmpegSettings => {
                     cx.emit(Navigate(Route::Settings(SettingsSection::Plugins)));
+                }
+                SemanticInspectorEvent::InspectSeams { node } => {
+                    this.open_seam_review(node.clone(), window, cx);
                 }
             },
         );
@@ -2533,6 +2537,42 @@ impl WorkspaceShell {
         self.history
             .update(cx, |history, cx| history.set_active(false, cx));
         cx.notify();
+    }
+
+    fn open_seam_review(
+        &mut self,
+        node: app::NodeKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app_state = self.app_state.clone();
+        let review = cx.new(|cx| SeamReview::new(app_state, node, window, cx));
+        cx.subscribe_in(
+            &review,
+            window,
+            |workspace, _, event: &SeamReviewEvent, window, cx| {
+                window.close_dialog(cx);
+                match event {
+                    SeamReviewEvent::OpenAssembleFilm => {
+                        workspace.open_assemble_film_panel(window, cx);
+                    }
+                    SeamReviewEvent::LocateNode(node) => workspace.handle_assemble_film_event(
+                        &AssembleFilmEvent::LocateNode(node.id().as_str().to_owned()),
+                        window,
+                        cx,
+                    ),
+                    SeamReviewEvent::OpenPromptHelp(node) => {
+                        let address = node.id().as_str().to_owned();
+                        workspace.open_inspector(address.clone(), window, cx);
+                        workspace.inspector.update(cx, |inspector, cx| {
+                            inspector.open_prompt_help(address, window, cx);
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
+        open_seam_review_dialog(review, window, cx);
     }
 
     pub fn version_history_open(&self) -> bool {
@@ -5085,7 +5125,11 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
-        if matches!(event, SemanticCanvasEvent::OpenTrash) {
+        let seam_node = match event {
+            SemanticCanvasEvent::InspectSeams(node) => Some(node.clone()),
+            _ => None,
+        };
+        if seam_node.is_some() || matches!(event, SemanticCanvasEvent::OpenTrash) {
             let workspace = cx.weak_entity();
             cx.spawn(async move |_this, cx| {
                 let Some(window) =
@@ -5097,18 +5141,19 @@ fn subscribe_canvas_events(
                     return;
                 };
                 if let Err(error) = window.update(cx, |_, window, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.open_trash(window, cx);
+                    workspace.update(cx, |workspace, cx| match seam_node {
+                        Some(node) => workspace.open_seam_review(node, window, cx),
+                        None => workspace.open_trash(window, cx),
                     });
                 }) {
-                    logging::warn!(reason = ?error, "canvas open trash update failed");
+                    logging::warn!(reason = ?error, "canvas dialog open failed");
                 }
             })
             .detach();
             return;
         }
         let (target, focus_prompt, focus_inputs, source) = match event {
-            SemanticCanvasEvent::OpenTrash => return,
+            SemanticCanvasEvent::OpenTrash | SemanticCanvasEvent::InspectSeams(_) => return,
             SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false, None),
             SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => {
                 (target.clone(), true, false, None)

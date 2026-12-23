@@ -8,7 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agent::ModelStream;
 use chrono::{SecondsFormat, Utc};
 use futures::future::BoxFuture;
-use project_model::{GenerationKind, NodeKey, SymbolCategory, SymbolScope};
+use project_model::{
+    CompilePlan, GenerationKind, NodeKey, PromptPart, SlotSource, SymbolCategory, SymbolScope,
+    Target, resolve_in_scope,
+};
 use providers::{
     GeneratedMedia, InlineAssetDelivery, MediaCheckpoint, MediaClient, MediaProviderConfig,
     MediaProviderPlugin, MediaSource, MediaType, MessageBlock, ProviderError, ProviderRegistry,
@@ -31,8 +34,8 @@ use crate::project_trash::{TrashEntry, journal_pending, stored_trash_entries, tr
 use crate::semantic_run::RunQuoteBinding;
 use crate::semantic::SemanticSnapshot;
 use crate::semantic_run::{
-    SemanticAttempt, SemanticFileBaseline, SemanticProviderIdentity, SemanticProviderRequest,
-    SemanticReadToken, SemanticRunScope,
+    PreparedSemanticGeneration, PreparedSemanticRequest, SemanticAttempt, SemanticFileBaseline,
+    SemanticProviderIdentity, SemanticProviderRequest, SemanticReadToken, SemanticRunScope,
 };
 use crate::{
     AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
@@ -83,6 +86,13 @@ struct CachedFactProbe {
     entry: project_model::MediaFactEntry,
 }
 
+struct CachedStaleness {
+    dependencies: blake3::Hash,
+    task_id: String,
+    media: Vec<(WorkspacePath, u64, SystemTime)>,
+    staleness: NodeStaleness,
+}
+
 pub(crate) struct MediaCoordinator {
     state: StdMutex<CoordinatorState>,
     write_lock: AsyncMutex<()>,
@@ -90,6 +100,7 @@ pub(crate) struct MediaCoordinator {
     writes_notify: Arc<tokio::sync::Notify>,
     fact_probes: StdMutex<HashMap<FactProbeKey, SharedFactProbe>>,
     fact_cache: StdMutex<HashMap<FactProbeKey, CachedFactProbe>>,
+    staleness_cache: StdMutex<HashMap<NodeKey, CachedStaleness>>,
 }
 
 impl Default for MediaCoordinator {
@@ -107,6 +118,7 @@ impl MediaCoordinator {
             writes_notify: Arc::new(tokio::sync::Notify::new()),
             fact_probes: StdMutex::new(HashMap::new()),
             fact_cache: StdMutex::new(HashMap::new()),
+            staleness_cache: StdMutex::new(HashMap::new()),
         }
     }
 
@@ -148,6 +160,14 @@ impl MediaCoordinator {
                 entry,
             },
         );
+    }
+
+    fn staleness_cache(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<NodeKey, CachedStaleness>> {
+        self.staleness_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub(crate) fn join_fact_probe(&self, key: &FactProbeKey) -> SharedFactProbe {
@@ -5920,6 +5940,523 @@ impl SemanticTaskStore {
     }
 }
 
+const STALENESS_ATTEMPTS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StaleReason {
+    PromptChanged,
+    ParamsOrModelChanged,
+    ReferenceMediaChanged,
+    UpstreamOutputChanged,
+    UnknownChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeStaleness {
+    Fresh,
+    PossiblyStale { reasons: Vec<StaleReason> },
+    Indeterminate,
+}
+
+impl NodeStaleness {
+    pub fn is_stale(&self) -> bool {
+        matches!(self, Self::PossiblyStale { .. })
+    }
+
+    pub fn reasons(&self) -> &[StaleReason] {
+        match self {
+            Self::PossiblyStale { reasons } => reasons,
+            Self::Fresh | Self::Indeterminate => &[],
+        }
+    }
+}
+
+struct CurrentRecipe {
+    prompt: Option<String>,
+    provider: String,
+    parameters: BTreeMap<String, String>,
+    sources: Vec<(String, Option<String>)>,
+    upstream_text_changed: bool,
+}
+
+impl CurrentRecipe {
+    fn from_prepared(
+        prepared: &PreparedSemanticRequest,
+        engine: StoredSemanticEngine,
+        sources: Vec<(String, Option<String>)>,
+        upstream_text_changed: bool,
+    ) -> Self {
+        let plan = prepared.plan();
+        let prompt = match engine {
+            StoredSemanticEngine::Media => plan.rendered_prompt().map(str::to_owned),
+            StoredSemanticEngine::Text => Some(text_plan_body(plan.prompt())),
+        };
+        Self {
+            prompt,
+            provider: prepared.provider().provider_id().to_owned(),
+            parameters: plan
+                .params()
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            sources,
+            upstream_text_changed,
+        }
+    }
+}
+
+fn slot_media_sources(
+    core: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    plan: &CompilePlan,
+) -> Option<Vec<(String, Option<String>)>> {
+    let mut sources = Vec::new();
+    for slot in plan.slots() {
+        let path = match slot.source() {
+            SlotSource::Media { path, .. } => path.clone(),
+            SlotSource::Marker { address } => {
+                let target = Target::parse(address).ok()?;
+                let resolved = resolve_in_scope(core, scope, &target).ok()?;
+                resolved.media()?.path().to_owned()
+            }
+            SlotSource::TextOutput { .. } => continue,
+            _ => return None,
+        };
+        sources.push((path, slot.digest().map(str::to_owned)));
+    }
+    Some(sources)
+}
+
+fn text_plan_body(parts: &[PromptPart]) -> String {
+    let mut body = String::new();
+    for part in parts {
+        match part {
+            PromptPart::Text(value) => body.push_str(value),
+            PromptPart::Language(language) => {
+                body.push_str("\nLanguage: ");
+                body.push_str(language);
+            }
+            PromptPart::Slot(_) => body.push('\n'),
+            _ => {}
+        }
+    }
+    body
+}
+
+fn same_words(left: &str, right: &str) -> bool {
+    left.split_whitespace().eq(right.split_whitespace())
+}
+
+fn is_pixel_size(value: &str) -> bool {
+    value.split_once(['x', 'X', '*']).is_some_and(|(width, height)| {
+        width.trim().parse::<u32>().is_ok() && height.trim().parse::<u32>().is_ok()
+    })
+}
+
+fn parameter_changed(recorded: &Value, current: &str) -> bool {
+    match recorded {
+        Value::String(recorded) => {
+            is_pixel_size(recorded) == is_pixel_size(current)
+                && !recorded.eq_ignore_ascii_case(current)
+        }
+        Value::Number(recorded) => match (recorded.as_f64(), current.parse::<f64>()) {
+            (Some(recorded), Ok(current)) => (recorded - current).abs() > 1e-6,
+            _ => false,
+        },
+        Value::Bool(recorded) => current
+            .parse::<bool>()
+            .is_ok_and(|current| current != *recorded),
+        Value::Null | Value::Array(_) | Value::Object(_) => false,
+    }
+}
+
+fn stale_reasons(record: &SemanticTaskRecord, current: &CurrentRecipe) -> Vec<StaleReason> {
+    let mut reasons = Vec::new();
+    if current
+        .prompt
+        .as_deref()
+        .is_some_and(|prompt| !same_words(prompt, &record.request.compiled_text))
+    {
+        reasons.push(StaleReason::PromptChanged);
+    }
+    let model_changed = record.provider.provider_id != current.provider
+        || current
+            .parameters
+            .get("model")
+            .is_some_and(|model| model != &record.model);
+    let parameters_changed = record.request.parameters.as_object().is_some_and(|recorded| {
+        recorded
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "provider" | "model"))
+            .any(|(name, value)| {
+                current
+                    .parameters
+                    .get(name)
+                    .is_some_and(|current| parameter_changed(value, current))
+            })
+    });
+    if model_changed || parameters_changed {
+        reasons.push(StaleReason::ParamsOrModelChanged);
+    }
+    let recorded_digests = record
+        .sources
+        .iter()
+        .map(|source| source.digest.as_deref())
+        .collect::<Vec<_>>();
+    let current_digests = current
+        .sources
+        .iter()
+        .map(|(_, digest)| digest.as_deref())
+        .collect::<Vec<_>>();
+    let mut upstream_changed =
+        current.upstream_text_changed && reasons.contains(&StaleReason::PromptChanged);
+    if recorded_digests != current_digests {
+        let changed_paths = record
+            .sources
+            .iter()
+            .filter(|source| !current_digests.contains(&source.digest.as_deref()))
+            .map(|source| source.path.as_str())
+            .chain(
+                current
+                    .sources
+                    .iter()
+                    .filter(|(_, digest)| !recorded_digests.contains(&digest.as_deref()))
+                    .map(|(path, _)| path.as_str()),
+            )
+            .collect::<Vec<_>>();
+        let is_output = |path: &&str| {
+            path.strip_prefix(SEMANTIC_OUTPUTS_DIRECTORY)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if changed_paths.is_empty() || !changed_paths.iter().all(is_output) {
+            reasons.push(StaleReason::ReferenceMediaChanged);
+        }
+        upstream_changed |= changed_paths.iter().any(is_output);
+    }
+    if upstream_changed {
+        reasons.push(StaleReason::UpstreamOutputChanged);
+    }
+    reasons
+}
+
+fn adopted_before_rename(record: &SemanticTaskRecord, output_index: u32) -> bool {
+    record
+        .candidates
+        .iter()
+        .find(|candidate| candidate.index == output_index)
+        .and_then(|candidate| candidate.path.rsplit('/').next())
+        .is_some_and(|file_name| {
+            !file_name.starts_with(&format!("{}-", record.node))
+                && file_name != format!("{}.md", record.node)
+        })
+}
+
+fn recorded_staleness(
+    record: &SemanticTaskRecord,
+    output_index: u32,
+    fingerprint_matches: bool,
+    current: &CurrentRecipe,
+) -> NodeStaleness {
+    if fingerprint_matches {
+        return NodeStaleness::Fresh;
+    }
+    let mut reasons = stale_reasons(record, current);
+    if reasons.is_empty() {
+        if adopted_before_rename(record, output_index) {
+            return NodeStaleness::Indeterminate;
+        }
+        reasons.push(StaleReason::UnknownChange);
+    }
+    NodeStaleness::PossiblyStale { reasons }
+}
+
+fn staleness_dependencies(
+    snapshot: &SemanticSnapshot,
+    node: &NodeKey,
+    environment: &str,
+) -> Result<blake3::Hash, AppError> {
+    let core = snapshot.core();
+    let row = core
+        .row_in_scope(node.scope(), node.id().as_str())
+        .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut add = |value: &str| {
+        hasher.update(&value.len().to_le_bytes());
+        hasher.update(value.as_bytes());
+    };
+    add(environment);
+    let mut pending = vec![(row.file().to_owned(), true)];
+    let mut visited = BTreeSet::new();
+    while let Some((file, follow)) = pending.pop() {
+        if !visited.insert(file.clone()) {
+            continue;
+        }
+        add(&file);
+        add(core.text(&file).unwrap_or_default());
+        if !follow {
+            continue;
+        }
+        for target in core.file_reference_targets(&file) {
+            let Some(row) = target
+                .root()
+                .and_then(|root| core.resolve_row_in_scope(node.scope(), root.as_str()))
+            else {
+                continue;
+            };
+            let is_generation = row.category() == SymbolCategory::GenerationNode;
+            pending.push((row.file().to_owned(), !is_generation));
+            if is_generation
+                && let Ok(results) =
+                    crate::semantic_canvas::result_paths_in(row.scope(), row.root())
+            {
+                pending.extend(results.map(|result| (result.as_str().to_owned(), false)));
+            }
+        }
+    }
+    Ok(hasher.finalize())
+}
+
+async fn staleness_media_unchanged(
+    workspace: &Workspace,
+    media: &[(WorkspacePath, u64, SystemTime)],
+) -> Result<bool, AppError> {
+    for (path, size, modified) in media {
+        let unchanged = workspace
+            .stat(path)
+            .await?
+            .is_some_and(|info| info.size() == *size && info.modified() == *modified);
+        if !unchanged {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn upstream_text_changed_after(
+    workspace: &Workspace,
+    core: &project_model::SemanticSnapshot,
+    node: &NodeKey,
+    created_at_milliseconds: i64,
+) -> Result<bool, AppError> {
+    let created_at = UNIX_EPOCH
+        + Duration::from_millis(u64::try_from(created_at_milliseconds).unwrap_or_default());
+    for dependency in core.dependencies_in(node) {
+        let is_text = core
+            .row_in_scope(dependency.scope(), dependency.id().as_str())
+            .is_some_and(|row| row.generation_kind() == Some(GenerationKind::Text));
+        if !is_text {
+            continue;
+        }
+        let Ok(path) = crate::semantic_canvas::result_path_for_key(dependency, "md") else {
+            continue;
+        };
+        if workspace
+            .stat(&path)
+            .await?
+            .is_some_and(|info| info.modified() > created_at)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl AppHandle {
+    pub async fn canvas_stale_nodes(
+        &self,
+        canvas: WorkspacePath,
+        cancel: CancellationToken,
+    ) -> Result<BTreeMap<NodeKey, NodeStaleness>, AppError> {
+        let scope = crate::semantic_canvas::canvas_scope(&canvas)
+            .ok_or_else(|| app_error("app.invalid_path"))?;
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let nodes = handle
+                .capture_semantic_scope()?
+                .snapshot()
+                .core()
+                .rows_in_scope(&scope)
+                .filter(|row| {
+                    row.category() == SymbolCategory::GenerationNode && row.members().is_empty()
+                })
+                .map(|row| NodeKey::new(row.scope().clone(), row.root().clone()))
+                .collect::<Vec<_>>();
+            handle.nodes_staleness(&nodes, &cancel).await
+        })
+        .await
+    }
+
+    pub async fn node_staleness_summary(
+        &self,
+        node: NodeKey,
+        cancel: CancellationToken,
+    ) -> Result<NodeStaleness, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let mut summary = handle
+                .nodes_staleness(std::slice::from_ref(&node), &cancel)
+                .await?;
+            Ok(summary
+                .remove(&node)
+                .unwrap_or(NodeStaleness::Indeterminate))
+        })
+        .await
+    }
+
+    async fn nodes_staleness(
+        &self,
+        nodes: &[NodeKey],
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<NodeKey, NodeStaleness>, AppError> {
+        let mut attempt = 1;
+        loop {
+            match self.nodes_staleness_once(nodes, cancel).await {
+                Err(error)
+                    if attempt < STALENESS_ATTEMPTS
+                        && error.code().as_str() == "project_model.stale_plan" =>
+                {
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn nodes_staleness_once(
+        &self,
+        nodes: &[NodeKey],
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<NodeKey, NodeStaleness>, AppError> {
+        let scope = self.capture_semantic_scope()?;
+        let manifest = scope.snapshot().manifest();
+        let environment = format!(
+            "{}|{:?}|{:?}|{:?}|{:?}",
+            scope.epoch().session(),
+            self.0.settings.as_ref().map(|settings| settings.revision()),
+            self.0
+                .plugins
+                .inventory()
+                .map(|inventory| inventory.generation())
+                .ok(),
+            manifest.creative_defaults(),
+            manifest.model_defaults(),
+        );
+        let project = manifest.id().clone();
+        let mut summary = BTreeMap::new();
+        for node in nodes {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let staleness = self
+                .node_staleness(&scope, &project, node, &environment, cancel)
+                .await?;
+            summary.insert(node.clone(), staleness);
+        }
+        Ok(summary)
+    }
+
+    async fn node_staleness(
+        &self,
+        scope: &SemanticRunScope,
+        project: &ProjectId,
+        node: &NodeKey,
+        environment: &str,
+        cancel: &CancellationToken,
+    ) -> Result<NodeStaleness, AppError> {
+        let workspace = scope.workspace();
+        let core = scope.snapshot().core();
+        if core.node_state_in(node) != Some(project_model::NodeState::Ready) {
+            return Ok(NodeStaleness::Indeterminate);
+        }
+        let Some((binding, _)) =
+            crate::adoption_binding::read_adoption_binding(workspace, project, node, cancel)
+                .await?
+        else {
+            return Ok(NodeStaleness::Indeterminate);
+        };
+        let dependencies = staleness_dependencies(scope.snapshot(), node, environment)?;
+        let cached = self
+            .0
+            .media
+            .staleness_cache()
+            .get(node)
+            .filter(|cached| {
+                cached.dependencies == dependencies && cached.task_id == binding.task_id
+            })
+            .map(|cached| (cached.media.clone(), cached.staleness.clone()));
+        if let Some((media, staleness)) = cached
+            && staleness_media_unchanged(workspace, &media).await?
+        {
+            return Ok(staleness);
+        }
+        let Ok(task_id) = TaskId::parse(&binding.task_id) else {
+            return Ok(NodeStaleness::Indeterminate);
+        };
+        let Ok(Some(loaded)) = read_semantic_record(workspace, project.as_str(), &task_id).await
+        else {
+            return Ok(NodeStaleness::Indeterminate);
+        };
+        let record = loaded.record;
+        if record.node_key().as_ref() != Some(node) {
+            return Ok(NodeStaleness::Indeterminate);
+        }
+        let prepared = match self.preview_semantic_generation(scope, node, cancel).await {
+            Ok(PreparedSemanticGeneration::Ready(prepared)) => prepared,
+            Ok(PreparedSemanticGeneration::Invalid(_)) => {
+                return Ok(NodeStaleness::Indeterminate);
+            }
+            Err(error)
+                if matches!(
+                    error.code().as_str(),
+                    "app.cancelled" | "project_model.stale_plan"
+                ) =>
+            {
+                return Err(error);
+            }
+            Err(_) => return Ok(NodeStaleness::Indeterminate),
+        };
+        let plan = prepared.plan();
+        if !plan.content_bound() {
+            return Ok(NodeStaleness::Indeterminate);
+        }
+        let Some(sources) = slot_media_sources(core, node.scope(), plan) else {
+            return Ok(NodeStaleness::Indeterminate);
+        };
+        let mut media = Vec::with_capacity(sources.len());
+        for (path, _) in &sources {
+            let path = WorkspacePath::parse(path)?;
+            let Some(info) = workspace.stat(&path).await? else {
+                return Ok(NodeStaleness::Indeterminate);
+            };
+            media.push((path, info.size(), info.modified()));
+        }
+        let fingerprint_matches = plan.matches_recorded(&record.fingerprint);
+        let upstream_text_changed = !fingerprint_matches
+            && upstream_text_changed_after(workspace, core, node, record.created_at_milliseconds)
+                .await?;
+        let current =
+            CurrentRecipe::from_prepared(&prepared, record.engine, sources, upstream_text_changed);
+        let staleness = recorded_staleness(
+            &record,
+            binding.output_index,
+            fingerprint_matches,
+            &current,
+        );
+        self.0.media.staleness_cache().insert(
+            node.clone(),
+            CachedStaleness {
+                dependencies,
+                task_id: binding.task_id,
+                media,
+                staleness: staleness.clone(),
+            },
+        );
+        Ok(staleness)
+    }
+}
+
 #[cfg(feature = "test-support")]
 impl AppHandle {
     async fn semantic_test_run(
@@ -6475,6 +7012,259 @@ mod semantic_candidate_tests {
                 text_excerpt: None,
             }],
         }
+    }
+
+    fn stale_record(node: &str, candidate_path: &str) -> SemanticTaskRecord {
+        let node = NodeKey::new(
+            SymbolScope::scratch("test").expect("scope"),
+            SymbolId::parse(node).expect("node"),
+        );
+        let mut record = candidate_record(
+            &ProjectId::new(),
+            &TaskId::new(),
+            &node,
+            SemanticTaskState::Adopted,
+            true,
+            candidate_path.to_owned(),
+            "a".repeat(64),
+            1,
+        );
+        record.request.parameters = json!({ "resolution": "1080p", "duration": 5.0 });
+        record.sources = vec![StoredSemanticBaseline {
+            path: "media/imports/hero.png".to_owned(),
+            revision: None,
+            digest: Some("hero".to_owned()),
+        }];
+        record
+    }
+
+    fn unchanged_recipe() -> CurrentRecipe {
+        CurrentRecipe {
+            prompt: Some("a  prompt\n".to_owned()),
+            provider: "studio".to_owned(),
+            parameters: BTreeMap::from([
+                ("model".to_owned(), "video-preview".to_owned()),
+                ("resolution".to_owned(), "1080p".to_owned()),
+                ("duration".to_owned(), "5".to_owned()),
+            ]),
+            sources: vec![(
+                "media/imports/hero.png".to_owned(),
+                Some("hero".to_owned()),
+            )],
+            upstream_text_changed: false,
+        }
+    }
+
+    #[test]
+    fn stale_reasons_name_each_changed_part_of_the_recipe() {
+        let record = stale_record("shot", "media/outputs/shot-aaaaaaaaaaaa.mp4");
+        assert!(stale_reasons(&record, &unchanged_recipe()).is_empty());
+
+        let mut prompt = unchanged_recipe();
+        prompt.prompt = Some("another prompt".to_owned());
+        assert_eq!(
+            stale_reasons(&record, &prompt),
+            [StaleReason::PromptChanged]
+        );
+        prompt.upstream_text_changed = true;
+        assert_eq!(
+            stale_reasons(&record, &prompt),
+            [
+                StaleReason::PromptChanged,
+                StaleReason::UpstreamOutputChanged
+            ]
+        );
+
+        for (name, value) in [
+            ("model", "video-next"),
+            ("resolution", "720p"),
+            ("duration", "8"),
+        ] {
+            let mut parameters = unchanged_recipe();
+            parameters
+                .parameters
+                .insert(name.to_owned(), value.to_owned());
+            assert_eq!(
+                stale_reasons(&record, &parameters),
+                [StaleReason::ParamsOrModelChanged],
+                "{name}"
+            );
+        }
+
+        let mut media = unchanged_recipe();
+        media.sources = vec![(
+            "media/imports/hero.png".to_owned(),
+            Some("repainted".to_owned()),
+        )];
+        assert_eq!(
+            stale_reasons(&record, &media),
+            [StaleReason::ReferenceMediaChanged]
+        );
+
+        let mut upstream = unchanged_recipe();
+        upstream.sources.push((
+            "media/outputs/opening-bbbbbbbbbbbb.mp4".to_owned(),
+            Some("take".to_owned()),
+        ));
+        assert_eq!(
+            stale_reasons(&record, &upstream),
+            [StaleReason::UpstreamOutputChanged]
+        );
+    }
+
+    #[test]
+    fn unexplained_mismatches_are_unknown_unless_the_node_was_renamed() {
+        let recipe = unchanged_recipe();
+        let record = stale_record("shot", "media/outputs/shot-aaaaaaaaaaaa.mp4");
+        assert_eq!(
+            recorded_staleness(&record, 0, true, &recipe),
+            NodeStaleness::Fresh
+        );
+        assert_eq!(
+            recorded_staleness(&record, 0, false, &recipe),
+            NodeStaleness::PossiblyStale {
+                reasons: vec![StaleReason::UnknownChange]
+            }
+        );
+        let renamed = stale_record("finale", "media/outputs/shot-aaaaaaaaaaaa.mp4");
+        assert_eq!(
+            recorded_staleness(&renamed, 0, false, &recipe),
+            NodeStaleness::Indeterminate
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn staleness_follows_the_adopted_recipe_and_ignores_sequence_links() {
+        let harness = crate::test_support::TestAppHarness::start()
+            .await
+            .expect("harness");
+        let handle = harness.handle();
+        let directory = harness.data_directory().join("project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(crate::NewSemanticProject::new(
+                directory.clone(),
+                "Staleness",
+            ))
+            .await
+            .expect("create project");
+        let write = |path: &str, bytes: &[u8]| {
+            let path = directory.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            std::fs::write(path, bytes).expect("write project file");
+        };
+        let card = |inputs: &str, prompt: &str| {
+            format!(
+                "<video-gen id=\"card\" name=\"Card\">\n  <params model=\"title-card\" provider=\"openflow-local\" />{inputs}\n  <prompt>{prompt}</prompt>\n</video-gen>\n"
+            )
+        };
+        let card_path = "canvases/main/nodes/card.xml";
+        let hash = "a".repeat(64);
+        let output = semantic_output_path("card", &hash, "mp4").expect("output path");
+        write(card_path, card("", "Chapter One").as_bytes());
+        write(
+            "canvases/main/nodes/opening.xml",
+            b"<video-gen id=\"opening\" name=\"Opening\">\n  <params model=\"title-card\" provider=\"openflow-local\" />\n  <prompt>Opening</prompt>\n</video-gen>\n",
+        );
+        write(output.as_str(), b"data");
+        write(
+            "canvases/main/results/card.json",
+            &output_record_bytes("card", output.as_str()).expect("output record"),
+        );
+        handle.refresh_semantic_snapshot().await.expect("refresh");
+        let canvas = SymbolScope::Canvas(SymbolId::parse("main").expect("canvas"));
+        let node = NodeKey::new(canvas, SymbolId::parse("card").expect("node"));
+        let staleness = async || {
+            handle
+                .node_staleness_summary(node.clone(), CancellationToken::new())
+                .await
+                .expect("staleness")
+        };
+        assert_eq!(staleness().await, NodeStaleness::Indeterminate);
+
+        let scope = handle.capture_semantic_scope().expect("scope");
+        let PreparedSemanticGeneration::Ready(prepared) = handle
+            .preview_semantic_generation(&scope, &node, &CancellationToken::new())
+            .await
+            .expect("preview")
+        else {
+            panic!("title card compiles");
+        };
+        let project = scope.snapshot().manifest().id().clone();
+        let task_id = TaskId::new();
+        let mut record = candidate_record(
+            &project,
+            &task_id,
+            &node,
+            SemanticTaskState::Adopted,
+            true,
+            output.as_str().to_owned(),
+            hash,
+            now_milliseconds(),
+        );
+        record.fingerprint = prepared.plan().fingerprint().to_owned();
+        record.provider.provider_id = "openflow-local".to_owned();
+        record.model = "title-card".to_owned();
+        record.request.compiled_text = prepared
+            .plan()
+            .rendered_prompt()
+            .unwrap_or_default()
+            .to_owned();
+        write(
+            semantic_task_record_path(&task_id)
+                .expect("record path")
+                .as_str(),
+            &serde_json::to_vec_pretty(&record).expect("encode record"),
+        );
+        let binding = AdoptedNodeBinding {
+            version: ADOPTION_BINDING_VERSION,
+            project_id: project.as_str().to_owned(),
+            node_id: node.id().as_str().to_owned(),
+            scope: node.scope().to_string(),
+            task_id: task_id.as_str().to_owned(),
+            output_index: 0,
+        };
+        write(
+            AdoptedNodeBinding::path_for_key(&node)
+                .expect("binding path")
+                .as_str(),
+            &encode_adoption_binding(&binding).expect("encode binding"),
+        );
+        assert_eq!(staleness().await, NodeStaleness::Fresh);
+
+        write(
+            card_path,
+            card(
+                "\n  <inputs>\n    <ref role=\"sequence\" target=\"opening\" />\n  </inputs>",
+                "Chapter One",
+            )
+            .as_bytes(),
+        );
+        handle.refresh_semantic_snapshot().await.expect("refresh");
+        assert_eq!(staleness().await, NodeStaleness::Fresh);
+
+        write(card_path, card("", "Chapter Two").as_bytes());
+        handle.refresh_semantic_snapshot().await.expect("refresh");
+        let changed = NodeStaleness::PossiblyStale {
+            reasons: vec![StaleReason::PromptChanged],
+        };
+        assert_eq!(staleness().await, changed);
+        let summary = handle
+            .canvas_stale_nodes(
+                WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("canvas staleness");
+        assert_eq!(summary.get(&node), Some(&changed));
+        assert_eq!(
+            summary
+                .iter()
+                .find(|(key, _)| key.id().as_str() == "opening")
+                .map(|(_, staleness)| staleness),
+            Some(&NodeStaleness::Indeterminate)
+        );
     }
 
     #[tokio::test]

@@ -450,6 +450,7 @@ pub struct SemanticCard {
     variant: Option<String>,
     status: SemanticCardStatus,
     locked: bool,
+    stale: bool,
     generation: Option<SemanticGenerationCategory>,
     entity_kind: Option<EntityKind>,
     symbol_category: Option<SymbolCategory>,
@@ -549,6 +550,10 @@ impl SemanticCard {
 
     pub fn locked(&self) -> bool {
         self.locked
+    }
+
+    pub fn stale(&self) -> bool {
+        self.stale
     }
 
     pub fn generation(&self) -> Option<SemanticGenerationCategory> {
@@ -734,6 +739,7 @@ fn generation_card(
         variant: None,
         status,
         locked: row.generation_locked(),
+        stale: false,
         generation,
         entity_kind: None,
         symbol_category: Some(row.category()),
@@ -967,6 +973,7 @@ fn rail_card(
         variant: None,
         status: SemanticCardStatus::Neutral,
         locked: false,
+        stale: false,
         generation: None,
         entity_kind: row.entity_kind(),
         symbol_category: Some(row.category()),
@@ -1086,6 +1093,7 @@ fn card_for_node(
                 variant: None,
                 status: SemanticCardStatus::Neutral,
                 locked: false,
+                stale: false,
                 generation: None,
                 entity_kind: None,
                 symbol_category: None,
@@ -1111,6 +1119,7 @@ fn card_for_node(
             variant: None,
             status: SemanticCardStatus::Neutral,
             locked: false,
+            stale: false,
             generation: None,
             entity_kind: None,
             symbol_category: None,
@@ -1140,6 +1149,7 @@ fn card_for_node(
             variant: None,
             status: SemanticCardStatus::Neutral,
             locked: false,
+            stale: false,
             generation: None,
             entity_kind: None,
             symbol_category: None,
@@ -1164,6 +1174,7 @@ fn card_for_node(
             variant: None,
             status: SemanticCardStatus::Neutral,
             locked: false,
+            stale: false,
             generation: None,
             entity_kind: None,
             symbol_category: None,
@@ -2176,6 +2187,7 @@ pub enum SemanticCanvasEvent {
         source_variant: Option<String>,
     },
     OpenInspectorAndFocusInputs(SemanticInspectorTarget),
+    InspectSeams(app::NodeKey),
     OpenTrash,
 }
 
@@ -2705,6 +2717,8 @@ pub struct SemanticCanvasPanel {
     title_card_preview_paths: HashMap<NodeId, PathBuf>,
     title_card_preview_jobs: HashMap<NodeId, (u64, app::CancellationToken, Task<()>)>,
     title_card_preview_signatures: HashMap<NodeId, u64>,
+    stale_nodes: HashSet<String>,
+    staleness_job: Option<(app::CancellationToken, Task<()>)>,
     perf: Rc<CanvasPerf>,
     viewport_flush_active: bool,
     graph_built: bool,
@@ -2901,6 +2915,8 @@ impl SemanticCanvasPanel {
             title_card_preview_paths: HashMap::new(),
             title_card_preview_jobs: HashMap::new(),
             title_card_preview_signatures: HashMap::new(),
+            stale_nodes: HashSet::new(),
+            staleness_job: None,
             perf,
             viewport_flush_active: false,
             graph_built: false,
@@ -2997,10 +3013,18 @@ impl SemanticCanvasPanel {
                 }
                 AppStateEvent::ExternalChange { path, .. } => {
                     this.output_file_changed(path, cx);
+                    if path.as_str().starts_with("media/") {
+                        this.refresh_staleness(cx);
+                    }
                 }
-                AppStateEvent::PluginsChanged | AppStateEvent::PluginNodeStatusChanged { .. } => {
+                AppStateEvent::PluginsChanged => {
+                    this.refresh_plugin_statuses(cx);
+                    this.refresh_staleness(cx);
+                }
+                AppStateEvent::PluginNodeStatusChanged { .. } => {
                     this.refresh_plugin_statuses(cx);
                 }
+                AppStateEvent::SettingsChanged => this.refresh_staleness(cx),
                 AppStateEvent::TasksUpdated => {
                     this.remeasure_stale_nodes(cx);
                     this.sync_elapsed_ticker(cx);
@@ -3010,7 +3034,6 @@ impl SemanticCanvasPanel {
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
-                | AppStateEvent::SettingsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged
@@ -3184,9 +3207,86 @@ impl SemanticCanvasPanel {
         let mut projection = project_semantic_canvas(&document, &snapshot);
         apply_output_revisions(&mut projection, &mut self.output_revisions);
         self.install_projection(projection, timer.elapsed());
+        self.apply_staleness();
         self.rebuild_graph(cx);
         self.sync_elapsed_ticker(cx);
         self.refresh_title_card_previews(cx);
+        self.refresh_staleness(cx);
+    }
+
+    fn apply_staleness(&mut self) -> bool {
+        let stale_nodes = &self.stale_nodes;
+        let mut changed = false;
+        for card in &mut self.projection.cards {
+            let stale = card.generation().is_some()
+                && card.status() == SemanticCardStatus::Ready
+                && card
+                    .address()
+                    .is_some_and(|address| stale_nodes.contains(address));
+            changed |= card.stale != stale;
+            card.stale = stale;
+        }
+        changed
+    }
+
+    fn seam_node(&self, cx: &App) -> Option<app::NodeKey> {
+        let [id] = self.selection.nodes() else {
+            return None;
+        };
+        let is_video = |card: &SemanticCard| {
+            card.generation() == Some(SemanticGenerationCategory::Video)
+        };
+        let cards = self.projection.cards();
+        let selected = cards
+            .iter()
+            .find(|card| card.id().as_str() == id.as_str() && is_video(card))?;
+        if cards.iter().filter(|card| is_video(card)).count() < 2 {
+            return None;
+        }
+        let symbol = app::SymbolId::parse(selected.address()?).ok()?;
+        Some(self.app_state.read(cx).node_key(&symbol))
+    }
+
+    fn refresh_staleness(&mut self, cx: &mut Context<Self>) {
+        if let Some((cancel, _)) = self.staleness_job.take() {
+            cancel.cancel();
+        }
+        if !self.projection.cards().iter().any(|card| {
+            card.generation().is_some() && card.status() == SemanticCardStatus::Ready
+        }) {
+            return;
+        }
+        let cancel = app::CancellationToken::new();
+        let job_cancel = cancel.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let path = self.path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = handle.canvas_stale_nodes(path, job_cancel).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(summary) => {
+                        panel.stale_nodes = summary
+                            .into_iter()
+                            .filter(|(_, staleness)| staleness.is_stale())
+                            .map(|(node, _)| node.id().as_str().to_owned())
+                            .collect();
+                        if panel.apply_staleness() {
+                            panel.remeasure_stale_nodes(cx);
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => {
+                        if error.code().as_str() != "app.cancelled" {
+                            logging::debug!(
+                                error.code = %error.code().as_str(),
+                                "canvas staleness unavailable"
+                            );
+                        }
+                    }
+                });
+            }
+        });
+        self.staleness_job = Some((cancel, task));
     }
 
     fn refresh_title_card_previews(&mut self, cx: &mut Context<Self>) {
@@ -3502,6 +3602,8 @@ impl SemanticCanvasPanel {
             title_card_preview_paths: HashMap::new(),
             title_card_preview_jobs: HashMap::new(),
             title_card_preview_signatures: HashMap::new(),
+            stale_nodes: HashSet::new(),
+            staleness_job: None,
             perf,
             viewport_flush_active: false,
             graph_built: false,
@@ -7504,7 +7606,20 @@ impl SemanticCanvasPanel {
                                                 this.arrange_canvas(None, Some(window), cx);
                                             },
                                         )),
-                                    ),
+                                    )
+                                    .when_some(self.seam_node(cx), |toolbar, node| {
+                                        toolbar.child(
+                                            action_button("semantic-canvas-seams", true, cx)
+                                                .ghost()
+                                                .label(t!("canvas.semantic.seams"))
+                                                .icon(Icon::new(concept(Concept::Compare)))
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.emit(SemanticCanvasEvent::InspectSeams(
+                                                        node.clone(),
+                                                    ));
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                     .when(!empty, |frame| {
@@ -8560,6 +8675,7 @@ fn card_fingerprint(card: &SemanticCard) -> u64 {
     card.derived().hash(&mut hasher);
     card.status().label_key().hash(&mut hasher);
     card.locked().hash(&mut hasher);
+    card.stale().hash(&mut hasher);
     card.generation()
         .map(|generation| generation.label_key())
         .hash(&mut hasher);
@@ -8625,6 +8741,7 @@ fn card_status_present(card: &SemanticCard, generating: bool) -> bool {
     card.generation().is_some()
         && (generating
             || card.locked()
+            || card.stale()
             || matches!(
                 card.status(),
                 SemanticCardStatus::Missing | SemanticCardStatus::Invalid
@@ -8655,6 +8772,14 @@ fn card_status_display(
         return None;
     }
     match card.status() {
+        SemanticCardStatus::Ready if card.stale() => {
+            let mut label = t!("canvas.semantic.status.stale").into_owned();
+            if card.locked() {
+                label.push_str(" · ");
+                label.push_str(&t!("canvas.semantic.status.locked"));
+            }
+            Some((StatusTone::Warning, SharedString::from(label)))
+        }
         SemanticCardStatus::Ready if card.locked() => Some((
             StatusTone::Neutral,
             SharedString::from(t!("canvas.semantic.status.locked").into_owned()),
@@ -9783,6 +9908,7 @@ fn card_size_signature_with_aspect(
     card.variant().hash(&mut hasher);
     (card.status() as u8).hash(&mut hasher);
     card.locked().hash(&mut hasher);
+    card.stale().hash(&mut hasher);
     card.generation()
         .map(|generation| generation as u8)
         .hash(&mut hasher);
@@ -10637,6 +10763,7 @@ mod tests {
             variant: None,
             status: SemanticCardStatus::Neutral,
             locked: false,
+            stale: false,
             generation,
             entity_kind,
             symbol_category: None,
@@ -10669,6 +10796,7 @@ mod tests {
             variant: None,
             status: SemanticCardStatus::Neutral,
             locked: false,
+            stale: false,
             generation,
             entity_kind: None,
             symbol_category: None,
@@ -10940,6 +11068,27 @@ mod tests {
             label.to_string(),
             t!("canvas.semantic.status.locked").to_string()
         );
+        card.stale = true;
+        let (tone, label) = card_status_display(&card, None).expect("locked stale status");
+        assert_eq!(tone, StatusTone::Warning);
+        assert_eq!(
+            label.to_string(),
+            format!(
+                "{} · {}",
+                t!("canvas.semantic.status.stale"),
+                t!("canvas.semantic.status.locked")
+            )
+        );
+        card.locked = false;
+        assert!(card_content(&card, false, None).status);
+        let (tone, label) = card_status_display(&card, None).expect("stale status");
+        assert_eq!(tone, StatusTone::Warning);
+        assert_eq!(
+            label.to_string(),
+            t!("canvas.semantic.status.stale").to_string()
+        );
+        card.stale = false;
+        card.locked = true;
         let active = ActiveGeneration {
             status: GenerationStatus::Running,
             elapsed: Duration::from_secs(12),
