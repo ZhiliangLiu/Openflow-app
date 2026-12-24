@@ -1286,7 +1286,7 @@ async fn corrupted_sessions_open_read_only() {
     let file = SessionFile::parse("broken.jsonl").unwrap();
     let mut bytes = header("broken-session", None).into_bytes();
     bytes.extend(message("u", None, "user", "kept").into_bytes());
-    bytes.extend(b"{\"id\":\"v\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"item\":");
+    bytes.extend(b"{\"id\":\"v\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"item\":\n");
     store.insert(&workspace, file.as_str(), bytes.clone());
     let runtime = AgentRuntime::new(dependencies(
         Arc::new(RecordingModel::new(Vec::new())),
@@ -1316,6 +1316,49 @@ async fn corrupted_sessions_open_read_only() {
         .await;
     assert!(matches!(outcome, Err(AgentError::SessionInvalid)));
     assert_eq!(store.bytes(&workspace, &file), bytes);
+}
+
+#[tokio::test]
+async fn sessions_with_a_torn_final_line_stay_writable() {
+    let workspace = workspace();
+    let store = Arc::new(MemorySessions::new());
+    let file = SessionFile::parse("torn.jsonl").unwrap();
+    let mut confirmed = header("torn-session", None).into_bytes();
+    confirmed.extend(message("u", None, "user", "kept").into_bytes());
+    let mut bytes = confirmed.clone();
+    bytes.extend(b"{\"id\":\"v\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"item\":");
+    store.insert(&workspace, file.as_str(), bytes);
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(RecordingModel::new(Vec::new())),
+        Arc::new(FixedResolver {
+            selection: selection(),
+        }),
+        store.clone(),
+        Arc::new(EmptyAutomations),
+        Arc::new(RecordingTools::new(Vec::new())),
+    ))
+    .unwrap();
+    let session = runtime
+        .open_session(workspace.clone(), Some(file.clone()))
+        .await
+        .unwrap();
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(!snapshot.readonly);
+    assert_eq!(snapshot.messages.len(), 1);
+    runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "renamed".to_owned(),
+                expected: None,
+            },
+        )
+        .await
+        .unwrap();
+    let stored = store.bytes(&workspace, &file);
+    let appended = stored.strip_prefix(confirmed.as_slice()).unwrap();
+    let record: Value = serde_json::from_slice(appended).unwrap();
+    assert_eq!(record["customType"], "session_info");
 }
 
 fn due_automations(workspace: &WorkspaceId) -> Arc<DueAutomations> {

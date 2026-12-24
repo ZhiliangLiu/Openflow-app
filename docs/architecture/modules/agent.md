@@ -104,7 +104,11 @@ Division of labor between the Openflow layer and the Codex layer: the Openflow l
 
 Session files live in the open project's `.openflow/sessions/<name>.jsonl`. A file name may contain only ASCII letters, digits, underscores and hyphens, and must end in `.jsonl`. Path authorization follows the current root directory. A copied project keeps the historical `cwd` and `parentSession` in the file header; an old path in the metadata does not authorize access to other root directories.
 
-A session is a linear record log, and the whole file is replaced atomically by revision through `SessionStore`. Each line is one JSON record:
+A session is a linear record log written by revision through `SessionStore`; a revision is the SHA-256 of the whole file. A commit that only adds records appends them in place. The whole file is replaced atomically when an existing record or the header changes, when the file on disk does not end in a newline, when a commit adds no record, and after 64 consecutive appends. A revision mismatch writes nothing and returns `agent.session_write_conflict`.
+
+An append interrupted by a crash can leave an unfinished last line. A last line that has no newline and is not valid JSON is ignored when the file is read, the session stays writable, and the next commit that adds or changes a record replaces the file without it. Any other damaged line makes the session read-only.
+
+Each line is one JSON record:
 
 | Record | Fields and rules |
 |---|---|
@@ -461,6 +465,8 @@ pub trait SessionStore: Send + Sync {
         -> BoxFuture<'_, Result<SessionRevision, AgentError>>;
     fn replace(&self, workspace: WorkspaceId, file: SessionFile, expected: SessionRevision, bytes: Vec<u8>)
         -> BoxFuture<'_, Result<SessionRevision, AgentError>>;
+    fn append(&self, workspace: WorkspaceId, file: SessionFile, expected: SessionRevision, appended: Vec<u8>)
+        -> BoxFuture<'_, Result<Option<SessionRevision>, AgentError>>;
 }
 
 pub trait AttachmentStore: Send + Sync {
@@ -790,7 +796,7 @@ Sending to a run that has not started or is wrapping up returns `agent.run_activ
 | Port | Implemented by | Purpose |
 |---|---|---|
 | `ModelStream` | `app` selects the `providers` text client | Open one cancellable text stream per the current model selection, reusing the public request, event and error types. Tests script chunks and finish ordering. |
-| `SessionStore` | `app` through `workspace` | List and read complete snapshots plus disk revisions. Create sessions exclusively inside the capability root, and commit logical appends and rewrites atomically after revision comparison. |
+| `SessionStore` | `app` through `workspace` | List and read complete snapshots plus disk revisions. Create sessions exclusively inside the capability root, and commit appends and rewrites after revision comparison. Rewrites are atomic; a failed append is rolled back to the previous length. `append` has a default implementation that returns `None`, which asks the caller to use `replace` instead. |
 | `AttachmentStore` | `app` through `workspace` | Read or publish external attachments by workspace identity and validated relative reference, creating exclusively or verifying an existing hash. Tests inject in-memory attachments, bad hashes and out-of-bounds references. |
 | `RunAdmission` | `app` | Bind the task and minimal capabilities that scheduling and delegated runs belong to. Tests use a fake host that can pause, reject or successfully confirm. |
 | `AutomationStore` | `app` through `workspace` | Open the data root, acquire scheduling rights and read/write automation snapshots; write requests use atomic replacement and disk revision comparison; resolve old absolute directories to the current `WorkspaceId` |
