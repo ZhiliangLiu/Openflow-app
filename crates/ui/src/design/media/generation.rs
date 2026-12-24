@@ -2,11 +2,10 @@ extern crate gpui_kit as gpui;
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::base::TestTextExt as _;
-use gpui::component::shimmer::ShimmerText;
 use gpui::component::{Disableable, Icon, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,6 +19,30 @@ use crate::design::ActionButton;
 use crate::design::generative_art::{ArtTone, GenerativeArt};
 use crate::design::status::StatusTone;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+
+const AMBIENT_BREATH_STEPS: usize = 8;
+const CANVAS_AMBIENT_VARIABLE: &str = "OPENFLOW_CANVAS_AMBIENT";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AmbientMotion {
+    #[default]
+    Off,
+    Paused,
+    Stepped,
+}
+
+pub(crate) fn canvas_ambient_allowed() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        ambient_setting_allows(std::env::var(CANVAS_AMBIENT_VARIABLE).ok().as_deref())
+    })
+}
+
+fn ambient_setting_allows(value: Option<&str>) -> bool {
+    value
+        .map(str::trim)
+        .is_none_or(|value| value != "0" && !value.eq_ignore_ascii_case("false"))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GenerationStatus {
@@ -192,7 +215,7 @@ pub struct GenerationFrame {
     seed: u64,
     position: Option<u32>,
     result: Option<MediaFrame>,
-    ambient: bool,
+    ambient: AmbientMotion,
     compact: bool,
     reason: Option<SharedString>,
     disabled: bool,
@@ -216,7 +239,7 @@ impl GenerationFrame {
             seed: 0,
             position: None,
             result: None,
-            ambient: false,
+            ambient: AmbientMotion::default(),
             compact: false,
             reason: None,
             disabled: false,
@@ -260,7 +283,7 @@ impl GenerationFrame {
         self
     }
 
-    pub fn ambient(mut self, ambient: bool) -> Self {
+    pub fn ambient(mut self, ambient: AmbientMotion) -> Self {
         self.ambient = ambient;
         self
     }
@@ -384,7 +407,12 @@ impl RenderOnce for GenerationFrame {
         let size = size.unwrap_or(theme.style.default_size);
         let aspect = generation_aspect(aspect);
         let presentation = generation_presentation(status, elapsed, position, reason.as_ref());
-        let ambient = ambient && window.is_window_active() && motion::allows_ambient(cx);
+        let ambient = if window.is_window_active() && motion::allows_ambient(cx) {
+            ambient
+        } else {
+            AmbientMotion::Off
+        };
+        let decorated = ambient != AmbientMotion::Off;
         let progress = clamp_progress(progress);
         let shows_result = status == GenerationStatus::Succeeded && result.is_some();
         let active = window.is_window_active();
@@ -475,78 +503,38 @@ impl RenderOnce for GenerationFrame {
                         .into_any_element()
                 },
             ),
-            GenerationStatus::Queued => {
-                if ambient {
-                    let breath = theme.style.motion.slow * 4;
-                    div()
-                        .size_full()
-                        .child(
-                            GenerativeArt::new(seed)
-                                .tone(ArtTone::Soft)
-                                .size_full()
-                                .rounded(theme.style.radius.sm),
-                        )
-                        .with_animation(
-                            ElementId::NamedChild(Arc::new(id.clone()), "queued-breath".into()),
-                            Animation::new(breath).repeat(),
-                            |layer, progress| {
-                                let wave = (progress * std::f32::consts::PI).sin();
-                                layer.opacity(0.26 + 0.24 * wave)
-                            },
-                        )
-                        .into_any_element()
-                } else {
-                    placeholder_icon(&theme).into_any_element()
-                }
-            }
-            GenerationStatus::Running => {
-                if ambient {
-                    let breath = theme.style.motion.slow * 4;
-                    let aura = div()
-                        .absolute()
-                        .inset_0()
-                        .child(
-                            GenerativeArt::new(seed)
-                                .tone(ArtTone::Soft)
-                                .size_full()
-                                .rounded(theme.style.radius.sm),
-                        )
-                        .with_animation(
-                            ElementId::NamedChild(Arc::new(id.clone()), "running-breath".into()),
-                            Animation::new(breath).repeat(),
-                            |layer, progress| {
-                                let wave = (progress * std::f32::consts::PI).sin();
-                                layer.opacity(0.14 + 0.12 * wave)
-                            },
-                        );
-                    div()
-                        .relative()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(aura)
-                        .child(
-                            ShimmerText::new(
-                                rust_i18n::t!("media.generation.running").into_owned(),
-                            )
-                            .id(ElementId::NamedChild(
-                                Arc::new(id.clone()),
-                                "shimmer".into(),
-                            ))
-                            .duration(theme.style.motion.hold),
-                        )
-                        .into_any_element()
-                } else {
-                    caption_text(
+            GenerationStatus::Queued if decorated => ambient_art(
+                ElementId::NamedChild(Arc::new(id.clone()), "queued-breath".into()),
+                seed,
+                ambient,
+                0.26,
+                0.24,
+                &theme,
+            ),
+            GenerationStatus::Queued => placeholder_icon(&theme).into_any_element(),
+            GenerationStatus::Running => div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(decorated, |layer| {
+                    layer.child(ambient_art(
+                        ElementId::NamedChild(Arc::new(id.clone()), "running-breath".into()),
+                        seed,
+                        ambient,
+                        0.14,
+                        0.12,
                         &theme,
-                        size,
-                        cx,
-                        rust_i18n::t!("media.generation.running").into_owned(),
-                    )
-                    .into_any_element()
-                }
-            }
+                    ))
+                })
+                .child(caption_text(
+                    &theme,
+                    size,
+                    cx,
+                    rust_i18n::t!("media.generation.running").into_owned(),
+                ))
+                .into_any_element(),
             GenerationStatus::Interrupted | GenerationStatus::ResultUnknown => {
                 Icon::new(crate::design::icons::status(StatusTone::Warning))
                     .size(px(16.))
@@ -565,7 +553,7 @@ impl RenderOnce for GenerationFrame {
             status,
             RunningLayer {
                 seed,
-                ambient,
+                ambient: decorated,
                 progress: smooth_progress,
             },
             previous,
@@ -729,6 +717,39 @@ fn observed_running(
     }
 }
 
+fn ambient_art(
+    id: ElementId,
+    seed: u64,
+    ambient: AmbientMotion,
+    rest: f32,
+    swing: f32,
+    theme: &AppTheme,
+) -> AnyElement {
+    let layer = div().absolute().inset_0().child(
+        GenerativeArt::new(seed)
+            .tone(ArtTone::Soft)
+            .size_full()
+            .rounded(theme.style.radius.sm),
+    );
+    match ambient {
+        AmbientMotion::Off | AmbientMotion::Paused => {
+            layer.opacity(rest + swing / 2.).into_any_element()
+        }
+        AmbientMotion::Stepped => layer
+            .with_animation(
+                id,
+                Animation::new(theme.style.motion.slow * 4)
+                    .repeat_synced()
+                    .with_steps(AMBIENT_BREATH_STEPS),
+                move |layer, progress| {
+                    let wave = (progress * std::f32::consts::PI).sin();
+                    layer.opacity(rest + swing * wave)
+                },
+            )
+            .into_any_element(),
+    }
+}
+
 fn progress_fill(progress: f32, theme: &AppTheme) -> gpui::Div {
     div()
         .absolute()
@@ -797,12 +818,73 @@ mod tests {
         }
     }
 
+    struct AmbientHost {
+        ambient: AmbientMotion,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for AmbientHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .w(px(400.))
+                .children(["first", "second", "third"].map(|id| {
+                    GenerationFrame::new(id, 16. / 9.)
+                        .status(GenerationStatus::Running)
+                        .ambient(self.ambient)
+                        .compact(true)
+                }))
+        }
+    }
+
     fn install_theme(cx: &mut App) {
         gpui::init(cx);
         theme::install(
             ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
             cx,
         );
+    }
+
+    #[gpui_kit::test]
+    fn ambient_frames_share_a_low_render_rate_and_pause_without_renders(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let renders_per_second = |cx: &mut TestAppContext, ambient: AmbientMotion| {
+            let renders = Rc::new(Cell::new(0));
+            let (_, window) = cx.add_window_view({
+                let renders = renders.clone();
+                move |_, _| AmbientHost { ambient, renders }
+            });
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            renders.set(0);
+            for _ in 0..50 {
+                window
+                    .cx
+                    .background_executor
+                    .advance_clock(Duration::from_millis(20));
+                window.run_until_parked();
+            }
+            renders.get()
+        };
+        let stepped = renders_per_second(cx, AmbientMotion::Stepped);
+        assert!((1..=10).contains(&stepped), "stepped renders: {stepped}");
+        assert_eq!(renders_per_second(cx, AmbientMotion::Paused), 0);
+        assert_eq!(renders_per_second(cx, AmbientMotion::Off), 0);
+    }
+
+    #[test]
+    fn ambient_setting_is_on_unless_explicitly_disabled() {
+        for enabled in [None, Some(""), Some("1"), Some("true")] {
+            assert!(ambient_setting_allows(enabled), "{enabled:?}");
+        }
+        for disabled in ["0", "false", "FALSE", " 0 "] {
+            assert!(!ambient_setting_allows(Some(disabled)), "{disabled}");
+        }
     }
 
     #[test]
