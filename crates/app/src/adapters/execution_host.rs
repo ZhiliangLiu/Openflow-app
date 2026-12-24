@@ -950,20 +950,24 @@ fn unreadable_paths(data_root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         ".aws",
         ".gnupg",
         ".netrc",
-        ".config/gh",
+        ".config",
         ".npmrc",
         ".pypirc",
         ".docker",
         ".kube",
         ".git-credentials",
-        ".config/gcloud",
         ".azure",
         ".claude",
         ".codex",
         ".zsh_history",
         ".bash_history",
-        "Library/Keychains",
-        "Library/Application Support",
+        "Library",
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Movies",
+        "Music",
+        "Pictures",
     ];
     ["credentials.json", "media-connections", "settings.json", "logs"]
         .into_iter()
@@ -1763,7 +1767,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn commands_cannot_read_saved_keys_or_home_credentials() {
+    fn commands_cannot_read_saved_keys_or_personal_folders() {
         let paths = unreadable_paths(Path::new("/data"), Some(Path::new("/home/user")));
         let expected = [
             "/data/credentials.json",
@@ -1774,20 +1778,24 @@ mod tests {
             "/home/user/.aws",
             "/home/user/.gnupg",
             "/home/user/.netrc",
-            "/home/user/.config/gh",
+            "/home/user/.config",
             "/home/user/.npmrc",
             "/home/user/.pypirc",
             "/home/user/.docker",
             "/home/user/.kube",
             "/home/user/.git-credentials",
-            "/home/user/.config/gcloud",
             "/home/user/.azure",
             "/home/user/.claude",
             "/home/user/.codex",
             "/home/user/.zsh_history",
             "/home/user/.bash_history",
-            "/home/user/Library/Keychains",
-            "/home/user/Library/Application Support",
+            "/home/user/Library",
+            "/home/user/Desktop",
+            "/home/user/Documents",
+            "/home/user/Downloads",
+            "/home/user/Movies",
+            "/home/user/Music",
+            "/home/user/Pictures",
         ]
         .map(PathBuf::from);
         assert_eq!(paths, expected);

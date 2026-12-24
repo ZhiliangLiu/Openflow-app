@@ -80,6 +80,17 @@ fn push_unreadable_rules(profile: &mut String, path: &Path) {
             escape_regex(parent)
         ));
     }
+    let readable: &[&str] = match path.file_name().and_then(|name| name.to_str()) {
+        Some(".config") => &["git/config", "git/ignore", "git/attributes"],
+        Some("Library") => &["Python", "pnpm"],
+        _ => &[],
+    };
+    for name in readable {
+        profile.push_str(&format!(
+            "(allow file-read* (subpath {}))\n",
+            quote(&path.join(name))
+        ));
+    }
 }
 
 fn push_protected_rules(

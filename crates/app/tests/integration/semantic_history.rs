@@ -177,10 +177,10 @@ async fn project_templates_are_checkpointed_and_restored() {
     assert!(!directory.join(".agent").exists());
     let template = ".agents/templates/lighting/neon-rain.md";
     write_new(&handle, template, b"neon rain".to_vec()).await;
-    let commit = checkpoint(&handle, "template").await;
+    let saved = checkpoint(&handle, "template").await;
     std::fs::remove_file(directory.join(template)).expect("remove template");
     let plan = handle
-        .preview_project_restore(RestoreTarget::project(commit.id().clone()))
+        .preview_project_restore(RestoreTarget::project(saved.commit().clone()))
         .expect("preview handle")
         .result()
         .await
