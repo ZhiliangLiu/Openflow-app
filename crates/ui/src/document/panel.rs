@@ -497,6 +497,7 @@ pub struct DocumentPanel {
     autosave_task: Option<Task<()>>,
     editor_subscription: Option<Subscription>,
     load_generation: u64,
+    preview_generation: u64,
     save_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -560,6 +561,7 @@ impl DocumentPanel {
             autosave_task: None,
             editor_subscription: None,
             load_generation: 0,
+            preview_generation: 0,
             save_generation: 0,
             _subscriptions: Vec::new(),
         };
@@ -663,13 +665,14 @@ impl DocumentPanel {
 
     fn start_rich_text_prepare(
         &mut self,
-        text: String,
+        text: impl AsRef<str> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_unsupported_error();
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
-        let matches_saved = text.as_str() == self.saved_text.as_ref();
+        let matches_saved = text.as_ref() == &*self.saved_text;
         let (snapshot, project_id) = {
             let app_state = self.app_state.read(cx);
             (
@@ -683,14 +686,15 @@ impl DocumentPanel {
         cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
+                    let text = text.as_ref();
                     let references = snapshot
                         .as_ref()
                         .map(|snapshot| {
-                            let sources = reference_addresses(&text);
+                            let sources = reference_addresses(text);
                             reference_catalog_in_scope(snapshot.core(), &scope, &sources, None)
                         })
                         .unwrap_or_default();
-                    RichTextSession::prepare(&text, references, project_id)
+                    RichTextSession::prepare(text, references, project_id)
                 })
                 .await;
             if let Some(this) = this.upgrade()
@@ -707,13 +711,23 @@ impl DocumentPanel {
         .detach();
     }
 
+    fn clear_unsupported_error(&mut self) {
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code().as_str() == "doc.unsupported")
+        {
+            self.error = None;
+        }
+    }
+
     fn apply_loaded_document(
         &mut self,
         document: app::DocumentView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = document.text().to_string();
+        let text = SharedString::from(document.text().clone());
         let large = is_large_document_bytes(text.len());
         self.saved_text = document.text().clone();
         self.saved_matches_initial = true;
@@ -736,22 +750,17 @@ impl DocumentPanel {
             self.source_active = true;
             self.sync_source_highlighter(true, cx);
             self.source_editor.update(cx, |state, cx| {
-                state.set_value(SharedString::from(text), window, cx);
+                state.set_value(text, window, cx);
             });
             self.refresh_dirty(cx);
-            if let Some(range) = self.pending_reveal.take() {
-                self.source_editor.update(cx, |state, cx| {
-                    state.set_selected_range(range, cx);
-                    state.focus(window, cx);
-                });
-            }
+            self.reveal_pending_in_source(window, cx);
             return;
         }
         self.sync_source_highlighter(false, cx);
         if self.mode == DocumentViewMode::Source {
             self.source_active = true;
             self.source_editor.update(cx, |state, cx| {
-                state.set_value(SharedString::from(text.clone()), window, cx);
+                state.set_value(text.clone(), window, cx);
             });
         } else {
             self.source_active = false;
@@ -775,6 +784,10 @@ impl DocumentPanel {
                     "doc.unsupported",
                 )));
                 logging::warn!(reason = ?error, "rich text document open refused");
+                if self.source_active && self.mode == DocumentViewMode::RichText {
+                    self.mode = DocumentViewMode::Source;
+                    self.reveal_pending_in_source(window, cx);
+                }
                 return;
             }
         };
@@ -838,13 +851,6 @@ impl DocumentPanel {
         self.editor = Some(editor);
         if self.mode == DocumentViewMode::RichText {
             self.source_active = false;
-            if self
-                .error
-                .as_ref()
-                .is_some_and(|error| error.code().as_str() == "doc.unsupported")
-            {
-                self.error = None;
-            }
             self.apply_mode(window, cx);
             self.refresh_dirty(cx);
             self.sync_preview(cx);
@@ -1493,17 +1499,32 @@ impl DocumentPanel {
         if self.mode != DocumentViewMode::Preview {
             return;
         }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let generation = self.preview_generation;
         let text = self.editor_text(cx);
-        let rendered = {
-            let snapshot = self
-                .app_state
-                .read(cx)
-                .semantic_snapshot()
-                .map(|snapshot| snapshot.core());
-            crate::agent::transcript::readable_references_markdown(&text, snapshot)
-        };
-        self.preview
-            .update(cx, |preview, cx| preview.set_text(&rendered, cx));
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_spawn(async move {
+                    crate::agent::transcript::readable_references_markdown(
+                        &text,
+                        snapshot.as_ref().map(|snapshot| snapshot.core()),
+                    )
+                })
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    if panel.preview_generation == generation
+                        && panel.mode == DocumentViewMode::Preview
+                    {
+                        panel
+                            .preview
+                            .update(cx, |preview, cx| preview.set_text(&rendered, cx));
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
@@ -1875,15 +1896,15 @@ impl DocumentPanel {
     ) {
         self.pending_reveal = Some(range);
         if self.mode == DocumentViewMode::Preview {
-            self.set_mode(DocumentViewMode::RichText, window, cx);
+            let mode = if is_large_document_bytes(self.editor_text(cx).len()) {
+                DocumentViewMode::Source
+            } else {
+                DocumentViewMode::RichText
+            };
+            self.set_mode(mode, window, cx);
         }
         if self.mode == DocumentViewMode::Source {
-            if let Some(range) = self.pending_reveal.take() {
-                self.source_editor.update(cx, |state, cx| {
-                    state.set_selected_range(range, cx);
-                    state.focus(window, cx);
-                });
-            }
+            self.reveal_pending_in_source(window, cx);
             return;
         }
         let Some(editor) = self.editor.clone() else {
@@ -1894,6 +1915,16 @@ impl DocumentPanel {
         };
         editor.update(cx, |editor, cx| {
             editor.reveal_source_range(range, window, cx);
+        });
+    }
+
+    fn reveal_pending_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(range) = self.pending_reveal.take() else {
+            return;
+        };
+        self.source_editor.update(cx, |state, cx| {
+            state.set_selected_range(range, cx);
+            state.focus(window, cx);
         });
     }
 
@@ -1942,6 +1973,20 @@ impl DocumentPanel {
             cx.notify();
             return;
         }
+        if mode == DocumentViewMode::RichText && self.source_active {
+            let source_text = self.source_editor.read(cx).value();
+            let source_ref: &str = source_text.as_ref();
+            if let Some(editor) = self.editor.as_ref() {
+                if editor.read(cx).source_text() == source_ref {
+                    self.source_active = false;
+                } else {
+                    self.close_reference_details(cx);
+                    self.editor = None;
+                    self.editor_subscription = None;
+                    self.caret_bounds = None;
+                }
+            }
+        }
         if mode == DocumentViewMode::RichText && self.editor.is_none() && self.document.is_some() {
             self.mode = DocumentViewMode::RichText;
             let text = self.editor_text(cx);
@@ -1950,24 +1995,6 @@ impl DocumentPanel {
             self.refresh_dirty(cx);
             cx.notify();
             return;
-        }
-        if mode == DocumentViewMode::RichText && self.source_active {
-            let source_text = self.source_editor.read(cx).value();
-            let source_ref: &str = source_text.as_ref();
-            let unchanged = self
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.read(cx).source_text() == source_ref);
-            if unchanged {
-                self.source_active = false;
-            } else if let Err(error) = self.apply_source_to_editor(window, cx) {
-                logging::warn!(reason = ?error, "document source text could not open in rich text");
-                self.error = Some(app::AppError::new(app::ErrorCode::from_static(
-                    "doc.unsupported",
-                )));
-                cx.notify();
-                return;
-            }
         }
         if mode == DocumentViewMode::Source {
             if self.editor.is_none() {
@@ -1988,31 +2015,6 @@ impl DocumentPanel {
         self.refresh_mention(cx);
         self.refresh_dirty(cx);
         cx.notify();
-    }
-
-    fn apply_source_to_editor(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), EditError> {
-        let Some(editor) = self.editor.clone() else {
-            return Err(EditError::UnsupportedStructure);
-        };
-        let text = self.source_editor.read(cx).value().to_string();
-        editor.update(cx, |editor, cx| editor.set_source_text(&text, window, cx))?;
-        self.source_active = false;
-        self.saved_revision = None;
-        self.saved_matches_initial = false;
-        if self
-            .error
-            .as_ref()
-            .is_some_and(|error| error.code().as_str() == "doc.unsupported")
-        {
-            self.error = None;
-        }
-        self.refresh_references(cx);
-        self.refresh_dirty(cx);
-        Ok(())
     }
 
     fn apply_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3529,6 +3531,188 @@ mod tests {
                 let value: &str = value.as_ref();
                 assert_eq!(value, small_text);
                 assert!(!panel.source_highlighter_plain);
+            });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    fn open_test_panel<'a>(
+        cx: &'a mut TestAppContext,
+        runtime: &tokio::runtime::Runtime,
+        handle: &app::AppHandle,
+        directory: &Path,
+        text: &str,
+    ) -> (
+        gpui_kit::Entity<super::DocumentPanel>,
+        &'a mut gpui_kit::VisualTestContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.to_path_buf(), "Documents")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project");
+        let path = app::WorkspacePath::parse("docs/notes.md").expect("document path");
+        runtime
+            .block_on(handle.write_project_file(&path, text, None))
+            .expect("document");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.new(|cx| super::AppState::new(handle.clone(), cx))
+        });
+        cx.add_window_view(|window, cx| {
+            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
+            super::DocumentPanel::open(path, state, prefs, window, cx)
+        })
+    }
+
+    fn wait_for_panel(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut gpui_kit::VisualTestContext,
+        panel: &gpui_kit::Entity<super::DocumentPanel>,
+        ready: impl Fn(&super::DocumentPanel, &gpui_kit::App) -> bool,
+    ) {
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| ready(panel.read(cx), cx)) {
+                return;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        panic!("document panel never reached the expected state");
+    }
+
+    #[gpui_kit::test]
+    fn edited_source_opens_in_rich_text_asynchronously_and_survives_refusal(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        let (panel, window) =
+            open_test_panel(cx, &runtime, &handle, directory.path(), "Small document.\n");
+        wait_for_panel(&runtime, window, &panel, |panel, _| panel.editor.is_some());
+        let switch_edited_source_to_rich_text =
+            |window: &mut gpui_kit::VisualTestContext, text: &'static str| {
+                window.update(|window, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_mode(super::DocumentViewMode::Source, window, cx);
+                        panel.source_editor.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                        });
+                        panel.on_source_changed(cx);
+                        panel.autosave_task = None;
+                        panel.set_mode(super::DocumentViewMode::RichText, window, cx);
+                        assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+                        assert!(panel.editor.is_none());
+                        assert!(panel.source_active);
+                        assert!(panel.error.is_none());
+                        assert!(panel.is_dirty());
+                        assert_eq!(panel.editor_text(cx), text);
+                    });
+                });
+            };
+
+        let edited = "# Edited\n\nEdited body.\n";
+        switch_edited_source_to_rich_text(window, edited);
+        wait_for_panel(&runtime, window, &panel, |panel, _| panel.editor.is_some());
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(!panel.source_active);
+            assert!(panel.is_dirty());
+            assert_eq!(panel.editor_text(cx), edited);
+        });
+
+        let refused =
+            "<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>\n";
+        switch_edited_source_to_rich_text(window, refused);
+        wait_for_panel(&runtime, window, &panel, |panel, _| panel.error.is_some());
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(
+                panel.error.as_ref().map(|error| error.code().as_str()),
+                Some("doc.unsupported")
+            );
+            assert_eq!(panel.mode, super::DocumentViewMode::Source);
+            assert!(panel.source_active);
+            assert!(panel.is_dirty());
+            assert_eq!(panel.editor_text(cx), refused);
+        });
+
+        let repaired = "Repaired body.\n";
+        switch_edited_source_to_rich_text(window, repaired);
+        wait_for_panel(&runtime, window, &panel, |panel, _| panel.editor.is_some());
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+            assert!(panel.error.is_none());
+            assert_eq!(panel.editor_text(cx), repaired);
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn large_document_previews_in_the_background_and_reveals_in_source(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        let text = format!(
+            "# Large\n\n{}",
+            "Lorem ipsum dolor sit amet.\n\n".repeat(20_000)
+        );
+        assert!(is_large_document_bytes(text.len()));
+        let (panel, window) = open_test_panel(cx, &runtime, &handle, directory.path(), &text);
+        wait_for_panel(&runtime, window, &panel, |panel, _| panel.is_loaded());
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_mode(super::DocumentViewMode::Preview, window, cx);
+                assert!(panel.preview.read(cx).rendered_text().source().is_empty());
+            });
+        });
+        wait_for_panel(&runtime, window, &panel, |panel, cx| {
+            panel
+                .preview
+                .read(cx)
+                .rendered_text()
+                .source()
+                .contains("Lorem ipsum")
+        });
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.reveal_source_range(2..7, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::Source);
+                assert!(panel.editor.is_none());
+                assert!(panel.pending_reveal.is_none());
+                assert_eq!(
+                    panel.source_editor.read(cx).selected_value().as_str(),
+                    "Large"
+                );
             });
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
