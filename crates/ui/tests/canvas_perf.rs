@@ -7,6 +7,18 @@ use ui::canvas::perf::{
     CanvasPerf, HistoryKind, InteractionKind, LOG_EVENTS, PerfOperation, set_detailed,
 };
 
+fn assert_fields(events: &HashMap<String, HashSet<String>>, event: &str, expected: &[&str]) {
+    let fields = events
+        .get(event)
+        .unwrap_or_else(|| panic!("{event} missing from {events:?}"));
+    for field in expected {
+        assert!(
+            fields.contains(*field),
+            "{field} missing from {event}: {fields:?}"
+        );
+    }
+}
+
 #[test]
 fn canvas_perf_events_survive_the_log_vocabulary() {
     let directory = tempfile::tempdir().expect("temporary log directory");
@@ -75,17 +87,12 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
         ));
     }
     let mut quiet_messages: HashMap<String, usize> = HashMap::new();
-    let mut quiet_summary = None;
+    let mut quiet_fields: HashMap<String, HashSet<String>> = HashMap::new();
     while let Some(record) = stream.try_next() {
-        if record.message() == "canvas.perf_frame" {
-            quiet_summary = Some(
-                record
-                    .fields()
-                    .iter()
-                    .map(|(name, _)| name.clone())
-                    .collect::<HashSet<_>>(),
-            );
-        }
+        quiet_fields
+            .entry(record.message().to_owned())
+            .or_default()
+            .extend(record.fields().iter().map(|(name, _)| name.clone()));
         *quiet_messages
             .entry(record.message().to_owned())
             .or_default() += 1;
@@ -94,6 +101,9 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
         ("canvas.perf_frame", 1),
         ("canvas.perf_frame_detail", 1),
         ("canvas.perf_frame_content", 1),
+        ("canvas.perf_frame_offscreen", 1),
+        ("canvas.perf_frame_pacing", 1),
+        ("canvas.perf_frame_phases", 1),
         ("canvas.perf_hit_test", 1),
         ("canvas.perf_projection", 2),
         ("canvas.perf_graph", 2),
@@ -103,40 +113,76 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
     ] {
         assert_eq!(quiet_messages.get(event), Some(&records), "{event}");
     }
-    let summary_fields = quiet_summary.expect("always-on frame summary");
-    for field in [
-        "frame_p50_us",
-        "frame_p95_us",
-        "frame_max_us",
-        "visible_nodes",
-        "culled_nodes",
-        "frames_hardware",
-        "frames_software",
-        "frames_gpui",
-        "cache_hit_pct",
-        "rtree_queries",
-        "layout_us",
-        "measures",
-        "offscreen_p50_us",
-        "offscreen_p95_us",
-        "readback_wait_p50_us",
-        "readback_wait_p95_us",
-        "readback_copy_p50_us",
-        "readback_copy_p95_us",
-        "texture_update_p50_us",
-        "texture_update_p95_us",
-        "layout_p50_us",
-        "layout_p95_us",
-        "paint_p50_us",
-        "paint_p95_us",
-        "present_interval_p50_us",
-        "present_interval_p95_us",
-    ] {
-        assert!(
-            summary_fields.contains(field),
-            "{field} missing from {summary_fields:?}"
-        );
-    }
+    assert_fields(
+        &quiet_fields,
+        "canvas.perf_frame",
+        &[
+            "frame_p50_us",
+            "frame_p95_us",
+            "frame_max_us",
+            "visible_nodes",
+            "culled_nodes",
+            "frames_hardware",
+            "frames_software",
+            "frames_gpui",
+            "cache_hit_pct",
+            "rtree_queries",
+            "layout_us",
+            "measures",
+        ],
+    );
+    assert_fields(
+        &quiet_fields,
+        "canvas.perf_frame_phases",
+        &[
+            "offscreen_p50_us",
+            "offscreen_p95_us",
+            "readback_wait_p50_us",
+            "readback_wait_p95_us",
+            "readback_copy_p50_us",
+            "readback_copy_p95_us",
+            "texture_update_p50_us",
+            "texture_update_p95_us",
+            "layout_p50_us",
+            "layout_p95_us",
+            "paint_p50_us",
+            "paint_p95_us",
+        ],
+    );
+    assert_fields(
+        &quiet_fields,
+        "canvas.perf_frame_pacing",
+        &["present_interval_p50_us", "present_interval_p95_us"],
+    );
+    assert_fields(
+        &quiet_fields,
+        "canvas.perf_frame_detail",
+        &[
+            "duration_us",
+            "layout_us",
+            "prepaint_us",
+            "paint_us",
+            "render_us",
+            "render_backend",
+            "rtree_queries",
+            "rtree_us",
+            "nodes",
+            "visible_nodes",
+            "culled_nodes",
+            "measures",
+        ],
+    );
+    assert_fields(
+        &quiet_fields,
+        "canvas.perf_frame_offscreen",
+        &[
+            "offscreen_us",
+            "readback_wait_us",
+            "readback_copy_us",
+            "texture_update_us",
+            "present_interval_us",
+        ],
+    );
 
     set_detailed(true);
     let perf = CanvasPerf::new();
@@ -186,13 +232,12 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
     perf.slow_operation(PerfOperation::Thumbnail, Duration::from_millis(900), 1);
     set_detailed(false);
 
-    let mut messages = HashSet::new();
-    let mut slow_fields = HashSet::new();
+    let mut events: HashMap<String, HashSet<String>> = HashMap::new();
     while let Some(record) = stream.try_next() {
-        if record.message() == "canvas.perf_slow_frame" {
-            slow_fields.extend(record.fields().iter().map(|(name, _)| name.clone()));
-        }
-        messages.insert(record.message().to_owned());
+        events
+            .entry(record.message().to_owned())
+            .or_default()
+            .extend(record.fields().iter().map(|(name, _)| name.clone()));
     }
     for event in [
         "canvas.perf_frame",
@@ -214,27 +259,43 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
         "canvas.perf_slow_operation",
     ] {
         assert!(
-            messages.contains(event),
-            "{event} missing from {messages:?}"
+            events.contains_key(event),
+            "{event} missing from {events:?}"
         );
     }
 
-    for field in [
-        "slow_count",
-        "slow_p50_us",
-        "slow_p95_us",
-        "slow_max_us",
-        "offscreen_us",
-        "readback_wait_us",
-        "texture_update_us",
-        "layout_us",
-        "paint_us",
-    ] {
-        assert!(
-            slow_fields.contains(field),
-            "{field} missing from {slow_fields:?}"
-        );
-    }
+    assert_fields(
+        &events,
+        "canvas.perf_slow_frame",
+        &[
+            "duration_ms",
+            "threshold_ms",
+            "phase",
+            "slow_count",
+            "slow_p50_us",
+            "slow_p95_us",
+            "slow_max_us",
+            "offscreen_us",
+            "readback_wait_us",
+            "texture_update_us",
+            "layout_us",
+            "paint_us",
+        ],
+    );
+    assert_fields(
+        &events,
+        "canvas.perf_slow_frame_scene",
+        &[
+            "nodes",
+            "edges",
+            "visible_nodes",
+            "zoom_milli",
+            "cards_full",
+            "cards_compact",
+            "cards_minimal",
+            "cards_glyph",
+        ],
+    );
 
     let gesture_stream = handle.subscribe();
     perf.gesture_started(GraphGesture::Marquee, 0.5, 12);
@@ -257,8 +318,9 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
         Some(GraphGesture::Marquee),
     ));
     perf.gesture_ended(GraphGesture::Marquee, 120.0, 0.5, 0.5, 12);
-    let record = gesture_stream.try_next().expect("gesture record");
-    assert_eq!(record.message(), "canvas.perf_gesture");
+    let record = std::iter::from_fn(|| gesture_stream.try_next())
+        .find(|record| record.message() == "canvas.perf_gesture")
+        .expect("gesture record");
     let fields: HashSet<&str> = record
         .fields()
         .iter()

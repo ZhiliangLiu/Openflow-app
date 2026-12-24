@@ -18,6 +18,9 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "canvas.perf_frame",
     "canvas.perf_frame_detail",
     "canvas.perf_frame_content",
+    "canvas.perf_frame_offscreen",
+    "canvas.perf_frame_pacing",
+    "canvas.perf_frame_phases",
     "canvas.perf_gesture",
     "canvas.perf_hit_test",
     "canvas.perf_projection",
@@ -34,6 +37,7 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "canvas.perf_import",
     "canvas.perf_interaction",
     "canvas.perf_slow_frame",
+    "canvas.perf_slow_frame_scene",
     "canvas.perf_slow_operation",
 ])
 .with_numeric_fields(&[
@@ -554,6 +558,10 @@ impl SlowFrameSummary {
             texture_update_us = sample.texture_update_us(),
             layout_us = sample.layout_us(),
             paint_us = sample.paint_us(),
+            "canvas.perf_slow_frame"
+        );
+        logging::info!(
+            target: "canvas::perf",
             nodes = sample.nodes() as u64,
             edges = sample.edges() as u64,
             visible_nodes = sample.visible_nodes() as u64,
@@ -562,7 +570,7 @@ impl SlowFrameSummary {
             cards_compact = tier_mix.compact,
             cards_minimal = tier_mix.minimal,
             cards_glyph = tier_mix.glyph,
-            "canvas.perf_slow_frame"
+            "canvas.perf_slow_frame_scene"
         );
     }
 }
@@ -1123,18 +1131,13 @@ fn state_code(state: &MediaState) -> u64 {
 }
 
 macro_rules! log_frame_detail {
-    ($level:ident, $sample:expr, $present_interval:expr) => {
+    ($level:ident, $sample:expr, $present_interval:expr) => {{
         logging::$level!(
             target: "canvas::perf",
             duration_us = $sample.total_us(),
             layout_us = $sample.layout_us(),
             prepaint_us = $sample.prepaint_us(),
-            offscreen_us = $sample.offscreen_us(),
-            readback_wait_us = $sample.readback_wait_us(),
-            readback_copy_us = $sample.readback_copy_us(),
-            texture_update_us = $sample.texture_update_us(),
             paint_us = $sample.paint_us(),
-            present_interval_us = $present_interval.unwrap_or_default(),
             render_us = $sample.render_us(),
             render_backend = backend_code($sample.render_backend()),
             rtree_queries = u64::from($sample.rtree_queries()),
@@ -1145,8 +1148,17 @@ macro_rules! log_frame_detail {
                 .saturating_sub($sample.visible_nodes() as u64),
             measures = u64::from($sample.measures()),
             "canvas.perf_frame_detail"
-        )
-    };
+        );
+        logging::$level!(
+            target: "canvas::perf",
+            offscreen_us = $sample.offscreen_us(),
+            readback_wait_us = $sample.readback_wait_us(),
+            readback_copy_us = $sample.readback_copy_us(),
+            texture_update_us = $sample.texture_update_us(),
+            present_interval_us = $present_interval.unwrap_or_default(),
+            "canvas.perf_frame_offscreen"
+        );
+    }};
 }
 
 macro_rules! log_frame_content {
@@ -1228,6 +1240,19 @@ impl GraphPerfSink for CanvasPerf {
                 frame_p50_us = frames.p50,
                 frame_p95_us = frames.p95,
                 frame_max_us = frames.max,
+                visible_nodes = window.visible_nodes,
+                culled_nodes = window.culled_nodes,
+                frames_hardware = window.frames_hardware,
+                frames_software = window.frames_software,
+                frames_gpui = window.frames_gpui,
+                cache_hit_pct = window.cache_hit_pct(),
+                rtree_queries = window.rtree_queries,
+                layout_us = window.layout_us,
+                measures = window.measures,
+                "canvas.perf_frame"
+            );
+            logging::info!(
+                target: "canvas::perf",
                 offscreen_p50_us = offscreen.p50,
                 offscreen_p95_us = offscreen.p95,
                 readback_wait_p50_us = readback_wait.p50,
@@ -1240,18 +1265,13 @@ impl GraphPerfSink for CanvasPerf {
                 layout_p95_us = layout.p95,
                 paint_p50_us = paint.p50,
                 paint_p95_us = paint.p95,
+                "canvas.perf_frame_phases"
+            );
+            logging::info!(
+                target: "canvas::perf",
                 present_interval_p50_us = present.p50,
                 present_interval_p95_us = present.p95,
-                visible_nodes = window.visible_nodes,
-                culled_nodes = window.culled_nodes,
-                frames_hardware = window.frames_hardware,
-                frames_software = window.frames_software,
-                frames_gpui = window.frames_gpui,
-                cache_hit_pct = window.cache_hit_pct(),
-                rtree_queries = window.rtree_queries,
-                layout_us = window.layout_us,
-                measures = window.measures,
-                "canvas.perf_frame"
+                "canvas.perf_frame_pacing"
             );
             if detailed {
                 log_frame_content!(trace, window);

@@ -186,20 +186,29 @@ enum ReadbackError {
     Failed,
 }
 
+fn staging_map_outcome(
+    receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+) -> Option<Result<(), ReadbackError>> {
+    match receiver.try_recv() {
+        Ok(Ok(())) => Some(Ok(())),
+        Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => Some(Err(ReadbackError::Failed)),
+        Err(mpsc::TryRecvError::Empty) => None,
+    }
+}
+
 fn wait_for_staging_map<PollFailure>(
     receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     timeout: Duration,
     mut poll: impl FnMut() -> Result<(), PollFailure>,
 ) -> Result<(), ReadbackError> {
+    if let Some(outcome) = staging_map_outcome(receiver) {
+        return outcome;
+    }
     let started = Instant::now();
     loop {
         poll().map_err(|_| ReadbackError::Failed)?;
-        match receiver.try_recv() {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
-                return Err(ReadbackError::Failed);
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
+        if let Some(outcome) = staging_map_outcome(receiver) {
+            return outcome;
         }
         if started.elapsed() >= timeout {
             return Err(ReadbackError::TimedOut);
@@ -3079,10 +3088,13 @@ mod tests {
         sender
             .send(Err(wgpu::BufferAsyncError))
             .expect("signal failed mapping");
-        assert_eq!(
-            wait_for_staging_map(&receiver, READBACK_TIMEOUT, || Ok::<(), ()>(())),
-            Err(ReadbackError::Failed)
-        );
+        let mut polls = 0;
+        let rejected = wait_for_staging_map(&receiver, READBACK_TIMEOUT, || {
+            polls += 1;
+            Ok::<(), ()>(())
+        });
+        assert_eq!(rejected, Err(ReadbackError::Failed));
+        assert_eq!(polls, 0, "a rejected mapping must not poll a lost device");
         drop(sender);
         assert_eq!(
             wait_for_staging_map(&receiver, READBACK_TIMEOUT, || Ok::<(), ()>(())),
