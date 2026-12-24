@@ -4600,6 +4600,7 @@ mod tests {
             temp.join("installation"),
             logging::LogConfig::new(temp.join("logs"), "test").with_stderr(false),
         )
+        .with_lock_directory(temp.join("locks"))
         .with_runtime(tokio::runtime::Handle::current());
         let ports = PlatformPorts::default().with_semantic_media_facts(
             Arc::clone(&backend) as Arc<dyn media::contracts::MediaFactsBackend>

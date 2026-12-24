@@ -484,6 +484,7 @@ async fn expired_entries_are_purged_on_open_and_manual_purge_removes_entries() {
         .open_semantic_project(app::ProjectLocation::new(directory.clone()))
         .await
         .expect("reopen");
+    common::wait_for_open_cleanup(&handle, &entry_path).await;
     let page = trash_page(&handle).await;
     assert!(page.is_empty());
     assert!(!entry_path.exists());

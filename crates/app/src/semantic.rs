@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::OnceLock;
 use std::time::Instant;
 use std::time::SystemTime;
 
@@ -1095,6 +1096,7 @@ pub(crate) struct SemanticProject {
     data: StdMutex<SemanticData>,
     pub(crate) lane: Mutex<()>,
     local_lane: Mutex<()>,
+    pub(crate) housekeeping: OnceLock<CancellationToken>,
     pub(crate) history: crate::project_history::ProjectHistory,
 }
 
@@ -1184,6 +1186,7 @@ impl SemanticProject {
                 }),
                 lane: Mutex::new(()),
                 local_lane: Mutex::new(()),
+                housekeeping: OnceLock::new(),
                 history: crate::project_history::ProjectHistory::default(),
             }),
             warnings,

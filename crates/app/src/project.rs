@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use types::CancellationToken;
+
 use super::*;
 
 impl AppHandle {
@@ -248,10 +250,10 @@ impl AppHandle {
         let Ok(operation) = self.begin_in_flight_operation(true) else {
             return;
         };
-        let Some((workspace, semantic)) = self.active_project(runtime_id) else {
+        let cancel = operation.cancellation();
+        let Some((workspace, semantic)) = self.claim_housekeeping(runtime_id, &cancel) else {
             return;
         };
-        let cancel = operation.cancellation();
         {
             let _lane = semantic.lane.lock().await;
             crate::scratch::sweep_scratch_sessions(
@@ -262,7 +264,7 @@ impl AppHandle {
             )
             .await;
         }
-        if cancel.is_cancelled() || self.active_project(runtime_id).is_none() {
+        if cancel.is_cancelled() {
             return;
         }
         if let Err(error) = self.purge_expired_trash(&workspace, &semantic).await {
@@ -273,17 +275,19 @@ impl AppHandle {
         }
     }
 
-    fn active_project(
+    fn claim_housekeeping(
         &self,
         runtime_id: u64,
+        cancel: &CancellationToken,
     ) -> Option<(Workspace, Arc<crate::semantic::SemanticProject>)> {
         let state = self.state();
         state.available().ok()?;
-        state
+        let project = state
             .project
             .as_ref()
-            .filter(|project| project.id == runtime_id)
-            .map(|project| (project.workspace.clone(), Arc::clone(&project.semantic)))
+            .filter(|project| project.id == runtime_id)?;
+        project.semantic.housekeeping.set(cancel.clone()).ok()?;
+        Some((project.workspace.clone(), Arc::clone(&project.semantic)))
     }
 
     pub async fn list_projects(&self) -> Result<Vec<ProjectSummary>, AppError> {
@@ -407,7 +411,15 @@ impl AppHandle {
     }
 
     fn freeze_project(&self) {
-        self.state().closing = true;
+        let mut state = self.state();
+        state.closing = true;
+        if let Some(cancel) = state
+            .project
+            .as_ref()
+            .and_then(|project| project.semantic.housekeeping.get())
+        {
+            cancel.cancel();
+        }
     }
 
     fn resume_project(&self) {
@@ -441,22 +453,21 @@ mod tests {
         session
     }
 
-    #[tokio::test]
-    async fn opened_project_cleanup_runs_in_the_background_and_skips_closed_projects() {
-        let temp = tempfile::tempdir().expect("temp");
-        let data = temp.path().join("data");
-        let installation = temp.path().join("installation");
-        let directory = temp.path().join("project");
+    async fn app_with_project(temp: &Path) -> (App, AppHandle, PathBuf) {
+        let data = temp.join("data");
+        let installation = temp.join("installation");
+        let directory = temp.join("project");
         for path in [&data, &installation, &directory] {
             fs::create_dir_all(path).expect("directory");
         }
         let config = AppConfig::new(
             data,
             installation,
-            logging::LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+            logging::LogConfig::new(temp.join("logs"), "test").with_stderr(false),
         )
+        .with_lock_directory(temp.join("locks"))
         .with_runtime(tokio::runtime::Handle::current());
-        let mut app = App::start(config, PlatformPorts::default())
+        let app = App::start(config, PlatformPorts::default())
             .await
             .expect("app");
         let handle = app.handle();
@@ -464,6 +475,43 @@ mod tests {
             .create_semantic_project(NewSemanticProject::new(directory.clone(), "Cleanup"))
             .await
             .expect("create project");
+        (app, handle, directory)
+    }
+
+    #[tokio::test]
+    async fn closing_a_project_cancels_its_cleanup_without_waiting_for_the_settle_deadline() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (mut app, handle, _) = app_with_project(temp.path()).await;
+        let (_, semantic) = handle.semantic_workspace().expect("project");
+        let cancel = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(cancel) = semantic.housekeeping.get() {
+                    break cancel.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cleanup starts after opening");
+        assert!(!cancel.is_cancelled());
+
+        let lane = semantic.lane.lock().await;
+        let closer = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.close_project().await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), cancel.cancelled())
+            .await
+            .expect("closing cancels the cleanup before the settle deadline");
+        drop(lane);
+        closer.await.expect("join close").expect("close project");
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn opened_project_cleanup_runs_in_the_background_and_skips_closed_projects() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (mut app, handle, directory) = app_with_project(temp.path()).await;
         let closed_id = handle.state().project().expect("project").id;
         handle.close_project().await.expect("close project");
 
