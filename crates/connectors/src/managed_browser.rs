@@ -1163,24 +1163,20 @@ async fn resolve_and_validate_egress(
     allow_loopback_for_testing: bool,
 ) -> Result<Vec<SocketAddr>, ConnectorError> {
     let trimmed = host.trim_matches(|character| character == '[' || character == ']');
-    let addresses = lookup_host((trimmed, port))
+    let addresses: Vec<SocketAddr> = lookup_host((trimmed, port))
         .await
-        .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?;
-    let mut allowed = Vec::new();
-    for address in addresses {
-        let permitted = if allow_loopback_for_testing && address.ip().is_loopback() {
-            true
-        } else {
-            is_public_ip(address.ip())
-        };
-        if permitted {
-            allowed.push(address);
-        }
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed));
     }
-    if allowed.is_empty() {
+    if addresses
+        .iter()
+        .any(|address| !crate::web::public_address(address.ip(), allow_loopback_for_testing))
+    {
         return Err(ConnectorError::new(ConnectorErrorCode::PermissionDenied));
     }
-    Ok(allowed)
+    Ok(addresses)
 }
 
 async fn connect_validated_egress(
@@ -1188,20 +1184,14 @@ async fn connect_validated_egress(
     port: u16,
     allow_loopback_for_testing: bool,
 ) -> Result<TcpStream, ConnectorError> {
+    let deadline = Instant::now() + PROXY_CONNECT_TIMEOUT;
     let addresses = tokio::time::timeout(
         PROXY_CONNECT_TIMEOUT,
         resolve_and_validate_egress(host, port, allow_loopback_for_testing),
     )
     .await
     .map_err(|_| ConnectorError::timeout())??;
-    for address in addresses {
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(PROXY_CONNECT_TIMEOUT, TcpStream::connect(address)).await
-        {
-            return Ok(stream);
-        }
-    }
-    Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed))
+    crate::browser::connect_before_deadline(&addresses, deadline).await
 }
 
 struct ManagedTabEntry {

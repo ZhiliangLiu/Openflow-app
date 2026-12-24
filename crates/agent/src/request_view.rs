@@ -1144,6 +1144,9 @@ pub(crate) fn repair_tool_pairing(messages: &mut Vec<ViewMessage>, repairs: &mut
     let mut removed_orphan = false;
     let mut retained_messages = Vec::with_capacity(len);
     for (index, mut message) in messages.drain(..).enumerate() {
+        if message.role == RequestRoleV15::Assistant {
+            used.clear();
+        }
         let before_len = message.blocks.len();
         let mut kept_blocks = Vec::with_capacity(before_len);
         for block in message.blocks.drain(..) {
@@ -3864,6 +3867,46 @@ mod tests {
             Some(system) if system.contains(
                 "<plugin_context plugin=\"p\" label=\"Suffix\">\nextra\n</plugin_context>"
             )
+        ));
+    }
+
+    #[test]
+    fn repair_tool_pairing_allows_reused_call_id_across_assistant_turns() {
+        let mut messages = vec![
+            assistant_message(
+                "a1",
+                vec![ViewBlock {
+                    origin: BlockOrigin::AssistantToolCall,
+                    merge_with_prev_text: false,
+                    content: providers::MessageBlock::tool_call("call_1", "read", json!({})),
+                }],
+            ),
+            tool_message("t1", "call_1", "first"),
+            assistant_message(
+                "a2",
+                vec![ViewBlock {
+                    origin: BlockOrigin::AssistantToolCall,
+                    merge_with_prev_text: false,
+                    content: providers::MessageBlock::tool_call("call_1", "read", json!({})),
+                }],
+            ),
+            tool_message("t2", "call_1", "second"),
+        ];
+        let mut repairs = Vec::new();
+        repair_tool_pairing(&mut messages, &mut repairs);
+        assert!(repairs.is_empty(), "{repairs:?}");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].role, RequestRoleV15::Tool);
+        assert_eq!(messages[3].role, RequestRoleV15::Tool);
+        assert!(matches!(
+            &messages[1].blocks[0].content,
+            providers::MessageBlock::ToolResult { id, text, .. }
+                if id == "call_1" && text == "first"
+        ));
+        assert!(matches!(
+            &messages[3].blocks[0].content,
+            providers::MessageBlock::ToolResult { id, text, .. }
+                if id == "call_1" && text == "second"
         ));
     }
 }

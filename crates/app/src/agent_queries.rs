@@ -305,8 +305,16 @@ impl AppHandle {
         let path = WorkspacePath::parse(&format!(".openflow/sessions/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
-        let _ = agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
-            .delete_session(session_id.as_str());
+        if let Err(error) =
+            agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
+                .delete_session(session_id.as_str())
+        {
+            logging::warn!(
+                project_id = %project_id,
+                kind = ?error.kind(),
+                "app.plugin_audit_session_delete_failed"
+            );
+        }
         logging::info!(project_id = %project_id, "app.agent_session_deleted");
         Ok(())
     }

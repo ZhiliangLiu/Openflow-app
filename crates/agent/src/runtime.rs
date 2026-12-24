@@ -3904,13 +3904,43 @@ impl RuntimeInner {
                         continue;
                     }
                     providers::FinishReason::ContentFilter => {
+                        for call in &turn.calls {
+                            let output =
+                                ToolOutput::failure("模型输出被内容过滤拦截，工具调用未执行。");
+                            if let Err(error) = self
+                                .persist_tool_result(state, call, &output, None, true, true, cancel)
+                                .await
+                            {
+                                return error_outcome(error);
+                            }
+                        }
                         return RunOutcome::Failed(AgentError::RunFailed);
                     }
                     providers::FinishReason::Other(reason) => {
                         logging::warn!(reason = %reason, "agent.finish_reason_unknown");
+                        for call in &turn.calls {
+                            let output =
+                                ToolOutput::failure("模型输出以未知原因结束，工具调用未执行。");
+                            if let Err(error) = self
+                                .persist_tool_result(state, call, &output, None, true, true, cancel)
+                                .await
+                            {
+                                return error_outcome(error);
+                            }
+                        }
                         return RunOutcome::Failed(AgentError::RunFailed);
                     }
-                    providers::FinishReason::Stop | providers::FinishReason::ToolCalls => {}
+                    providers::FinishReason::Stop | providers::FinishReason::ToolCalls => {
+                        for call in &turn.calls {
+                            let output = ToolOutput::failure("模型输出已结束，工具调用未执行。");
+                            if let Err(error) = self
+                                .persist_tool_result(state, call, &output, None, true, true, cancel)
+                                .await
+                            {
+                                return error_outcome(error);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

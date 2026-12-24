@@ -4144,11 +4144,16 @@ impl AppHandle {
             {
                 Ok(_) => {
                     remove_workspace_file(&workspace, &from_path).await?;
-                    if let Some(session_id) = &session_id {
-                        let _ = agent::plugin_audit::PluginAuditStore::new(
+                    if let Some(session_id) = &session_id
+                        && let Err(error) = agent::plugin_audit::PluginAuditStore::new(
                             self.0.data_directory.clone(),
                         )
-                        .update_file_stem(session_id, to_file.as_str());
+                        .update_file_stem(session_id, to_file.as_str())
+                    {
+                        logging::warn!(
+                            kind = ?error.kind(),
+                            "app.plugin_audit_file_stem_update_failed"
+                        );
                     }
                     logging::info!("app.prompt_help_session_renamed");
                     return Ok(());
@@ -4169,9 +4174,15 @@ impl AppHandle {
             )
             .await?;
         remove_workspace_file(&workspace, &from_path).await?;
-        if let Some(session_id) = &session_id {
-            let _ = agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
-                .update_file_stem(session_id, fallback_file.as_str());
+        if let Some(session_id) = &session_id
+            && let Err(error) =
+                agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
+                    .update_file_stem(session_id, fallback_file.as_str())
+        {
+            logging::warn!(
+                kind = ?error.kind(),
+                "app.plugin_audit_file_stem_update_failed"
+            );
         }
         logging::warn!("app.prompt_help_session_rename_target_exists");
         Ok(())
@@ -4225,9 +4236,15 @@ impl AppHandle {
             )
             .await?;
         remove_workspace_file(&workspace, &from_path).await?;
-        if let Some(session_id) = &session_id {
-            let _ = agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
-                .update_file_stem(session_id, regular_file.as_str());
+        if let Some(session_id) = &session_id
+            && let Err(error) =
+                agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
+                    .update_file_stem(session_id, regular_file.as_str())
+        {
+            logging::warn!(
+                kind = ?error.kind(),
+                "app.plugin_audit_file_stem_update_failed"
+            );
         }
         logging::info!("app.prompt_help_session_detached");
         Ok(())

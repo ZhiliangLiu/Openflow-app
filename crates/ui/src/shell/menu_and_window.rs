@@ -132,9 +132,21 @@ pub fn clamp_window_bounds(
     saved: WindowGeometryState,
     displays: &[Bounds<Pixels>],
 ) -> Bounds<Pixels> {
-    let width = px(saved.width.max(960.0));
-    let height = px(saved.height.max(700.0));
-    let origin = point(px(saved.x.unwrap_or(0.0)), px(saved.y.unwrap_or(0.0)));
+    let raw_width = if saved.width.is_finite() {
+        saved.width
+    } else {
+        1280.0
+    };
+    let raw_height = if saved.height.is_finite() {
+        saved.height
+    } else {
+        800.0
+    };
+    let raw_x = saved.x.filter(|value| value.is_finite()).unwrap_or(0.0);
+    let raw_y = saved.y.filter(|value| value.is_finite()).unwrap_or(0.0);
+    let width = px(raw_width.max(960.0));
+    let height = px(raw_height.max(700.0));
+    let origin = point(px(raw_x), px(raw_y));
     let candidate = Bounds::new(origin, size(width, height));
     if displays.is_empty() {
         return candidate;

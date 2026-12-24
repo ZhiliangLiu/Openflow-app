@@ -107,6 +107,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.subagent_report_delivered",
     "agent.subagent_result_not_saved",
     "agent.subagent_started",
+    "agent.system_prompt_truncated",
     "agent.team_ancestry_loop",
     "agent.team_child_record_mismatch",
     "agent.team_duplicate_member",

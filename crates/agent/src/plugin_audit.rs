@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -444,6 +444,8 @@ pub struct PluginAuditStore {
     inner: Arc<PluginAuditStoreInner>,
 }
 
+type SharedStores = Mutex<HashMap<(PathBuf, u64), Weak<PluginAuditStoreInner>>>;
+
 struct PluginAuditStoreInner {
     root: PathBuf,
     blob_quota_bytes: u64,
@@ -470,14 +472,25 @@ impl PluginAuditStore {
     }
 
     pub fn with_blob_quota(root: impl AsRef<Path>, blob_quota_bytes: u64) -> Self {
-        Self {
-            inner: Arc::new(PluginAuditStoreInner {
-                root: root.as_ref().join(PLUGIN_AUDIT_DIRECTORY),
-                blob_quota_bytes,
-                sessions: Mutex::new(HashMap::new()),
-                temporary_sequence: AtomicU64::new(1),
-            }),
+        static STORES: OnceLock<SharedStores> = OnceLock::new();
+        let root = root.as_ref().join(PLUGIN_AUDIT_DIRECTORY);
+        let mut stores = STORES
+            .get_or_init(SharedStores::default)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        stores.retain(|_, store| store.strong_count() > 0);
+        let key = (root.clone(), blob_quota_bytes);
+        if let Some(inner) = stores.get(&key).and_then(Weak::upgrade) {
+            return Self { inner };
         }
+        let inner = Arc::new(PluginAuditStoreInner {
+            root,
+            blob_quota_bytes,
+            sessions: Mutex::new(HashMap::new()),
+            temporary_sequence: AtomicU64::new(1),
+        });
+        stores.insert(key, Arc::downgrade(&inner));
+        Self { inner }
     }
 
     pub fn append_event(
@@ -724,16 +737,16 @@ impl PluginAuditStore {
     }
 
     pub fn gc_blobs(&self) -> io::Result<()> {
-        let live = self.live_blob_references()?;
         let blobs_dir = self.inner.blobs_dir();
         let entries = match fs::read_dir(&blobs_dir) {
-            Ok(entries) => entries,
+            Ok(entries) => entries.collect::<Vec<_>>(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => {
                 log_unavailable("io_error");
                 return Err(error);
             }
         };
+        let live = self.live_blob_references()?;
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -1001,16 +1014,30 @@ impl PluginAuditStore {
     }
 
     fn live_blob_references(&self) -> io::Result<HashSet<String>> {
+        let mut live = HashSet::new();
+        let active_sessions: Vec<Arc<Mutex<SessionState>>> = {
+            let sessions = lock_sessions(&self.inner.sessions);
+            sessions.values().cloned().collect()
+        };
+        for state_arc in active_sessions {
+            let state = lock_session_state(&state_arc);
+            if let Some(tracking) = state.blob_tracking.as_ref() {
+                for sha256 in tracking.references.keys() {
+                    if is_valid_sha256(sha256) {
+                        live.insert(sha256.clone());
+                    }
+                }
+            }
+        }
         let sessions_dir = self.inner.sessions_dir();
         let entries = match fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(live),
             Err(error) => {
                 log_unavailable("io_error");
                 return Err(error);
             }
         };
-        let mut live = HashSet::new();
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -1108,22 +1135,10 @@ impl PluginAuditStoreInner {
         match fs::rename(&temporary, path) {
             Ok(()) => Ok(()),
             Err(error) => {
-                if path.exists() {
-                    match fs::remove_file(path).and_then(|()| fs::rename(&temporary, path)) {
-                        Ok(()) => Ok(()),
-                        Err(replacement_error) => {
-                            if remove_if_exists(&temporary).is_err() {
-                                log_unavailable("io_error");
-                            }
-                            Err(replacement_error)
-                        }
-                    }
-                } else {
-                    if remove_if_exists(&temporary).is_err() {
-                        log_unavailable("io_error");
-                    }
-                    Err(error)
+                if remove_if_exists(&temporary).is_err() {
+                    log_unavailable("io_error");
                 }
+                Err(error)
             }
         }
     }
@@ -1780,5 +1795,22 @@ mod tests {
     fn store_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<PluginAuditStore>();
+    }
+
+    #[test]
+    fn deleting_another_session_keeps_a_blob_stored_before_its_event() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = PluginAuditStore::new(root.path());
+        let payload = b"unflushed snapshot payload";
+        let outcome = store
+            .store_blob("session-live", payload)
+            .expect("store blob");
+        PluginAuditStore::new(root.path())
+            .delete_session("session-other")
+            .expect("delete other session");
+        assert_eq!(
+            store.read_blob(&outcome.sha256).expect("read blob"),
+            Some(payload.to_vec())
+        );
     }
 }

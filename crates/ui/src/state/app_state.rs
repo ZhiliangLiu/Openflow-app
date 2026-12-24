@@ -1080,9 +1080,12 @@ impl AppState {
                         state.update(cx, |state, cx| {
                             state.contribution_confirms.requeue(next);
                             state.contribution_confirms.waiting_for_modal = true;
-                            let delay = MotionTokens::default().fast;
+                            let base_delay = MotionTokens::default().fast;
                             cx.spawn(async move |this, cx| {
+                                let mut attempt = 0u32;
                                 loop {
+                                    let delay = dialog_poll_delay(attempt, base_delay);
+                                    attempt = attempt.saturating_add(1);
                                     cx.background_executor().timer(delay).await;
                                     let Some(state) = this.upgrade() else {
                                         break;
@@ -1210,9 +1213,12 @@ impl AppState {
         window_handle: gpui_kit::AnyWindowHandle,
         cx: &mut gpui_kit::Context<Self>,
     ) {
-        let delay = MotionTokens::default().fast;
+        let base_delay = MotionTokens::default().fast;
         cx.spawn(async move |this, cx| {
+            let mut attempt = 0u32;
             loop {
+                let delay = dialog_poll_delay(attempt, base_delay);
+                attempt = attempt.saturating_add(1);
                 cx.background_executor().timer(delay).await;
                 let Some(state) = this.upgrade() else {
                     break;
@@ -1492,6 +1498,11 @@ fn prune_active_generation_tasks(
         Some(active) => active,
         None => keep_missing,
     });
+}
+
+fn dialog_poll_delay(attempt: u32, base: std::time::Duration) -> std::time::Duration {
+    let shift = attempt.min(4);
+    base.saturating_mul(1u32 << shift)
 }
 
 impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}

@@ -681,7 +681,7 @@ impl RenderOnce for MediaGrid {
                     MediaView::Rows => {
                         let start = row_layout.get(first_row).map(|row| row.start).unwrap_or(0);
                         let end = row_layout
-                            .get(first_row + rendered_rows - 1)
+                            .get(first_row.saturating_add(rendered_rows).saturating_sub(1))
                             .map(|row| row.end)
                             .unwrap_or(items.len());
                         (start.min(items.len()), end.min(items.len()))
@@ -722,6 +722,7 @@ impl RenderOnce for MediaGrid {
                         }
                         MediaSource::Encoded(bytes) => {
                             3u8.hash(&mut window_hasher);
+                            bytes.as_ptr().hash(&mut window_hasher);
                             bytes.len().hash(&mut window_hasher);
                         }
                         MediaSource::Placeholder(state) => {

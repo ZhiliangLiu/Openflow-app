@@ -17,6 +17,6 @@ expression: "lines.join(\"\\n\")"
 #000080 graphite light #000080 #000080 #000080 #ffffff
 #000080 graphite dark #8080ff #4d4dff #4848ff #ffffff
 #000080 paper light #000080 #000080 #000080 #ffffff
-#000080 paper dark #8585ff #5252ff #4848ff #ffffff
+#000080 paper dark #8585ff #4d4dff #4848ff #ffffff
 #000080 tide light #000080 #000080 #000080 #ffffff
 #000080 tide dark #7b7bff #4848ff #4343ff #ffffff

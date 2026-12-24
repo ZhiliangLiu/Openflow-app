@@ -32,13 +32,14 @@ impl SandboxedFiles {
     }
 
     pub(crate) fn resolve(&self, path: &Path) -> Result<PathBuf, AgentError> {
+        let root = normalize(&self.environment.root)?;
         let joined = if path.is_absolute() {
             path.to_path_buf()
         } else {
-            self.environment.root.join(path)
+            root.join(path)
         };
         let normalized = normalize(&joined)?;
-        if !normalized.starts_with(&self.environment.root) {
+        if !normalized.starts_with(&root) {
             return Err(AgentError::InvalidCommand("path".to_owned()));
         }
         Ok(normalized)
@@ -53,13 +54,16 @@ impl SandboxedFiles {
     }
 
     fn is_protected(&self, path: &Path) -> bool {
+        let root =
+            normalize(&self.environment.root).unwrap_or_else(|_| self.environment.root.clone());
         self.environment.protected_paths.iter().any(|protected| {
-            let protected = if protected.is_absolute() {
+            let joined = if protected.is_absolute() {
                 protected.clone()
             } else {
-                self.environment.root.join(protected)
+                root.join(protected)
             };
-            path.starts_with(&protected)
+            let normalized = normalize(&joined).unwrap_or(joined);
+            path.starts_with(&normalized)
         })
     }
 
@@ -142,4 +146,79 @@ pub(crate) fn normalize(path: &Path) -> Result<PathBuf, AgentError> {
         }
     }
     Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::WorkspaceFileMetadata;
+
+    struct NoopFiles;
+
+    impl WorkspaceFiles for NoopFiles {
+        fn read(&self, _path: PathBuf) -> BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn write(&self, _path: PathBuf, _bytes: Vec<u8>) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn metadata(
+            &self,
+            _path: PathBuf,
+        ) -> BoxFuture<'_, Result<WorkspaceFileMetadata, AgentError>> {
+            Box::pin(async {
+                Ok(WorkspaceFileMetadata {
+                    is_directory: false,
+                    is_file: false,
+                    is_symlink: false,
+                    size: 0,
+                    modified_at_ms: 0,
+                })
+            })
+        }
+
+        fn create_directory(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn remove_file(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn remove_directory(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn copy(&self, _from: PathBuf, _to: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn list(
+            &self,
+            _path: PathBuf,
+        ) -> BoxFuture<'_, Result<Vec<WorkspaceDirectoryEntry>, AgentError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[test]
+    fn resolve_writable_blocks_unnormalized_protected_paths() {
+        let environment = ExecutionEnvironment::new(
+            PathBuf::from("/workspace/./root"),
+            vec![PathBuf::from("./.agent"), PathBuf::from("sub/../.secrets")],
+            PathBuf::from("/tmp"),
+        );
+        let sandbox = SandboxedFiles::new(Arc::new(NoopFiles), environment);
+        assert!(matches!(
+            sandbox.resolve_writable(Path::new(".agent/config.toml")),
+            Err(AgentError::InvalidCommand(reason)) if reason == "protected_path"
+        ));
+        assert!(matches!(
+            sandbox.resolve_writable(Path::new(".secrets/key.pem")),
+            Err(AgentError::InvalidCommand(reason)) if reason == "protected_path"
+        ));
+        assert!(sandbox.resolve_writable(Path::new("src/main.rs")).is_ok());
+    }
 }

@@ -278,12 +278,13 @@ async fn search_project(
         if report.cancelled || report.limit_reached.is_some() {
             break;
         }
+        app.update_task_progress(
+            task_id,
+            execution_id,
+            TaskProgress::new(task_id.clone())
+                .with_stage(StageCode::from_static("app.text_search")),
+        );
     }
-    let _ = app.update_task_progress(
-        task_id,
-        execution_id,
-        TaskProgress::new(task_id.clone()).with_stage(StageCode::from_static("app.text_search")),
-    );
     report
 }
 

@@ -697,13 +697,27 @@ impl AppHandle {
         let batch = new_batch_id();
         let temp_relative = format!("media/outputs/.assemble-film-{batch}.tmp.mp4");
         let temp_workspace_path = WorkspacePath::parse(&temp_relative)?;
-        let temp_path = validate_project_output_path(&root_path, Path::new(&temp_relative))?;
+        let root_for_temp = root_path.clone();
+        let temp_relative_for_check = temp_relative.clone();
+        let temp_path = tokio::task::spawn_blocking(move || {
+            validate_project_output_path(&root_for_temp, Path::new(&temp_relative_for_check))
+        })
+        .await
+        .map_err(|_| app_error("media.render_failed"))??;
         let subtitle_relative = format!("media/outputs/.assemble-film-{batch}.tmp.srt");
         if document.mix.burn_subtitles {
             let subtitles = self.film_subtitles(&film.timeline, &film.tracks.dialogue)?;
             if !subtitles.srt.is_empty() {
-                let subtitle_path =
-                    validate_project_output_path(&root_path, Path::new(&subtitle_relative))?;
+                let root_for_sub = root_path.clone();
+                let subtitle_relative_for_check = subtitle_relative.clone();
+                let subtitle_path = tokio::task::spawn_blocking(move || {
+                    validate_project_output_path(
+                        &root_for_sub,
+                        Path::new(&subtitle_relative_for_check),
+                    )
+                })
+                .await
+                .map_err(|_| app_error("media.render_failed"))??;
                 workspace
                     .write(
                         &WorkspacePath::parse(&subtitle_relative)?,
@@ -759,8 +773,15 @@ impl AppHandle {
                     return Err(error.into());
                 }
             };
-            if let Err(error) = validate_project_output_path(&root_path, Path::new(&final_relative))
-            {
+            let root_for_final = root_path.clone();
+            let final_relative_for_check = final_relative.clone();
+            let validation = tokio::task::spawn_blocking(move || {
+                validate_project_output_path(&root_for_final, Path::new(&final_relative_for_check))
+            })
+            .await
+            .map_err(|_| app_error("media.render_failed"))
+            .flatten();
+            if let Err(error) = validation {
                 discard_render_temp(&workspace, &temp_relative).await;
                 return Err(error);
             }
@@ -884,7 +905,14 @@ impl AppHandle {
         if segments.is_empty() {
             return Err(app_error("media.render_failed"));
         }
-        let key = film_preview_key(&root_path, timeline, document)?;
+        let root_for_key = root_path.clone();
+        let timeline_for_key = timeline.clone();
+        let document_for_key = document.clone();
+        let key = tokio::task::spawn_blocking(move || {
+            film_preview_key(&root_for_key, &timeline_for_key, &document_for_key)
+        })
+        .await
+        .map_err(|_| app_error("media.render_failed"))??;
         let cache_directory = self.playback_cache_directory()?.join("film-preview");
         let cache_workspace_root = WorkspaceRoot::open_or_create(&cache_directory).await?;
         let cache_directory = cache_workspace_root.path().to_path_buf();
@@ -893,7 +921,14 @@ impl AppHandle {
         let final_workspace_path = WorkspacePath::parse(&final_name)?;
         let final_path = cache_directory.join(&final_name);
 
-        if film_preview_cached_path(&cache_directory, &key).is_some() {
+        let cache_dir_for_check = cache_directory.clone();
+        let key_for_check = key.clone();
+        let is_cached = tokio::task::spawn_blocking(move || {
+            film_preview_cached_path(&cache_dir_for_check, &key_for_check).is_some()
+        })
+        .await
+        .map_err(|_| app_error("media.render_failed"))?;
+        if is_cached {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
             }
@@ -934,10 +969,20 @@ impl AppHandle {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
             }
-            let Some(path) = film_preview_cached_path(&cache_directory, &key) else {
+            let cache_dir_for_path = cache_directory.clone();
+            let key_for_path = key.clone();
+            let Some(path) = tokio::task::spawn_blocking(move || {
+                film_preview_cached_path(&cache_dir_for_path, &key_for_path)
+            })
+            .await
+            .map_err(|_| app_error("media.render_failed"))?
+            else {
                 return Err(app_error("media.render_failed"));
             };
-            mark_film_preview_used(&path);
+            let path_for_touch = path.clone();
+            tokio::task::spawn_blocking(move || mark_film_preview_used(&path_for_touch))
+                .await
+                .map_err(|_| app_error("media.render_failed"))?;
             return Ok(match resolved {
                 Some(resolved) => {
                     cached_film_preview_result(path, &effective_durations(&resolved), &progress)

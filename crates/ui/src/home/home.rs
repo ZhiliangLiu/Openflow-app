@@ -833,8 +833,23 @@ impl HomeView {
         cx.spawn_in(window, async move |this, cx| {
             let read = handle.read_project_file(&workspace_path).await;
             let text = match read {
-                Ok(bytes) => String::from_utf8(bytes).ok(),
-                Err(_) => None,
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => Some(text),
+                    Err(error) => {
+                        logging::warn!(
+                            reason = %error,
+                            "home text attachment was not valid utf-8"
+                        );
+                        None
+                    }
+                },
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "home text attachment read failed"
+                    );
+                    None
+                }
             };
             if let Err(error) = this.update_in(cx, |view, window, cx| {
                 if view.project_generation != generation || view.current_directory(cx) != project {

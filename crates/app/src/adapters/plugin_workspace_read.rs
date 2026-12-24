@@ -161,30 +161,49 @@ fn pattern_matches_path(pattern: &str, path_segments: &[&str]) -> bool {
 }
 
 fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((&"**", rest)) => (0..=path.len()).any(|skip| match_segments(rest, &path[skip..])),
-        Some((first, rest)) => path.split_first().is_some_and(|(segment, tail)| {
-            glob_match(first, segment) && match_segments(rest, tail)
-        }),
+    let mut visited = vec![vec![false; path.len() + 1]; pattern.len() + 1];
+    let mut stack = vec![(0usize, 0usize)];
+    visited[0][0] = true;
+    while let Some((pattern_index, path_index)) = stack.pop() {
+        if pattern_index == pattern.len() {
+            if path_index == path.len() {
+                return true;
+            }
+            continue;
+        }
+        if pattern[pattern_index] == "**" {
+            for skip in path_index..=path.len() {
+                if !visited[pattern_index + 1][skip] {
+                    visited[pattern_index + 1][skip] = true;
+                    stack.push((pattern_index + 1, skip));
+                }
+            }
+        } else if path_index < path.len()
+            && glob_match(pattern[pattern_index], path[path_index])
+            && !visited[pattern_index + 1][path_index + 1]
+        {
+            visited[pattern_index + 1][path_index + 1] = true;
+            stack.push((pattern_index + 1, path_index + 1));
+        }
     }
+    false
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
-    let pattern = pattern.as_bytes();
-    let text = text.as_bytes();
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
     let mut pattern_index = 0;
     let mut text_index = 0;
     let mut star_pattern = None;
     let mut star_text = 0;
     while text_index < text.len() {
         if pattern_index < pattern.len()
-            && (pattern[pattern_index] == b'?'
+            && (pattern[pattern_index] == '?'
                 || pattern[pattern_index].eq_ignore_ascii_case(&text[text_index]))
         {
             pattern_index += 1;
             text_index += 1;
-        } else if pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+        } else if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
             star_pattern = Some(pattern_index);
             pattern_index += 1;
             star_text = text_index;
@@ -196,7 +215,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+    while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
         pattern_index += 1;
     }
     pattern_index == pattern.len()
@@ -551,5 +570,36 @@ mod tests {
         let directory =
             read(root, &empty, &[], "linkdir/nested.txt", 0, 1024).expect_err("dir symlink");
         assert_eq!(directory.code(), PluginErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn glob_match_treats_question_mark_as_single_unicode_scalar() {
+        assert!(glob_match("a?c", "a中c"));
+        assert!(glob_match("文档?.md", "文档甲.md"));
+        assert!(!glob_match("a?c", "a中文c"));
+        assert!(!glob_match("a???c", "a中c"));
+    }
+
+    #[test]
+    fn match_segments_handles_multiple_double_stars_without_exponential_backtracking() {
+        let pattern = vec![
+            "**",
+            "**",
+            "**",
+            "**",
+            "**",
+            "**",
+            "**",
+            "**",
+            "**",
+            "**",
+            "missing.rs",
+        ];
+        let path = vec![
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p",
+        ];
+        assert!(!match_segments(&pattern, &path));
+        let matching_pattern = vec!["**", "c", "**", "h", "**", "p"];
+        assert!(match_segments(&matching_pattern, &path));
     }
 }

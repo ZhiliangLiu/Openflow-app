@@ -3,6 +3,7 @@ use std::path::Path;
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
 
+use crate::project_library::{canonical_project_directory, registered_project_directory};
 use crate::tasks::TaskDescriptor;
 use crate::*;
 
@@ -116,11 +117,12 @@ impl AppHandle {
     }
 
     fn last_opened_ms(&self, directory: &Path) -> Option<u64> {
+        let canonical = canonical_project_directory(directory);
         self.0.registry.as_ref().and_then(|registry| {
             registry.recent().ok().and_then(|entries| {
                 entries
                     .into_iter()
-                    .find(|entry| entry.directory() == directory)
+                    .find(|entry| entry.directory() == canonical || entry.directory() == directory)
                     .map(|entry| entry.last_opened_at())
             })
         })
@@ -160,6 +162,11 @@ impl AppHandle {
             }
             return self.rename_registry_only(&root, directory, name).await;
         }
+        let registry = self
+            .0
+            .registry
+            .as_ref()
+            .ok_or_else(|| app_error("app.settings_unavailable"))?;
         let active = {
             let state = self.state();
             state
@@ -174,11 +181,6 @@ impl AppHandle {
             self.rename_registered_project_manifest(&root, &workspace, name)
                 .await?
         };
-        let registry = self
-            .0
-            .registry
-            .as_ref()
-            .ok_or_else(|| app_error("app.settings_unavailable"))?;
         let entry = match registry.rename(directory, manifest.name()).await {
             Ok(entry) => entry,
             Err(WorkspaceError::Conflict) => {
@@ -268,8 +270,8 @@ impl AppHandle {
                 &entry,
             )
             .await?;
-        drop(lease);
         let (manifest, _) = crate::semantic::read_manifest(workspace).await?;
+        drop(lease);
         Ok(manifest)
     }
 
@@ -333,13 +335,13 @@ impl AppHandle {
                 )
             })
         };
-        let registered = self.0.registry.as_ref().is_some_and(|registry| {
-            registry
-                .recent()
-                .map(|entries| entries.iter().any(|entry| entry.directory() == directory))
-                .unwrap_or(false)
-        });
-        let current = current.filter(|(_, path, _)| path == directory);
+        let registered = self
+            .0
+            .registry
+            .as_ref()
+            .is_some_and(|registry| registered_project_directory(registry, directory).is_ok());
+        let canonical = canonical_project_directory(directory);
+        let current = current.filter(|(_, path, _)| path == directory || *path == canonical);
         let is_current = current.is_some();
         if !registered && !is_current {
             return Err(app_error("app.not_found"));

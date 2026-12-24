@@ -1168,7 +1168,13 @@ impl AssembleFilmPanel {
                 Ok(path) => {
                     resolve_source_path(Some(&app_handle), &MediaSource::ProjectFile(path)).await
                 }
-                Err(_) => None,
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "assemble film preview clip path rejected"
+                    );
+                    None
+                }
             };
             let Some(path) = path else {
                 let updated = this.update(cx, |panel, cx| {

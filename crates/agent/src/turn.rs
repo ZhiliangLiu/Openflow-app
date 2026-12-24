@@ -1167,10 +1167,15 @@ impl RuntimeInner {
                 }
             }
         }
-        if turn.reason.is_none()
-            || (matches!(turn.reason, Some(providers::FinishReason::ToolCalls))
-                && !turn.all_calls_complete())
-        {
+        let incomplete_turn = match turn.reason {
+            Some(providers::FinishReason::ToolCalls) => !turn.all_calls_complete(),
+            Some(providers::FinishReason::Stop) => {
+                !turn.calls.is_empty() && !turn.all_calls_complete()
+            }
+            None => true,
+            _ => false,
+        };
+        if incomplete_turn {
             return ConsumeOutcome::Failed {
                 error: AgentError::Provider(providers::ProviderError::bad_response(
                     "incomplete text stream",

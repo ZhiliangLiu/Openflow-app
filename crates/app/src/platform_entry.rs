@@ -470,7 +470,7 @@ impl AppHandle {
                             Err(error) => return Err(error.into()),
                         };
                         if !exists {
-                            workspace.create_directory(&parent).await?;
+                            create_directory_retrying_busy(&workspace, &parent).await?;
                         }
                     }
                     WriteMode::CreateNew
@@ -1024,6 +1024,25 @@ impl AppHandle {
             Ok(())
         })
         .await
+    }
+}
+
+const BUSY_RETRY_LIMIT: usize = 12;
+const BUSY_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+async fn create_directory_retrying_busy(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<(), WorkspaceError> {
+    let mut attempts = 0;
+    loop {
+        match workspace.create_directory(path).await {
+            Err(WorkspaceError::Busy) if attempts < BUSY_RETRY_LIMIT => {
+                attempts += 1;
+                tokio::time::sleep(BUSY_RETRY_DELAY).await;
+            }
+            result => return result,
+        }
     }
 }
 

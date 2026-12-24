@@ -4249,10 +4249,13 @@ async fn connect_validated_browser_egress(
     {
         return Err(ConnectorError::permission_denied());
     }
-    let resolved: Vec<SocketAddr> = lookup_host((trimmed, port))
-        .await
-        .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?
-        .collect();
+    let deadline = Instant::now() + EGRESS_PROXY_CONNECT_TIMEOUT;
+    let resolved: Vec<SocketAddr> =
+        tokio::time::timeout(EGRESS_PROXY_CONNECT_TIMEOUT, lookup_host((trimmed, port)))
+            .await
+            .map_err(|_| ConnectorError::timeout())?
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?
+            .collect();
     if resolved.is_empty() {
         return Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed));
     }
@@ -4262,12 +4265,25 @@ async fn connect_validated_browser_egress(
     {
         return Err(ConnectorError::permission_denied());
     }
-    for addr in resolved {
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(EGRESS_PROXY_CONNECT_TIMEOUT, TcpStream::connect(addr)).await
-        {
-            return Ok(stream);
+    connect_before_deadline(&resolved, deadline).await
+}
+
+pub(crate) async fn connect_before_deadline(
+    addresses: &[SocketAddr],
+    deadline: Instant,
+) -> Result<TcpStream, ConnectorError> {
+    let mut timed_out = false;
+    for (index, address) in addresses.iter().enumerate() {
+        let attempts_left = u32::try_from(addresses.len() - index).unwrap_or(u32::MAX);
+        let budget = deadline.saturating_duration_since(Instant::now()) / attempts_left;
+        match tokio::time::timeout(budget, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(_)) => {}
+            Err(_) => timed_out = true,
         }
+    }
+    if timed_out {
+        return Err(ConnectorError::timeout());
     }
     Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed))
 }
@@ -7820,5 +7836,34 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
         client.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_unresponsive_address_leaves_time_for_the_next_one() {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        let full = socket.listen(1).expect("listen");
+        let unresponsive = full.local_addr().expect("address");
+        let mut queued = Vec::new();
+        while let Ok(stream) =
+            tokio::time::timeout(Duration::from_millis(200), TcpStream::connect(unresponsive)).await
+        {
+            queued.push(stream.expect("queued connection"));
+            assert!(queued.len() < 16, "the backlog never filled");
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let reachable = listener.local_addr().expect("address");
+        let stream = connect_before_deadline(
+            &[unresponsive, reachable],
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .expect("connect to the reachable address");
+        assert_eq!(stream.peer_addr().expect("peer"), reachable);
     }
 }

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use chrono::DateTime;
 use chrono::SecondsFormat;
@@ -116,7 +117,9 @@ impl TrashEntry {
     }
 
     pub fn expires_at(&self) -> DateTime<Utc> {
-        self.removed_at + TimeDelta::days(TRASH_RETENTION_DAYS)
+        self.removed_at
+            .checked_add_signed(TimeDelta::days(TRASH_RETENTION_DAYS))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC)
     }
 
     pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
@@ -487,6 +490,7 @@ fn entry_from_record(id: TrashId, record: TrashEntryRecord) -> Option<TrashEntry
     let removed_at = DateTime::parse_from_rfc3339(&record.removed_at)
         .ok()?
         .with_timezone(&Utc);
+    removed_at.checked_add_signed(TimeDelta::days(TRASH_RETENTION_DAYS))?;
     Some(TrashEntry {
         id,
         original_path,
@@ -1244,13 +1248,7 @@ impl AppHandle {
                 Some(update.revision),
             )),
             Ok(None) => {}
-            Err(error) => {
-                logging::warn!(
-                    target = %stored.entry.id().as_str(),
-                    error.code = %error.code(),
-                    "app.semantic_task_record_skipped"
-                );
-            }
+            Err(error) => return Err(error),
         }
         let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
         let receipt = self.commit_locked(transaction, cancel.clone()).await?;
@@ -1705,7 +1703,11 @@ pub(crate) async fn stage_paths_trash(
         created_trash_entries: Vec::new(),
     };
     let mut prepared = Vec::new();
+    let mut seen = HashSet::new();
     for path in paths {
+        if !seen.insert(path) {
+            continue;
+        }
         let digest = match workspace.digest_file_checked(path, None, cancel).await {
             Ok(digest) => digest,
             Err(WorkspaceError::NotFound) => continue,
@@ -1792,7 +1794,11 @@ pub(crate) async fn stage_entity_media_trash(
         created_trash_entries: Vec::new(),
     };
     let mut prepared = Vec::new();
+    let mut seen = HashSet::new();
     for path in media_paths {
+        if !seen.insert(path) {
+            continue;
+        }
         if is_referenced(path, &references, &active_inputs) {
             staging.retained_files.push(path.clone());
             continue;

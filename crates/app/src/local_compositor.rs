@@ -430,13 +430,19 @@ fn resolve_font_cached(
     lookup_family: &impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     let key = (settings_font.map(str::to_owned), family.map(str::to_owned));
-    if let Some(path) = cache
+    let cached = cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(&key)
-        .cloned()
-    {
-        return Some(path);
+        .cloned();
+    if let Some(path) = cached {
+        if exists(&path) {
+            return Some(path);
+        }
+        cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&key);
     }
     let resolved = resolve_font_with(
         settings_font,
@@ -1252,8 +1258,20 @@ impl MediaProviderPlugin for LocalCompositorProvider {
                 ffmpeg.ok_or_else(|| TitleCardError::CapabilityUnavailable.into_provider())?;
             let background = decode_background_image(video.first_frame.as_ref())
                 .map_err(TitleCardError::into_provider)?;
-            let spec = title_card_spec_from_request(&video, None, font_setting.as_deref(), &ffmpeg)
-                .map_err(TitleCardError::into_provider)?;
+            let spec = {
+                let video = video.clone();
+                let font_setting = font_setting.clone();
+                let ffmpeg = ffmpeg.clone();
+                tokio::task::spawn_blocking(move || {
+                    title_card_spec_from_request(&video, None, font_setting.as_deref(), &ffmpeg)
+                })
+                .await
+                .map_err(|_| {
+                    TitleCardError::RenderFailed("title card font probe failed".to_owned())
+                        .into_provider()
+                })?
+                .map_err(TitleCardError::into_provider)?
+            };
             let data_root = WorkspaceRoot::open(&data_directory).await.map_err(|_| {
                 TitleCardError::RenderFailed("title card data directory is unavailable".to_owned())
                     .into_provider()
@@ -1396,9 +1414,17 @@ impl AppHandle {
         let settings_font = title_card_font_setting(&settings);
         let background = decode_background_image(video.first_frame.as_ref())
             .map_err(TitleCardError::into_app)?;
-        let mut spec =
-            title_card_spec_from_request(&video, None, settings_font.as_deref(), &ffmpeg)
-                .map_err(TitleCardError::into_app)?;
+        let mut spec = {
+            let video = video.clone();
+            let settings_font = settings_font.clone();
+            let ffmpeg = ffmpeg.clone();
+            tokio::task::spawn_blocking(move || {
+                title_card_spec_from_request(&video, None, settings_font.as_deref(), &ffmpeg)
+            })
+            .await
+            .map_err(|_| app_error("media.render_failed"))?
+            .map_err(TitleCardError::into_app)?
+        };
         let clamp_time = clamped_preview_time(at_seconds, &spec);
         let first_source = prepared.render_inputs().media_sources().first();
         let (_, project_root) = self.current_project()?;
@@ -1455,11 +1481,18 @@ impl AppHandle {
         }
         let draw_text = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
         if draw_text {
-            let (path, cleanup) = stage_text_file(&preview_workspace, &directory, &spec.text)
-                .await
-                .map_err(TitleCardError::into_app)?;
-            spec.text_file = Some(path);
-            staged_paths.push(cleanup);
+            match stage_text_file(&preview_workspace, &directory, &spec.text).await {
+                Ok((path, cleanup)) => {
+                    spec.text_file = Some(path);
+                    staged_paths.push(cleanup);
+                }
+                Err(error) => {
+                    for relative in &staged_paths {
+                        discard_preview_file(&preview_workspace, relative).await;
+                    }
+                    return Err(error.into_app());
+                }
+            }
         }
         let temp_name = format!(".tmp-{}.png", Uuid::new_v4().simple());
         let temp_relative =
@@ -2040,6 +2073,35 @@ mod tests {
         assert_eq!(
             windows_default,
             Some(windows.join("Fonts").join("msyh.ttc"))
+        );
+    }
+
+    #[test]
+    fn resolve_font_cached_evicts_dead_cached_path() {
+        let cache = Mutex::new(HashMap::new());
+        let key = (Some("/system/setting.ttf".to_owned()), None);
+        cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key.clone(), PathBuf::from("/system/deleted.ttf"));
+        let windows = PathBuf::from(r"C:\Windows");
+        let resolved = resolve_font_cached(
+            &cache,
+            Some("/system/setting.ttf"),
+            None,
+            FontPlatform::Linux,
+            Some(&windows),
+            &|path| path == Path::new("/system/setting.ttf"),
+            &|_| None,
+        );
+        assert_eq!(resolved, Some(PathBuf::from("/system/setting.ttf")));
+        assert_eq!(
+            cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&key)
+                .cloned(),
+            Some(PathBuf::from("/system/setting.ttf"))
         );
     }
 }

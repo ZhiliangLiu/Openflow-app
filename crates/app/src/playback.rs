@@ -155,7 +155,10 @@ async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, A
     let workspace = workspace::Workspace::new(workspace_root);
     let mut removed = 0;
     for name in stale {
-        let key = name.trim_end_matches(CACHE_FILE_SUFFIX);
+        let Some(key) = name.strip_suffix(CACHE_FILE_SUFFIX) else {
+            logging::warn!("app.playback_cache_entry_outside_the_cache_directory_ignored");
+            continue;
+        };
         if cache_entry_path(&root, key).is_err() {
             logging::warn!("app.playback_cache_entry_outside_the_cache_directory_ignored");
             continue;
@@ -207,7 +210,9 @@ fn cache_file_name(key: &str) -> Result<String, AppError> {
 fn cache_evictions(entries: &[(String, u64, u64)], budget: u64) -> Vec<String> {
     let mut ordered = entries.to_vec();
     ordered.sort_by_key(|(_, _, modified)| *modified);
-    let mut total: u64 = ordered.iter().map(|(_, size, _)| *size).sum();
+    let mut total: u64 = ordered
+        .iter()
+        .fold(0u64, |acc, (_, size, _)| acc.saturating_add(*size));
     let mut stale = Vec::new();
     for (name, size, _) in ordered {
         if total <= budget {

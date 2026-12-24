@@ -651,7 +651,7 @@ impl RenderOnce for HoldToConfirmButton {
                     })
                     .on_mouse_exit(move |_, window, cx| {
                         ignore_dropped(exit.update(cx, |state, cx| {
-                            interrupt_hold(state, window, cx);
+                            release_source(state, HoldSource::LeftMouse, window, cx);
                         }));
                     })
                     .on_key_down(move |event, window, cx| {

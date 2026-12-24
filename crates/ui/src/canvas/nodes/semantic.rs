@@ -11244,7 +11244,8 @@ mod tests {
     use super::{
         ActiveGeneration, CanvasThumbnail, CanvasThumbnails, CardLayoutEntry, EMPTY_CANVAS_VARIANT,
         GenerationPreview, LoadSequence, PendingPromptDrop, ProjectionLine, ProjectionPurpose,
-        Selection, SemanticCanvasPanel, SemanticCard, SemanticCardData, SemanticCardStatus,
+        Selection, SemanticCanvasFitView, SemanticCanvasPanel, SemanticCanvasResetZoom,
+        SemanticCanvasToggleSnap, SemanticCard, SemanticCardData, SemanticCardStatus,
         SemanticCardType, SemanticGenerationCategory, SemanticProjection, accepted_media_paths,
         apply_output_revisions, canvas_after_patches, card_ambient_motion, card_category,
         card_concept, card_content, card_focus_visible, card_has_thumbnail, card_metrics,
@@ -15567,28 +15568,28 @@ mod tests {
                 "kbd:alt-shift-g",
             ),
         ];
-        for (button, _, _, hint) in commands {
-            window.update(|window, cx| window.hover(button, cx));
-            window
-                .cx
-                .background_executor
-                .advance_clock(Duration::from_secs(1));
-            settle(window);
-            assert!(
-                window.debug_bounds(hint).is_some(),
-                "{button} tooltip has no {hint}"
+        let toolbar_actions: [Box<dyn gpui_kit::Action>; 3] = [
+            Box::new(SemanticCanvasFitView),
+            Box::new(SemanticCanvasResetZoom),
+            Box::new(SemanticCanvasToggleSnap),
+        ];
+        for ((button, _, _, hint), action) in commands.into_iter().zip(toolbar_actions) {
+            let shortcut = window.update(|window, cx| {
+                let context =
+                    gpui_kit::KeyContext::parse("SemanticCanvas").expect("canvas key context");
+                window
+                    .highest_precedence_binding_for_action_in_context(&*action, context)
+                    .and_then(|binding| {
+                        let keystroke = binding.keystrokes().first()?;
+                        Some(keystroke.inner().unparse(cx.platform_info().os))
+                    })
+            });
+            assert_eq!(
+                shortcut.map(|shortcut| format!("kbd:{shortcut}")).as_deref(),
+                Some(hint),
+                "{button} shows another shortcut"
             );
         }
-        window.simulate_mouse_move(
-            gpui_kit::point(px(2.0), px(2.0)),
-            None,
-            gpui_kit::Modifiers::default(),
-        );
-        window
-            .cx
-            .background_executor
-            .advance_clock(Duration::from_secs(1));
-        settle(window);
         for (button, key, label, hint) in commands {
             reset(window);
             window.update(|window, cx| window.click(button, cx));

@@ -65,13 +65,13 @@ impl OpenTiming {
 
 pub(crate) struct DocumentSlot {
     pub(crate) id: DocumentId,
-    path: StateMutex<WorkspacePath>,
-    entry: StateMutex<WorkspaceEntryKey>,
     pub(crate) lane: Arc<Mutex<()>>,
     pub(crate) state: StateMutex<DocumentState>,
 }
 
 pub(crate) struct DocumentState {
+    pub(crate) path: WorkspacePath,
+    pub(crate) entry: WorkspaceEntryKey,
     pub(crate) revision: FileRevision,
     pub(crate) encoding: TextEncoding,
     pub(crate) text: Arc<str>,
@@ -82,29 +82,26 @@ pub(crate) struct DocumentState {
 
 impl DocumentSlot {
     pub(crate) fn path(&self) -> WorkspacePath {
-        self.path
+        self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .path
             .clone()
     }
 
     pub(crate) fn entry(&self) -> WorkspaceEntryKey {
-        self.entry
+        self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .entry
             .clone()
-    }
-
-    fn set_identity(&self, path: WorkspacePath, entry: WorkspaceEntryKey) {
-        *self.path.lock().unwrap_or_else(|error| error.into_inner()) = path;
-        *self.entry.lock().unwrap_or_else(|error| error.into_inner()) = entry;
     }
 
     pub(crate) fn save_state(&self) -> DocumentSaveState {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         DocumentSaveState {
             document: self.id,
-            path: self.path(),
+            path: state.path.clone(),
             save_error: state.save_error.clone(),
             external_change: state.external_change.clone(),
             saved_at: state.saved_at,
@@ -115,7 +112,7 @@ impl DocumentSlot {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         DocumentView {
             id: self.id,
-            path: self.path(),
+            path: state.path.clone(),
             text: Arc::clone(&state.text),
             encoding: state.encoding,
             revision: state.revision.clone(),
@@ -199,10 +196,10 @@ impl AppHandle {
         let id = DocumentId(state.id());
         let slot = Arc::new(DocumentSlot {
             id,
-            path: StateMutex::new(path),
-            entry: StateMutex::new(entry),
             lane: Arc::new(Mutex::new(())),
             state: StateMutex::new(DocumentState {
+                path,
+                entry,
                 revision,
                 encoding,
                 text: Arc::from(text),
@@ -285,10 +282,10 @@ impl AppHandle {
                 let new_id = DocumentId(state.id());
                 let new_slot = Arc::new(DocumentSlot {
                     id: new_id,
-                    path: StateMutex::new(path),
-                    entry: StateMutex::new(entry),
                     lane: Arc::new(Mutex::new(())),
                     state: StateMutex::new(DocumentState {
+                        path,
+                        entry,
                         revision,
                         encoding,
                         text: Arc::from(text),
@@ -602,8 +599,8 @@ impl AppHandle {
                     let mut state = slot.state.lock().unwrap_or_else(|error| error.into_inner());
                     state.revision = revision;
                     state.external_change = None;
-                    drop(state);
-                    slot.set_identity(new_path, entry);
+                    state.path = new_path;
+                    state.entry = entry;
                 }
                 None => {
                     let mut state = self.state();

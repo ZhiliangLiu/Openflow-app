@@ -335,10 +335,10 @@ impl AppTheme {
             ResolvedMode::Light => palette.light.clone(),
             ResolvedMode::Dark => palette.dark.clone(),
         };
+        derive_surface_hierarchy(&mut colors, mode);
         if let Some(override_color) = accent_override {
             apply_accent_override(&mut colors, override_color, mode);
         }
-        derive_surface_hierarchy(&mut colors, mode);
         AppTheme {
             style_theme: style,
             palette: palette.id.clone(),
@@ -1433,5 +1433,31 @@ mod tests {
         std::hint::black_box(total);
         let average = started.elapsed() / 10_000;
         assert!(average < std::time::Duration::from_micros(50));
+    }
+
+    #[test]
+    fn accent_override_meets_contrast_on_derived_surfaces() {
+        let override_colors = [
+            parse_hex_color("#ffff00").unwrap(),
+            parse_hex_color("#3b82f6").unwrap(),
+            parse_hex_color("#101010").unwrap(),
+            parse_hex_color("#f43f5e").unwrap(),
+        ];
+        for palette_id in ["graphite", "paper", "tide"] {
+            let palette = palette_by_id(palette_id);
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                for accent in override_colors {
+                    let theme =
+                        AppTheme::resolve(StyleTheme::Precision, &palette, mode, Some(accent));
+                    assert!(
+                        contrast_ratio(theme.colors.accent.text, theme.colors.surface.panel) >= 4.5
+                    );
+                    assert!(
+                        contrast_ratio(theme.colors.accent.text, theme.colors.surface.sunken)
+                            >= 4.5
+                    );
+                }
+            }
+        }
     }
 }

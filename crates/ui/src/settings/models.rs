@@ -5884,7 +5884,14 @@ mod tests {
             assert!(window.has_active_dialog(cx), "delete confirmation is open");
             window.click("text-provider-delete-primary", cx);
         });
-        pump(&runtime, window, 40);
+        wait_until(&runtime, window, |window| {
+            window.update(|_, cx| {
+                page.read(cx)
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.providers().is_empty())
+            })
+        });
         let stored = runtime
             .block_on(handle.text_provider_settings())
             .expect("text providers");

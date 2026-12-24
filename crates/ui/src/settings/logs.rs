@@ -1228,7 +1228,17 @@ impl LogsDiagnosticsPage {
                             page.unavailable = false;
                             page.query_failed = false;
                             page.has_any_logs = has_any_logs;
-                            page.summary = summary_result.ok();
+                            page.summary = match summary_result {
+                                Ok(summary) => Some(summary),
+                                Err(error) => {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        action = "logs.summary",
+                                        "ui.logs_summary_failed"
+                                    );
+                                    None
+                                }
+                            };
                             table.update(cx, |state, cx| {
                                 state.delegate_mut().set_page(
                                     result.records().to_vec(),

@@ -1436,6 +1436,11 @@ async fn resolve_and_pin_client(
             "media download url resolved to a private, link-local or loopback address",
         )));
     }
+    if url.scheme() == "http" && resolved.iter().any(|addr| !is_loopback_ip(addr.ip())) {
+        return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+            "plain http media download url must resolve only to loopback addresses",
+        )));
+    }
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(30))

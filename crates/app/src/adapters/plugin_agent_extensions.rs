@@ -2123,7 +2123,13 @@ async fn after_assistant_with_runtime(
                 });
             }
             Ok(plugins::ReplyDecision::Continue) => {}
-            Err(_) => {}
+            Err(error) => {
+                logging::debug!(
+                    plugin = snapshot.plugin_id.as_str(),
+                    error.code = error.code().as_str(),
+                    "app.assistant_after_reply_failed"
+                );
+            }
         }
     }
     contexts

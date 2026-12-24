@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -562,6 +563,7 @@ pub(crate) struct UndoStack {
     undo_bytes: usize,
     redo_bytes: usize,
     pending: HashMap<AgentTurnKey, PendingTurn>,
+    pending_order: VecDeque<AgentTurnKey>,
     pending_bytes: usize,
     sealed: HashSet<AgentTurnKey>,
 }
@@ -591,7 +593,11 @@ impl UndoStack {
             return;
         }
         let size = files.iter().map(file_byte_size).sum::<usize>();
+        let is_new = !self.pending.contains_key(turn);
         let entry = self.pending.entry(turn.clone()).or_default();
+        if is_new {
+            self.pending_order.push_back(turn.clone());
+        }
         entry.bytes = entry.bytes.saturating_add(size);
         entry.segments.push(files);
         self.pending_bytes = self.pending_bytes.saturating_add(size);
@@ -600,7 +606,7 @@ impl UndoStack {
 
     fn trim_pending(&mut self) {
         while self.pending_bytes > MAXIMUM_UNDO_BYTES {
-            let Some(oldest) = self.pending.keys().next().cloned() else {
+            let Some(oldest) = self.pending_order.pop_front() else {
                 break;
             };
             if let Some(removed) = self.pending.remove(&oldest) {
@@ -618,6 +624,7 @@ impl UndoStack {
         if !self.sealed.insert(turn.clone()) {
             return false;
         }
+        self.pending_order.retain(|key| key != turn);
         let Some(pending) = self.pending.remove(turn) else {
             return false;
         };
@@ -1457,11 +1464,7 @@ impl WorkingSet {
         self.load(&to).await?;
         let source = self.file(&from)?.current.clone();
         let destination = self.file(&to)?.current.clone();
-        let expected_revision = if redo {
-            file.before_revision.as_ref()
-        } else {
-            file.after_revision.as_ref()
-        };
+        let expected_revision = file.after_revision.as_ref();
         let bytes = match file.after.as_ref() {
             Some(bytes) => {
                 if source.is_none()
@@ -3311,6 +3314,36 @@ mod tests {
         stack.append_agent_step(&turn, vec![file(5)]);
         let step = stack.peek_undo().expect("step");
         assert_eq!(step.segments.len(), 2);
+    }
+
+    #[test]
+    fn pending_agent_turns_over_the_memory_budget_drop_the_oldest_first() {
+        let bytes: Arc<[u8]> = Arc::from(vec![0_u8; MAXIMUM_UNDO_BYTES / 4 + 1]);
+        let turns = (0..8)
+            .map(|index| AgentTurnKey::new(RunId::new(), format!("message-{index}")))
+            .collect::<Vec<_>>();
+        let mut stack = UndoStack::default();
+        for turn in &turns {
+            stack.append_agent_step(
+                turn,
+                vec![StepFile {
+                    path: WorkspacePath::parse("docs/large.md").expect("path"),
+                    before: None,
+                    before_revision: None,
+                    after: Some(Arc::clone(&bytes)),
+                    after_revision: None,
+                    moved_from: None,
+                }],
+            );
+        }
+        let recorded = turns
+            .iter()
+            .map(|turn| stack.finish_agent_turn(turn))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recorded,
+            [false, false, false, false, false, true, true, true]
+        );
     }
 
     #[tokio::test]

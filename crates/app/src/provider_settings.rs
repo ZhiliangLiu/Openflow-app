@@ -796,10 +796,17 @@ fn text_provider_settings_from(
         .into_iter()
         .filter_map(|value| {
             let (config, _) = provider_config_from_value(&value).ok()?;
-            let has_api_key = resolve_api_key(handle, &value)
-                .ok()
-                .flatten()
-                .is_some_and(|secret| !secret.expose().is_empty());
+            let has_api_key = match resolve_api_key(handle, &value) {
+                Ok(Some(secret)) => !secret.expose().is_empty(),
+                Ok(None) => false,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "app.provider_api_key_lookup_failed"
+                    );
+                    false
+                }
+            };
             Some(TextProviderEntry {
                 config,
                 has_api_key,
@@ -976,10 +983,17 @@ fn media_provider_entry(
         .and_then(|source| source.get("kind"))
         .and_then(Value::as_str)
         == Some("plugin");
-    let has_api_key = resolve_api_key(app, &Value::Object(settings.clone()))
-        .ok()
-        .flatten()
-        .is_some_and(|secret| !secret.expose().is_empty());
+    let has_api_key = match resolve_api_key(app, &Value::Object(settings.clone())) {
+        Ok(Some(secret)) => !secret.expose().is_empty(),
+        Ok(None) => false,
+        Err(error) => {
+            logging::warn!(
+                error.code = %error.code(),
+                "app.provider_api_key_lookup_failed"
+            );
+            false
+        }
+    };
     let filtered = settings
         .iter()
         .filter(|(key, _)| {
@@ -1273,8 +1287,7 @@ fn reminder_from(value: Option<&Map<String, Value>>) -> CostReminder {
 
 fn provider_value(config: &ProviderConfig, api_key_ref: Option<&str>) -> Value {
     let mut object = config.extra.clone();
-    object.remove("apiKey");
-    object.remove("api_key");
+    object.retain(|key, _| !is_secret_key(key));
     object.insert("id".to_owned(), Value::String(config.id.clone()));
     object.insert("label".to_owned(), Value::String(config.label.clone()));
     object.insert(

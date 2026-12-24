@@ -62,11 +62,9 @@ impl AppHandle {
         &self,
         cancellable: bool,
     ) -> Result<InFlightOperation, AppError> {
-        let project = {
-            let state = self.state();
-            state.available()?;
-            state.project()?.id
-        };
+        let state = self.state();
+        state.available()?;
+        let project = state.project()?.id;
         let app = self.operation_key();
         let id = NEXT_OPERATION.fetch_add(1, Ordering::Relaxed);
         let entry = Arc::new(OperationEntry {

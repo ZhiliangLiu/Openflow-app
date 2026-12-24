@@ -245,6 +245,9 @@ impl CredentialStore for FileCredentialStore {
 }
 
 fn ensure_private_parent(parent: &Path) -> Result<(), AppError> {
+    if parent.as_os_str().is_empty() {
+        return Ok(());
+    }
     fs::create_dir_all(parent).map_err(credentials_error)?;
     #[cfg(unix)]
     {

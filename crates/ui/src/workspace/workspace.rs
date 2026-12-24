@@ -1135,8 +1135,18 @@ impl WorkspaceShell {
                 };
                 let mut candidates = Vec::new();
                 while let Some(directory) = queue.pop() {
-                    let Ok(entries) = handle.list_project_entries(&directory).await else {
-                        continue;
+                    let entries = match handle.list_project_entries(&directory).await {
+                        Ok(entries) => entries,
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "workspace canvas discovery failed to list directory"
+                            );
+                            if load_error.is_none() {
+                                load_error = Some(error);
+                            }
+                            continue;
+                        }
                     };
                     for entry in entries {
                         if entry.is_directory() {

@@ -1360,7 +1360,13 @@ impl ConnectorsPage {
                                     logging::warn!(
                                         action = "connectors.test",
                                         "unexpected test result"
-                                    )
+                                    );
+                                    page.test_success = None;
+                                    page.test_error = Some((
+                                        host_id.clone(),
+                                        t!("error.connectors.protocol_error").into_owned().into(),
+                                    ));
+                                    page.test_rejection = page.test_rejection.saturating_add(1);
                                 }
                                 Err(error) => {
                                     page.test_error = Some((

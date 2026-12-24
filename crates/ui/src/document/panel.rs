@@ -70,7 +70,7 @@ fn compact_modes_width(style: &StyleTokens) -> Pixels {
 }
 
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
-const LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES: usize = 512 * 1024;
+const LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES: usize = 524_288;
 
 fn is_large_document_bytes(byte_len: usize) -> bool {
     byte_len > LARGE_DOCUMENT_RICH_TEXT_LIMIT_BYTES

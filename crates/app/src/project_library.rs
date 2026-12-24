@@ -852,7 +852,7 @@ impl AppHandle {
             };
             let writable = match tokio::fs::metadata(&directory).await {
                 Ok(metadata) => !metadata.permissions().readonly(),
-                Err(_) => true,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
             };
             Ok(ProjectDirectoryStatus::new(exists, empty, writable))
         })
@@ -860,7 +860,7 @@ impl AppHandle {
     }
 }
 
-fn registered_project_directory(
+pub(crate) fn registered_project_directory(
     registry: &ProjectRegistry,
     directory: &Path,
 ) -> Result<PathBuf, AppError> {
@@ -873,7 +873,7 @@ fn registered_project_directory(
         .ok_or_else(|| app_error("app.project_not_registered"))
 }
 
-fn canonical_project_directory(path: &Path) -> PathBuf {
+pub(crate) fn canonical_project_directory(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
     }

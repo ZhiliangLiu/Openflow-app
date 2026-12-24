@@ -1,5 +1,7 @@
+use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -422,9 +424,16 @@ impl TemporaryTextFile {
     fn create(contents: &str) -> Result<Self, MediaProbeError> {
         for _ in 0..16 {
             let sequence = TITLE_CARD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let mut first = RandomState::new().build_hasher();
+            first.write_u32(std::process::id());
+            first.write_u64(sequence);
+            let high = first.finish();
+            let mut second = RandomState::new().build_hasher();
+            second.write_u64(high);
+            second.write_u64(sequence);
+            let low = second.finish();
             let path = std::env::temp_dir().join(format!(
-                "openflow-title-card-text-{}-{sequence}.txt",
-                std::process::id()
+                "openflow-title-card-text-{high:016x}{low:016x}.txt"
             ));
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);

@@ -623,6 +623,20 @@ impl Tool for WriteStdinTool {
                 let write_result = tokio::select! {
                     result = &mut write_task => result,
                     _ = context.cancel.cancelled() => {
+                        let sessions = self.sessions.clone();
+                        let session_id = session_id.to_owned();
+                        let run_id = context.run_id.clone();
+                        tokio::spawn(async move {
+                            if let Ok((stdin, _)) = write_task.await {
+                                let mut sessions = sessions.lock().await;
+                                if let Some(session) = sessions.get_mut(&session_id)
+                                    && session.run_id == run_id
+                                    && session.child.stdin.is_none()
+                                {
+                                    session.child.stdin = Some(stdin);
+                                }
+                            }
+                        });
                         return Err(ToolError::Cancelled);
                     }
                 };

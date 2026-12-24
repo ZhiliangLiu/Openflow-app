@@ -1102,8 +1102,15 @@ impl PromptHelpBar {
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let Ok(templates) = handle.list_templates().await else {
-                return;
+            let templates = match handle.list_templates().await {
+                Ok(templates) => templates,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "prompt help bar failed to load templates"
+                    );
+                    return;
+                }
             };
             if let Err(error) = this.update(cx, |bar, cx| {
                 if bar.generation != generation {
@@ -1123,18 +1130,22 @@ impl PromptHelpBar {
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let available = handle
-                .text_model_choices()
-                .await
-                .map(|choices| !choices.is_empty());
+            let available = match handle.text_model_choices().await {
+                Ok(choices) => !choices.is_empty(),
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "prompt help bar failed to load model availability"
+                    );
+                    return;
+                }
+            };
             if let Err(error) = this.update(cx, |bar, cx| {
                 if bar.generation != generation {
                     return;
                 }
-                if let Ok(available) = available {
-                    bar.model_available = Some(available);
-                    cx.notify();
-                }
+                bar.model_available = Some(available);
+                cx.notify();
             }) {
                 logging::warn!(reason = ?error, "prompt help bar released before models");
             }
@@ -1149,14 +1160,27 @@ impl PromptHelpBar {
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let Ok((snapshot, _stream)) = handle.subscribe_agent_session(&session).await else {
-                return;
-            };
+            let result = handle.subscribe_agent_session(&session).await;
             if let Err(error) = this.update(cx, |bar, cx| {
                 if bar.generation != generation {
                     return;
                 }
-                bar.apply_snapshot(snapshot, cx);
+                match result {
+                    Ok((snapshot, _stream)) => {
+                        bar.apply_snapshot(snapshot, cx);
+                    }
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "prompt help bar failed to refresh session"
+                        );
+                        bar.action_error = Some(SharedString::from(
+                            crate::i18n::localize_error(&error).message,
+                        ));
+                        bar.action_retry = Some(ActionRetry::Connect);
+                        cx.notify();
+                    }
+                }
             }) {
                 logging::warn!(reason = ?error, "prompt help bar released before snapshot refresh");
             }
@@ -1176,7 +1200,7 @@ impl PromptHelpBar {
         self.superseded_call_id = None;
         let proposals = app::AppHandle::prompt_proposals_from_snapshot(&snapshot, &self.node);
         self.turns = self.turns_from_snapshot(&snapshot);
-        self.active_assistant_turn = None;
+        self.active_assistant_turn = self.turns.iter().rposition(|turn| turn.streaming);
         self.snapshot = Some(snapshot);
         self.scroll_turns();
         self.apply_proposals(proposals, cx);
@@ -1206,14 +1230,26 @@ impl PromptHelpBar {
         let node = self.node.clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let Ok(proposals) = handle.prompt_help_proposals(&session, &node).await else {
-                return;
-            };
+            let result = handle.prompt_help_proposals(&session, &node).await;
             if let Err(error) = this.update(cx, |bar, cx| {
                 if bar.generation != generation {
                     return;
                 }
-                bar.apply_proposals(proposals, cx);
+                match result {
+                    Ok(proposals) => {
+                        bar.apply_proposals(proposals, cx);
+                    }
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "prompt help bar failed to refresh proposals"
+                        );
+                        bar.action_error = Some(SharedString::from(
+                            crate::i18n::localize_error(&error).message,
+                        ));
+                        cx.notify();
+                    }
+                }
             }) {
                 logging::warn!(reason = ?error, "prompt help bar released before proposals");
             }
@@ -1249,7 +1285,7 @@ impl PromptHelpBar {
                             user: false,
                             text,
                             mention_labels: Vec::new(),
-                            streaming: false,
+                            streaming: message.streaming,
                         });
                     }
                 }

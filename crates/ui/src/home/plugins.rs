@@ -114,16 +114,24 @@ impl PluginsView {
             ),
         );
         let handle = app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
-            if let Ok(entries) = handle.legacy_plugin_inventory().await
-                && let Some(this) = this.upgrade()
-            {
-                this.update(cx, |view, cx| {
-                    view.legacy = entries;
-                    cx.notify();
-                });
-            }
-        })
+        cx.spawn(
+            async move |this, cx| match handle.legacy_plugin_inventory().await {
+                Ok(entries) => {
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |view, cx| {
+                            view.legacy = entries;
+                            cx.notify();
+                        });
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "home plugins legacy inventory unavailable"
+                    );
+                }
+            },
+        )
         .detach();
         view
     }
