@@ -3,7 +3,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use logging::Secret;
@@ -3119,6 +3119,7 @@ impl ProviderAuth {
 #[derive(Clone, Debug, Default)]
 pub struct ProviderDispatch {
     started: Arc<AtomicU64>,
+    network_failed: Arc<AtomicBool>,
 }
 
 impl ProviderDispatch {
@@ -3128,6 +3129,19 @@ impl ProviderDispatch {
 
     pub fn begin(&self) {
         self.started.fetch_add(1, Ordering::Relaxed);
+        self.network_failed.store(false, Ordering::Relaxed);
+    }
+
+    pub fn retract(&self) {
+        self.started.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn record_network_failure(&self) {
+        self.network_failed.store(true, Ordering::Relaxed);
+    }
+
+    pub fn network_failed(&self) -> bool {
+        self.network_failed.load(Ordering::Relaxed)
     }
 
     pub fn started(&self) -> u64 {

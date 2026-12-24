@@ -1163,7 +1163,10 @@ impl WebClient {
                 return Err(ConnectorError::cancelled());
             }
             policy.allows(&url)?;
-            let client = self.hop_client(&url, "request").await?;
+            let client = self
+                .hop_client(&url, "request")
+                .await
+                .map_err(|error| error.with_before_send(redirects == 0))?;
             let mut builder = client.request(method.clone(), url.clone());
             for (name, value) in &headers {
                 let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
@@ -1181,7 +1184,10 @@ impl WebClient {
             let mut response = builder
                 .send()
                 .await
-                .map_err(|error| request_error(error, "request", "request"))?;
+                .map_err(|error| {
+                    let before_send = redirects == 0 && error.is_connect();
+                    request_error(error, "request", "request").with_before_send(before_send)
+                })?;
             let status = response.status();
             logging::debug!(
                 service = "request",
