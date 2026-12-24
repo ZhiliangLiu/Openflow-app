@@ -222,6 +222,10 @@ impl AppHandle {
                 super::watcher::process_watch_changes(self, runtime_id, pending, true).await;
             }
         }
+        self.0.runtime.spawn({
+            let handle = self.clone();
+            async move { handle.clean_up_opened_project(runtime_id).await }
+        });
         logging::info!(
             project_id = %runtime_id,
             duration_ms = started.elapsed().as_millis() as u64,
@@ -238,6 +242,48 @@ impl AppHandle {
             "app.project_opened"
         );
         Ok(summary)
+    }
+
+    async fn clean_up_opened_project(&self, runtime_id: u64) {
+        let Ok(operation) = self.begin_in_flight_operation(true) else {
+            return;
+        };
+        let Some((workspace, semantic)) = self.active_project(runtime_id) else {
+            return;
+        };
+        let cancel = operation.cancellation();
+        {
+            let _lane = semantic.lane.lock().await;
+            crate::scratch::sweep_scratch_sessions(
+                &workspace,
+                std::time::SystemTime::now(),
+                crate::scratch::SCRATCH_SESSION_MAX_AGE,
+                &cancel,
+            )
+            .await;
+        }
+        if cancel.is_cancelled() || self.active_project(runtime_id).is_none() {
+            return;
+        }
+        if let Err(error) = self.purge_expired_trash(&workspace, &semantic).await {
+            logging::warn!(
+                error.code = %error.code(),
+                "app.project_trash_expiry_failed_on_open"
+            );
+        }
+    }
+
+    fn active_project(
+        &self,
+        runtime_id: u64,
+    ) -> Option<(Workspace, Arc<crate::semantic::SemanticProject>)> {
+        let state = self.state();
+        state.available().ok()?;
+        state
+            .project
+            .as_ref()
+            .filter(|project| project.id == runtime_id)
+            .map(|project| (project.workspace.clone(), Arc::clone(&project.semantic)))
     }
 
     pub async fn list_projects(&self) -> Result<Vec<ProjectSummary>, AppError> {
@@ -373,5 +419,72 @@ impl State {
     fn clear_watcher_failure(&mut self) {
         self.unavailable
             .retain(|error| error.code().as_str() != "app.workspace_watcher_unavailable");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    fn write_scratch_session(directory: &Path, session: &str, age: Duration) -> PathBuf {
+        let session = directory.join(".openflow/scratch").join(session);
+        fs::create_dir_all(session.join("nodes")).expect("scratch session");
+        fs::write(session.join("nodes/node.xml"), "<image-gen />").expect("scratch node");
+        fs::File::open(&session)
+            .expect("open scratch session")
+            .set_times(fs::FileTimes::new().set_modified(SystemTime::now() - age))
+            .expect("age scratch session");
+        session
+    }
+
+    #[tokio::test]
+    async fn opened_project_cleanup_runs_in_the_background_and_skips_closed_projects() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        let directory = temp.path().join("project");
+        for path in [&data, &installation, &directory] {
+            fs::create_dir_all(path).expect("directory");
+        }
+        let config = AppConfig::new(
+            data,
+            installation,
+            logging::LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = App::start(config, PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory.clone(), "Cleanup"))
+            .await
+            .expect("create project");
+        let closed_id = handle.state().project().expect("project").id;
+        handle.close_project().await.expect("close project");
+
+        let day = Duration::from_secs(24 * 60 * 60);
+        let old = write_scratch_session(&directory, "old", day * 8);
+        let fresh = write_scratch_session(&directory, "fresh", day * 6);
+        handle.clean_up_opened_project(closed_id).await;
+        assert!(old.exists(), "cleanup of a closed project is skipped");
+
+        handle
+            .open_project(ProjectLocation::new(directory))
+            .await
+            .expect("reopen project");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while old.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("old scratch session is swept after opening");
+        assert!(fresh.exists());
+        app.shutdown().await.expect("shutdown");
     }
 }

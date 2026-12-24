@@ -1068,14 +1068,24 @@ impl SemanticRecovery {
         Self { workspace, epoch }
     }
 
-    pub(crate) async fn recover(self) -> Result<SemanticOpen, AppError> {
-        read_manifest(&self.workspace).await?;
-        let cancel = CancellationToken::new();
-        let report = self.workspace.recover_project(&cancel).await?;
-        if !report.is_clean() {
-            return Err(app_error("project_model.recovery_required"));
+    pub(crate) async fn recover(self, plan: &SemanticOpenPlan) -> Result<SemanticOpen, AppError> {
+        let completed = if plan.skip_recovery {
+            0
+        } else {
+            let report = self
+                .workspace
+                .recover_project(&CancellationToken::new())
+                .await?;
+            if !report.is_clean() {
+                return Err(app_error("project_model.recovery_required"));
+            }
+            report.completed()
+        };
+        let (manifest, revision) = read_manifest(&self.workspace).await?;
+        let updated_by_recovery = completed > 0 && manifest.id() == plan.manifest.id();
+        if revision != plan.revision && !updated_by_recovery {
+            return Err(app_error("project_model.revision_conflict"));
         }
-        let (manifest, _) = read_manifest(&self.workspace).await?;
         SemanticProject::open(&self.workspace, manifest, self.epoch).await
     }
 }
@@ -2693,8 +2703,8 @@ impl AppHandle {
         workspace: &Workspace,
         mode: ProjectOpenMode,
     ) -> Result<SemanticOpenPlan, AppError> {
-        check_project_format(workspace, &CancellationToken::new()).await?;
-        let (manifest, revision) = read_manifest(workspace).await?;
+        let (manifest, revision) =
+            read_supported_manifest(workspace, &CancellationToken::new()).await?;
         let registry = self.0.registry.as_ref();
         let mut conflict = None;
         if let Some(registry) = registry {
@@ -2801,27 +2811,10 @@ impl AppHandle {
         plan: SemanticOpenPlan,
         epoch: ProjectEpoch,
     ) -> Result<SemanticOpen, AppError> {
-        require_repository(workspace).await?;
-        let (_, current_revision) = read_manifest(workspace).await?;
-        if current_revision != plan.revision {
-            return Err(app_error("project_model.revision_conflict"));
-        }
-        crate::scratch::sweep_scratch_sessions(
-            workspace,
-            SystemTime::now(),
-            crate::scratch::SCRATCH_SESSION_MAX_AGE,
-            &CancellationToken::new(),
-        )
-        .await;
         let runtime_session = epoch.session();
-        let mut opened = if plan.skip_recovery {
-            let (manifest, _) = read_manifest(workspace).await?;
-            SemanticProject::open(workspace, manifest, epoch).await?
-        } else {
-            SemanticRecovery::new(workspace.clone(), epoch)
-                .recover()
-                .await?
-        };
+        let mut opened = SemanticRecovery::new(workspace.clone(), epoch)
+            .recover(&plan)
+            .await?;
         let (recovered_project_id, recovered_project_name) = opened.project.manifest_summary();
         let snapshot = opened.project.snapshot();
         let recover_tasks_started = Instant::now();
@@ -2862,12 +2855,6 @@ impl AppHandle {
             }
         }
         opened.timings.registry_ms = registry_started.elapsed().as_millis() as u64;
-        if let Err(error) = self.purge_expired_trash(workspace, &opened.project).await {
-            logging::warn!(
-                error.code = %error.code(),
-                "app.project_trash_expiry_failed_on_open"
-            );
-        }
         opened.project.history.start_monitor(
             Arc::downgrade(&self.0),
             opened.project.epoch().project().clone(),
@@ -4649,11 +4636,20 @@ pub(crate) async fn check_project_format(
     workspace: &Workspace,
     cancel: &CancellationToken,
 ) -> Result<(), AppError> {
+    read_supported_manifest(workspace, cancel).await?;
+    Ok(())
+}
+
+async fn read_supported_manifest(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<(ProjectManifest, FileRevision), AppError> {
     let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
     match workspace.stat(&manifest_path).await {
         Ok(Some(_)) => {
-            read_manifest(workspace).await?;
-            require_repository(workspace).await
+            let manifest = read_manifest(workspace).await?;
+            require_repository(workspace).await?;
+            Ok(manifest)
         }
         Ok(None) | Err(WorkspaceError::NotFound) => {
             if crate::project_checks::scan_legacy_project(workspace, cancel)
@@ -5078,6 +5074,68 @@ mod tests {
         let bounded = bounded_description(&description);
         assert!(bounded.len() <= 512);
         assert!(bounded.is_char_boundary(bounded.len()));
+    }
+
+    #[tokio::test]
+    async fn opening_accepts_a_replayed_manifest_and_rejects_an_outside_change() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        for name in [".openflow/journal", "docs"] {
+            std::fs::create_dir_all(directory.path().join(name)).expect("directory");
+        }
+        let id = ProjectId::new();
+        let manifest_bytes = |name: &str| {
+            ProjectManifest::create(
+                ManifestDraft::new(name, project_model::CreativeDefaults::default()),
+                id.clone(),
+                "2026-12-10T09:30:00Z",
+                "0.1.0",
+            )
+            .expect("manifest")
+            .to_toml()
+            .into_bytes()
+        };
+        let manifest_file = directory.path().join(MANIFEST_PATH_TEXT);
+        std::fs::write(&manifest_file, manifest_bytes("Before")).expect("write manifest");
+        let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+        let workspace = Workspace::new(root.clone());
+        let (manifest, revision) = read_manifest(&workspace).await.expect("read manifest");
+        let plan = SemanticOpenPlan {
+            manifest,
+            revision: revision.clone(),
+            copy: false,
+            skip_recovery: false,
+            relocate_from: None,
+        };
+        let recovery = || {
+            SemanticRecovery::new(workspace.clone(), ProjectEpoch::new(id.clone(), 1))
+        };
+        let opened = recovery().recover(&plan).await.expect("unchanged project");
+        assert_eq!(opened.project.manifest_summary().1, "Before");
+
+        let batch = workspace::ProjectWriteBatch::new()
+            .with(workspace::ProjectChange::create(
+                WorkspacePath::parse("docs/first.md").expect("path"),
+                b"first".to_vec(),
+            ))
+            .with(workspace::ProjectChange::write(
+                WorkspacePath::parse(MANIFEST_PATH_TEXT).expect("path"),
+                manifest_bytes("After"),
+                Some(revision),
+            ));
+        Workspace::new(root)
+            .with_journal_fault(workspace::JournalFault::Apply { change: 1 })
+            .publish_batch(batch, &CancellationToken::new())
+            .await
+            .expect_err("injected crash");
+        let opened = recovery().recover(&plan).await.expect("replayed project");
+        assert_eq!(opened.project.manifest_summary().1, "After");
+
+        let error = recovery()
+            .recover(&plan)
+            .await
+            .err()
+            .expect("a changed manifest without a journal conflicts");
+        assert_eq!(error.code().as_str(), "project_model.revision_conflict");
     }
 
     #[tokio::test]

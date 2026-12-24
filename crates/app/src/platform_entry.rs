@@ -3,9 +3,8 @@ use std::io::Cursor;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::time::Duration;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use connectors::{FetchOptions, SearchOptions, WebClient};
 use futures::StreamExt;
@@ -32,6 +31,7 @@ use providers::{
     PriceRequest, PromptSlotSyntax, ProviderDescriptor, ReferenceRole, SchemaDiagnostic,
     SchemaDiagnosticCode, SlotNumbering, TextRequest,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::CancellationToken;
 use workspace::{
@@ -52,11 +52,21 @@ use crate::*;
 const MAX_FACT_CONCURRENCY: usize = 4;
 const MAX_FACT_ROUNDS: usize = 6;
 const MAX_FACT_PATHS: usize = 512;
+const MEDIA_FACT_DECODER_VERSION: u32 = 1;
+const MEDIA_FACT_KEY_CHARACTERS: usize = 16;
+const MEDIA_FACT_EVICT_EVERY: u64 = 16;
+static STORED_MEDIA_TYPES: [(&str, SemanticMediaType); 4] = [
+    ("image", SemanticMediaType::Image),
+    ("video", SemanticMediaType::Video),
+    ("audio", SemanticMediaType::Audio),
+    ("other", SemanticMediaType::Other),
+];
 pub(crate) const LANGUAGE_MODEL_FRAME_EDGE: u32 = 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CROP_DECODED_BYTES: u64 = 512 * 1024 * 1024;
 const REFERENCE_CROP_TOLERANCE: f64 = 1e-6;
 
+static MEDIA_FACT_WRITES: AtomicU64 = AtomicU64::new(0);
 static SLOW_LIST_WARN: AtomicU64 = AtomicU64::new(crate::perf::WARN_NEVER);
 
 struct ListTiming {
@@ -1406,6 +1416,95 @@ struct SchemaIssue {
 struct CollectedFact {
     path: String,
     entry: MediaFactEntry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct MediaFactSource {
+    decoder_version: u32,
+    path: String,
+    size: u64,
+    modified: SystemTime,
+    frame_schedule: bool,
+}
+
+impl MediaFactSource {
+    fn new(path: &str, info: &workspace::FileInfo, frame_schedule: bool) -> Self {
+        Self {
+            decoder_version: MEDIA_FACT_DECODER_VERSION,
+            path: path.to_owned(),
+            size: info.size(),
+            modified: info.modified(),
+            frame_schedule,
+        }
+    }
+
+    fn cache_key(&self) -> Option<String> {
+        let encoded = serde_json::to_vec(self).ok()?;
+        let digest = blake3::hash(&encoded).to_hex();
+        let prefix = digest.as_str().get(..MEDIA_FACT_KEY_CHARACTERS)?;
+        Some(format!("m{MEDIA_FACT_DECODER_VERSION}{prefix}"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMediaFact {
+    source: MediaFactSource,
+    source_digest: String,
+    media_type: String,
+    size: Option<u64>,
+    dimensions: Option<(u32, u32)>,
+    duration_ms: Option<u64>,
+    frame_times_ms: Option<Vec<u64>>,
+}
+
+impl StoredMediaFact {
+    fn new(source: &MediaFactSource, entry: &MediaFactEntry) -> Option<Self> {
+        if entry.error().is_some() {
+            return None;
+        }
+        let media_type = entry.media_type()?;
+        let (name, _) = STORED_MEDIA_TYPES
+            .iter()
+            .find(|(_, stored)| *stored == media_type)?;
+        Some(Self {
+            source: source.clone(),
+            source_digest: entry.source_digest()?.to_owned(),
+            media_type: (*name).to_owned(),
+            size: entry.size(),
+            dimensions: entry.width().zip(entry.height()),
+            duration_ms: entry.duration().map(TimeMilliseconds::get),
+            frame_times_ms: entry
+                .frame_times()
+                .map(|times| times.iter().copied().map(TimeMilliseconds::get).collect()),
+        })
+    }
+
+    fn decode(bytes: &[u8], source: &MediaFactSource) -> Option<MediaFactEntry> {
+        let stored: Self = serde_json::from_slice(bytes).ok()?;
+        if &stored.source != source || blake3::Hash::from_hex(&stored.source_digest).is_err() {
+            return None;
+        }
+        let (_, media_type) = STORED_MEDIA_TYPES
+            .iter()
+            .find(|(name, _)| *name == stored.media_type)?;
+        let mut entry = MediaFactEntry::new()
+            .with_media_type(*media_type)
+            .with_source_digest(stored.source_digest);
+        if let Some(size) = stored.size {
+            entry = entry.with_size(size);
+        }
+        if let Some((width, height)) = stored.dimensions {
+            entry = entry.with_dimensions(width, height);
+        }
+        if let Some(duration) = stored.duration_ms {
+            entry = entry.with_duration(TimeMilliseconds::new(duration));
+        }
+        if let Some(times) = stored.frame_times_ms {
+            entry = entry
+                .with_frame_times(times.into_iter().map(TimeMilliseconds::new).collect());
+        }
+        Some(entry)
+    }
 }
 
 impl SemanticNodeSchema {
@@ -3279,7 +3378,6 @@ impl AppHandle {
         cancel: &CancellationToken,
     ) -> Result<Vec<CollectedFact>, AppError> {
         let (workspace, root) = self.current_project()?;
-        let backend = self.0.ports.semantic_media_facts().cloned();
         let mut items = wanted.into_iter().collect::<Vec<_>>();
         items.sort_by(|left, right| left.0.cmp(&right.0));
         items.truncate(MAX_FACT_PATHS);
@@ -3291,8 +3389,8 @@ impl AppHandle {
         let results = futures::stream::iter(items.into_iter().map(|(path, frame_schedule)| {
             let workspace = workspace.clone();
             let root = root.clone();
-            let backend = backend.clone();
             let cancel = cancel.clone();
+            let handle = self.clone();
             let coordinator = Arc::clone(&self.0.media);
             async move {
                 let key = (root.path().to_path_buf(), path.clone(), frame_schedule);
@@ -3309,37 +3407,27 @@ impl AppHandle {
                 {
                     return Ok(CollectedFact { path, entry });
                 }
+                let source = info
+                    .as_ref()
+                    .map(|info| MediaFactSource::new(&path, info, frame_schedule));
+                let load = || {
+                    handle.load_semantic_fact(
+                        &workspace,
+                        &root,
+                        &path,
+                        frame_schedule,
+                        source.as_ref(),
+                        &cancel,
+                    )
+                };
                 let probe = coordinator.join_fact_probe(&key);
-                let shared = probe
-                    .get_or_init(|| async {
-                        probe_semantic_fact(
-                            &workspace,
-                            &root,
-                            backend.clone(),
-                            &path,
-                            frame_schedule,
-                            &cancel,
-                        )
-                        .await
-                        .map(|fact| fact.entry)
-                    })
-                    .await
-                    .clone();
+                let shared = probe.get_or_init(load).await.clone();
                 coordinator.finish_fact_probe(&key, &probe);
                 let entry = match shared {
                     Err(error)
                         if error.code().as_str() == "app.cancelled" && !cancel.is_cancelled() =>
                     {
-                        probe_semantic_fact(
-                            &workspace,
-                            &root,
-                            backend,
-                            &path,
-                            frame_schedule,
-                            &cancel,
-                        )
-                        .await?
-                        .entry
+                        load().await?
                     }
                     other => other?,
                 };
@@ -3370,6 +3458,75 @@ impl AppHandle {
             collected.push(result?);
         }
         Ok(collected)
+    }
+
+    async fn load_semantic_fact(
+        &self,
+        workspace: &Workspace,
+        root: &WorkspaceRoot,
+        path: &str,
+        frame_schedule: bool,
+        source: Option<&MediaFactSource>,
+        cancel: &CancellationToken,
+    ) -> Result<MediaFactEntry, AppError> {
+        let backend = self.0.ports.semantic_media_facts().cloned();
+        let source = source.filter(|_| backend.is_some());
+        if let Some(source) = source
+            && let Some(entry) = self.stored_media_fact(source).await
+        {
+            return Ok(entry);
+        }
+        let entry = probe_semantic_fact(workspace, root, backend, path, frame_schedule, cancel)
+            .await?
+            .entry;
+        if let Some(source) = source {
+            self.store_media_fact(source, &entry).await;
+        }
+        Ok(entry)
+    }
+
+    async fn stored_media_fact(&self, source: &MediaFactSource) -> Option<MediaFactEntry> {
+        match self.playback_cache_read(&source.cache_key()?).await {
+            Ok(bytes) => StoredMediaFact::decode(&bytes?, source),
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "app.semantic_media_fact_cache_read_failed"
+                );
+                None
+            }
+        }
+    }
+
+    async fn store_media_fact(&self, source: &MediaFactSource, entry: &MediaFactEntry) {
+        let Some(key) = source.cache_key() else {
+            return;
+        };
+        let Some(Ok(bytes)) =
+            StoredMediaFact::new(source, entry).map(|stored| serde_json::to_vec(&stored))
+        else {
+            return;
+        };
+        if let Err(error) = self.playback_cache_write(&key, &bytes).await {
+            logging::debug!(
+                error.code = %error.code(),
+                "app.semantic_media_fact_cache_write_failed"
+            );
+            return;
+        }
+        let writes = MEDIA_FACT_WRITES
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        if writes.is_multiple_of(MEDIA_FACT_EVICT_EVERY)
+            && let Err(error) = self
+                .playback_cache_evict(crate::playback::PLAYBACK_DISK_CACHE_BUDGET)
+                .await
+        {
+            logging::debug!(
+                error.code = %error.code(),
+                "app.semantic_media_fact_cache_eviction_failed"
+            );
+        }
     }
 
     async fn build_semantic_media_sources(
@@ -4315,28 +4472,222 @@ fn frame_selector(
 #[cfg(test)]
 mod tests {
     use super::{
-        LANGUAGE_MODEL_FRAME_EDGE, ReferenceCrop, clean_omitted_markers, crop_image_bytes,
+        LANGUAGE_MODEL_FRAME_EDGE, MEDIA_FACT_DECODER_VERSION, MediaFactSource, ReferenceCrop,
+        StoredMediaFact, clean_omitted_markers, crop_image_bytes,
         explicit_creative_override, omits_visual_markers,
         provider_schema_digest, select_reference_video_frame, translate_model_schema,
     };
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::io::Cursor;
-    use std::time::Duration;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
 
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
     use media::contracts::{
-        FrameSchedule, MediaFacts as ContractMediaFacts, MediaType as ContractMediaType,
+        FakeMediaFactsBackend, FrameSchedule, MediaFacts as ContractMediaFacts, MediaType as ContractMediaType,
     };
     use media::playback::PixelSize;
     use project_model::{
-        FrameIndex, GenerationKind, RatioBasisPoints, SelectorValue, TimeMilliseconds,
+        FrameIndex, GenerationKind, MediaFactEntry, MediaFactError,
+        MediaType as SemanticMediaType, RatioBasisPoints, SelectorValue, TimeMilliseconds,
     };
     use providers::{
         CreativeField, ExclusiveRolePair, InputRoleSpec, MediaType, ModelParameterSchema,
         ParameterSpec, ParameterValueType, PromptSlotSyntax, ReferenceRole,
     };
     use serde_json::{Map, Value};
+    use types::CancellationToken;
+
+    use crate::{App, AppConfig, NewSemanticProject, PlatformPorts, ProjectLocation};
+
+    fn media_fact_source() -> MediaFactSource {
+        MediaFactSource {
+            decoder_version: MEDIA_FACT_DECODER_VERSION,
+            path: "media/imports/clip.mp4".to_owned(),
+            size: 4096,
+            modified: SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_123),
+            frame_schedule: true,
+        }
+    }
+
+    fn video_fact_entry() -> MediaFactEntry {
+        MediaFactEntry::new()
+            .with_media_type(SemanticMediaType::Video)
+            .with_source_digest("a".repeat(64))
+            .with_size(4096)
+            .with_dimensions(1920, 1080)
+            .with_duration(TimeMilliseconds::new(1200))
+            .with_frame_times(vec![TimeMilliseconds::new(0), TimeMilliseconds::new(40)])
+    }
+
+    #[test]
+    fn stored_media_facts_round_trip_and_reject_damaged_records() {
+        let source = media_fact_source();
+        let entry = video_fact_entry();
+        let stored = StoredMediaFact::new(&source, &entry).expect("stored fact");
+        let bytes = serde_json::to_vec(&stored).expect("encode");
+        assert_eq!(StoredMediaFact::decode(&bytes, &source), Some(entry));
+
+        assert_eq!(StoredMediaFact::decode(b"", &source), None);
+        assert_eq!(
+            StoredMediaFact::decode(&bytes[..bytes.len() / 2], &source),
+            None
+        );
+        for (field, damaged) in [("source_digest", "short"), ("media_type", "hologram")] {
+            let mut value: Value = serde_json::from_slice(&bytes).expect("decode");
+            value[field] = Value::String(damaged.to_owned());
+            let damaged = serde_json::to_vec(&value).expect("encode damaged");
+            assert_eq!(StoredMediaFact::decode(&damaged, &source), None, "{field}");
+        }
+
+        let failed = MediaFactEntry::new()
+            .with_media_type(SemanticMediaType::Video)
+            .with_source_digest("a".repeat(64))
+            .with_error(MediaFactError::Unreadable);
+        assert!(StoredMediaFact::new(&source, &failed).is_none());
+    }
+
+    #[test]
+    fn stored_media_facts_are_keyed_by_every_source_property() {
+        let source = media_fact_source();
+        let key = source.cache_key().expect("key");
+        assert_eq!(key.len(), 18);
+        assert!(key.starts_with("m1"));
+        assert!(
+            key.chars()
+                .all(|character| character.is_ascii_digit() || character.is_ascii_lowercase())
+        );
+        let stored =
+            StoredMediaFact::new(&source, &video_fact_entry()).expect("stored fact");
+        let bytes = serde_json::to_vec(&stored).expect("encode");
+        let changed = [
+            MediaFactSource {
+                decoder_version: MEDIA_FACT_DECODER_VERSION + 1,
+                ..source.clone()
+            },
+            MediaFactSource {
+                path: "media/imports/other.mp4".to_owned(),
+                ..source.clone()
+            },
+            MediaFactSource {
+                size: source.size + 1,
+                ..source.clone()
+            },
+            MediaFactSource {
+                modified: source.modified + Duration::from_millis(1),
+                ..source.clone()
+            },
+            MediaFactSource {
+                frame_schedule: false,
+                ..source.clone()
+            },
+        ];
+        for changed in changed {
+            assert_ne!(changed.cache_key().expect("changed key"), key);
+            assert_eq!(StoredMediaFact::decode(&bytes, &changed), None);
+        }
+    }
+
+    async fn probe_in_new_session(
+        temp: &Path,
+        directory: &Path,
+    ) -> (MediaFactEntry, usize, PathBuf) {
+        let backend = Arc::new(FakeMediaFactsBackend::new());
+        let config = AppConfig::new(
+            temp.join("data"),
+            temp.join("installation"),
+            logging::LogConfig::new(temp.join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let ports = PlatformPorts::default().with_semantic_media_facts(
+            Arc::clone(&backend) as Arc<dyn media::contracts::MediaFactsBackend>
+        );
+        let mut app = App::start(config, ports).await.expect("app");
+        let handle = app.handle();
+        if directory.exists() {
+            handle
+                .open_project(ProjectLocation::new(directory.to_path_buf()))
+                .await
+                .expect("open project");
+        } else {
+            std::fs::create_dir_all(directory).expect("project directory");
+            handle
+                .create_semantic_project(NewSemanticProject::new(directory.to_path_buf(), "Facts"))
+                .await
+                .expect("create project");
+            std::fs::create_dir_all(directory.join("media/imports")).expect("media directory");
+            std::fs::write(directory.join(CLIP), b"first clip").expect("write clip");
+        }
+        let (_, root) = handle.current_project().expect("project");
+        backend.set_facts(
+            root.path().join(CLIP),
+            ContractMediaFacts::new()
+                .with_media_type(ContractMediaType::Video)
+                .with_duration(Duration::from_millis(1200))
+                .with_dimensions(PixelSize(640, 360)),
+        );
+        let mut attempts = 0;
+        let mut results = loop {
+            let scope = handle.capture_semantic_run_scope().expect("scope");
+            let wanted = BTreeMap::from([(CLIP.to_owned(), false)]);
+            match handle
+                .probe_semantic_facts(&scope, wanted, &CancellationToken::new())
+                .await
+            {
+                Ok(results) => break results,
+                Err(error) => {
+                    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+                    attempts += 1;
+                    assert!(attempts < 100, "watch changes never settled");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        let entry = results.pop().expect("collected fact").entry;
+        let cache = handle.playback_cache_directory().expect("cache directory");
+        app.shutdown().await.expect("shutdown");
+        (entry, backend.fact_requests().len(), cache)
+    }
+
+    const CLIP: &str = "media/imports/clip.mp4";
+
+    #[tokio::test]
+    async fn media_facts_survive_restarts_until_the_cache_or_the_source_changes() {
+        let temp = tempfile::tempdir().expect("temp");
+        for name in ["data", "installation"] {
+            std::fs::create_dir_all(temp.path().join(name)).expect("directory");
+        }
+        let directory = temp.path().join("project");
+
+        let (first, probes, cache) = probe_in_new_session(temp.path(), &directory).await;
+        assert_eq!(probes, 1);
+        let digest = blake3::hash(b"first clip").to_hex().to_string();
+        assert_eq!(first.source_digest(), Some(digest.as_str()));
+
+        let (warm, probes, _) = probe_in_new_session(temp.path(), &directory).await;
+        assert_eq!(probes, 0, "a restart reuses the stored facts");
+        assert_eq!(warm, first);
+
+        let mut damaged = 0;
+        for file in std::fs::read_dir(&cache).expect("cache entries") {
+            let file = file.expect("cache entry");
+            if file.file_name().to_string_lossy().starts_with("m1") {
+                std::fs::write(file.path(), b"{\"source\":").expect("damage entry");
+                damaged += 1;
+            }
+        }
+        assert_eq!(damaged, 1);
+        let (repaired, probes, _) = probe_in_new_session(temp.path(), &directory).await;
+        assert_eq!(probes, 1, "damaged facts are probed again");
+        assert_eq!(repaired, first);
+
+        std::fs::write(directory.join(CLIP), b"a longer second clip").expect("replace clip");
+        let (replaced, probes, _) = probe_in_new_session(temp.path(), &directory).await;
+        assert_eq!(probes, 1, "a changed source is probed again");
+        assert_ne!(replaced.source_digest(), first.source_digest());
+    }
 
     fn resolution_schema(provider: &str, creative: Option<CreativeField>) -> ModelParameterSchema {
         let parameter = ParameterSpec::new(
