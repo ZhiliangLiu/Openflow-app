@@ -2790,6 +2790,7 @@ pub struct SemanticCanvasPanel {
     staleness_job: Option<(app::CancellationToken, Task<()>)>,
     perf: Rc<CanvasPerf>,
     viewport_flush_active: bool,
+    viewport_moved_at: Option<Instant>,
     remeasure_scheduled: bool,
     graph_built: bool,
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
@@ -3001,6 +3002,7 @@ impl SemanticCanvasPanel {
             staleness_job: None,
             perf,
             viewport_flush_active: false,
+            viewport_moved_at: None,
             remeasure_scheduled: false,
             graph_built: false,
             surface_origin: Rc::new(Cell::new(None)),
@@ -3854,6 +3856,7 @@ impl SemanticCanvasPanel {
             staleness_job: None,
             perf,
             viewport_flush_active: false,
+            viewport_moved_at: None,
             remeasure_scheduled: false,
             graph_built: false,
             surface_origin: Rc::new(Cell::new(None)),
@@ -7025,7 +7028,16 @@ impl SemanticCanvasPanel {
         }));
     }
 
+    fn viewport_at_rest(&self, idle: Duration, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.perf.viewport_idle(idle)
+            && self
+                .viewport_moved_at
+                .is_none_or(|moved_at| now.saturating_duration_since(moved_at) >= idle)
+    }
+
     fn arm_viewport_flush(&mut self, cx: &mut Context<Self>) {
+        self.viewport_moved_at = Some(cx.background_executor().now());
         if self.viewport_flush_active {
             return;
         }
@@ -7038,7 +7050,7 @@ impl SemanticCanvasPanel {
                     return;
                 };
                 let done = panel.update(cx, |panel, cx| {
-                    if panel.perf.viewport_idle(idle) {
+                    if panel.viewport_at_rest(idle, cx) {
                         panel.perf.flush_viewport();
                         panel.viewport_flush_active = false;
                         cx.notify();
@@ -12180,6 +12192,50 @@ mod tests {
         for tier in [CardTier::Glyph, CardTier::Minimal] {
             assert_eq!(card_ambient_motion(tier, false, true), AmbientMotion::Off);
         }
+    }
+
+    #[gpui_kit::test]
+    fn viewport_stays_in_motion_until_a_full_idle_period_passes(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(harness.handle(), cx)));
+        let document = CanvasDocument::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let idle = cx.update(|cx| cx.global::<theme::AppTheme>().style.motion.slow);
+        panel.update(cx, |panel, cx| panel.arm_viewport_flush(cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(idle * 3 / 4);
+        panel.update(cx, |panel, cx| panel.arm_viewport_flush(cx));
+        cx.executor().advance_clock(idle / 2);
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |panel, _| panel.viewport_flush_active));
+        cx.executor().advance_clock(idle);
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.viewport_flush_active));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
