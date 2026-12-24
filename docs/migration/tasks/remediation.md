@@ -1374,7 +1374,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **i18n**: None.
 - **master source**: `providers/colab.ts` and `providers.test.mjs` of the legacy Colab adaptation repository (an external repository; see the issue history).
 - **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration plugin_port::` passes; the real component passes the same scenarios in `app` integration tests (handled by the plugins and app tasks).
-- **Closed issue**: [providers-colab-wasm-host](../../../archive/issues/providers-colab-wasm-host.md) (the providers-side baseline; the component and host are handled by plugins/app, and the issue is not moved out before both complete).
+- **Closed issue**: [providers-colab-wasm-host](../../../archive/issues/providers-colab-wasm-host.md) (the providers-side baseline; the host side is in `plugins` and `app`, and the Colab component is maintained in the separate plugin repository).
 
 ## agent
 
