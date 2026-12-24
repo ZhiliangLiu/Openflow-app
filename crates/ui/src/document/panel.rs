@@ -673,10 +673,11 @@ impl DocumentPanel {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
         let matches_saved = text.as_ref() == &*self.saved_text;
-        let (snapshot, project_id) = {
+        let (snapshot, snapshot_version, project_id) = {
             let app_state = self.app_state.read(cx);
             (
                 app_state.semantic_snapshot().cloned(),
+                app_state.semantic_snapshot_version(),
                 app_state
                     .project()
                     .and_then(|project| project.project_id().map(str::to_owned)),
@@ -701,6 +702,10 @@ impl DocumentPanel {
                 && let Err(error) = this.update_in(cx, |panel, window, cx| {
                     if panel.load_generation == generation {
                         panel.install_prepared(prepared, matches_saved, window, cx);
+                        if panel.app_state.read(cx).semantic_snapshot_version() != snapshot_version
+                        {
+                            panel.refresh_references(cx);
+                        }
                         cx.notify();
                     }
                 })
@@ -2841,7 +2846,7 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.set_mode(super::DocumentViewMode::Source, window, cx);
                 panel.source_editor.update(cx, |state, cx| {
-                    state.set_value("# Edited\n\n@{hero}", window, cx);
+                    state.set_value("# Edited\n\n@{hero} @{villain}", window, cx);
                 });
                 panel.on_source_changed(cx);
                 assert!(panel.is_dirty());
@@ -2851,6 +2856,23 @@ mod tests {
                 assert!(panel.editor_text(cx).contains("@{hero}"));
                 assert!(panel.is_dirty());
             });
+        });
+        let entity = app::WorkspacePath::parse("entities/villain.xml").expect("entity path");
+        let villain = r#"<entity id="villain" kind="character" name="Mira">
+  <variant id="default" name="Default"><desc>Villain</desc></variant>
+</entity>"#;
+        runtime
+            .block_on(handle.write_project_file(&entity, villain, None))
+            .expect("villain");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot");
+        window.update(|_, cx| state.update(cx, |state, cx| state.resync(cx)));
+        wait_for_panel(&runtime, window, &panel, |panel, _| panel.editor.is_some());
+        window.update(|_, cx| {
+            let editor = panel.read(cx).editor.clone().expect("rich text editor");
+            let summary = editor.update(cx, |editor, cx| editor.find("Mira", true, true, cx));
+            assert_eq!(summary.matches, 1);
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
@@ -3638,6 +3660,30 @@ mod tests {
             assert!(!panel.source_active);
             assert!(panel.is_dirty());
             assert_eq!(panel.editor_text(cx), edited);
+        });
+
+        let stale = "Stale prepare.\n";
+        let newer = "Newer source edit.\n";
+        switch_edited_source_to_rich_text(window, stale);
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_mode(super::DocumentViewMode::Source, window, cx);
+                assert_eq!(panel.editor_text(cx), stale);
+                panel.source_editor.update(cx, |state, cx| {
+                    state.set_value(newer, window, cx);
+                });
+                panel.on_source_changed(cx);
+                panel.autosave_task = None;
+            });
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.mode, super::DocumentViewMode::Source);
+            assert!(panel.source_active);
+            assert!(panel.editor.is_none());
+            assert!(panel.is_dirty());
+            assert_eq!(panel.editor_text(cx), newer);
         });
 
         let refused =
