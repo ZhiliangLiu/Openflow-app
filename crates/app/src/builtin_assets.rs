@@ -169,7 +169,7 @@ const BUILTIN_TEMPLATES: &[BuiltinTemplate] = &[
         id: "character/profile",
         display_name: "Character profile",
         kind: TemplateKind::Drafting,
-        description: "Structured realistic character appearance and personality skeleton for entity <desc>.",
+        description: "Structured realistic character face, body, default outfit and personality skeleton for entity <desc>.",
         content: include_str!("../../../resources/templates/character/profile.md"),
     },
     BuiltinTemplate {
