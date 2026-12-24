@@ -1,20 +1,22 @@
 extern crate gpui_kit as gpui;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, Cursor, Seek};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Instant, UNIX_EPOCH};
 
 use app::{AppHandle, AssetPath, AssetType, WorkspacePath};
 use gpui::{
     App, AppContext as _, Context, ElementId, Pixels, RenderImage, Size, Subscription, Task,
     Window, px,
 };
+use image::codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder};
 use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
-    RgbaImage,
+    AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageError,
+    ImageFormat, ImageReader, Limits, RgbaImage,
 };
 
 use super::frame::{MediaFit, MediaItem, MediaSource, MediaState, default_placeholder};
@@ -27,6 +29,18 @@ const MIN_ENTRY_CAP: usize = 64;
 const MAX_INPUT_BYTES: u64 = 104_857_600;
 const MAX_SOURCE_PIXELS: u64 = 100_000_000;
 const MAX_ALLOC: u64 = 536_870_912;
+const DECODER_VERSION: u8 = 1;
+const DISK_BASE_RUNG: u32 = 512;
+const CACHE_EVICT_EVERY: u64 = 16;
+const RECORD_MAGIC: [u8; 4] = *b"OFT1";
+const RECORD_ALPHA: u8 = 1;
+const RECORD_ICC: u8 = 1 << 1;
+const RECORD_FORMATS: [&str; 16] = [
+    "image", "png", "jpg", "gif", "webp", "pbm", "tiff", "tga", "dds", "bmp", "ico", "hdr", "exr",
+    "ff", "avif", "qoi",
+];
+
+static DISK_WRITES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeTier {
@@ -215,6 +229,7 @@ struct Resident {
     image: Arc<RenderImage>,
     bytes: usize,
     metadata: ImageMetadata,
+    requested_at: Option<Instant>,
     ready_at: Instant,
 }
 
@@ -244,6 +259,7 @@ pub struct ThumbnailCache {
     visible: Vec<ThumbnailRequest>,
     prefetch: Vec<ThumbnailRequest>,
     visible_since: HashMap<RevisionKey, Instant>,
+    requested_at: HashMap<CacheKey, Instant>,
     jobs: Vec<RunningJob>,
     generation: u64,
     evicted_while_requested: HashSet<CacheKey>,
@@ -269,6 +285,7 @@ impl ThumbnailCache {
             visible: Vec::new(),
             prefetch: Vec::new(),
             visible_since: HashMap::new(),
+            requested_at: HashMap::new(),
             jobs: Vec::new(),
             generation: 0,
             evicted_while_requested: HashSet::new(),
@@ -299,6 +316,7 @@ impl ThumbnailCache {
         self.visible = visible;
         self.prefetch = prefetch;
         self.prune_superseded();
+        self.track_requests(now);
         self.generation = self.generation.wrapping_add(1);
         let interest_keys = self.interest_keys();
         self.prune_evicted(&interest_keys);
@@ -308,6 +326,20 @@ impl ThumbnailCache {
             }
         }
         self.launch_jobs(cx);
+    }
+
+    fn track_requests(&mut self, now: Instant) {
+        let visible: HashSet<CacheKey> = self
+            .visible
+            .iter()
+            .map(|request| self.request_key(request))
+            .collect();
+        self.requested_at.retain(|key, _| visible.contains(key));
+        for key in visible {
+            if !self.is_covered(&key) {
+                self.requested_at.entry(key).or_insert(now);
+            }
+        }
     }
 
     pub fn matches_interest(
@@ -333,8 +365,14 @@ impl ThumbnailCache {
                 .map(|resident| resident.metadata.clone())
                 .or_else(|| self.metadata.get(&revision).cloned()),
             ready_at: resident.map(|resident| resident.ready_at),
-            visible_since: self.visible_since.get(&revision).copied(),
+            visible_since: self.shown_since(&revision, resident),
         }
+    }
+
+    fn shown_since(&self, revision: &RevisionKey, resident: Option<&Resident>) -> Option<Instant> {
+        let first_visible = self.visible_since.get(revision).copied()?;
+        let requested_at = resident.and_then(|resident| resident.requested_at);
+        Some(requested_at.map_or(first_visible, |requested| requested.max(first_visible)))
     }
 
     pub(crate) fn state(&self, item: &MediaItem) -> MediaState {
@@ -355,14 +393,16 @@ impl ThumbnailCache {
     pub fn best_contained(&self, item: &MediaItem) -> Option<ThumbnailPresentation> {
         let revision = RevisionKey::new(item);
         let rung = *self.resident_rungs.get(&revision)?.last()?;
-        let visible_since = self.visible_since.get(&revision).copied();
-        let resident = self.resident.get(&CacheKey { revision, rung })?;
+        let resident = self.resident.get(&CacheKey {
+            revision: revision.clone(),
+            rung,
+        })?;
         Some(ThumbnailPresentation {
             state: MediaState::Ready,
             image: Some(resident.image.clone()),
             metadata: Some(resident.metadata.clone()),
             ready_at: Some(resident.ready_at),
-            visible_since,
+            visible_since: self.shown_since(&revision, Some(resident)),
         })
     }
 
@@ -387,6 +427,7 @@ impl ThumbnailCache {
         self.visible.clear();
         self.prefetch.clear();
         self.visible_since.clear();
+        self.requested_at.clear();
         self.evicted_while_requested.clear();
     }
 
@@ -406,14 +447,23 @@ impl ThumbnailCache {
         self.visible
             .iter()
             .chain(self.prefetch.iter())
-            .map(|request| {
-                let revision = RevisionKey::new(&request.item);
-                CacheKey {
-                    revision,
-                    rung: self.needed_rung(request),
-                }
-            })
+            .map(|request| self.request_key(request))
             .collect()
+    }
+
+    fn request_key(&self, request: &ThumbnailRequest) -> CacheKey {
+        CacheKey {
+            revision: RevisionKey::new(&request.item),
+            rung: self.needed_rung(request),
+        }
+    }
+
+    fn is_covered(&self, key: &CacheKey) -> bool {
+        key.rung > 0
+            && self
+                .resident_rungs
+                .get(&key.revision)
+                .is_some_and(|rungs| rungs.iter().any(|rung| *rung >= key.rung))
     }
 
     fn prune_evicted(&mut self, keys: &HashSet<CacheKey>) {
@@ -442,12 +492,7 @@ impl ThumbnailCache {
 
     pub(crate) fn known_needed_rung(&self, request: &ThumbnailRequest) -> Option<u32> {
         let metadata = self.metadata.get(&RevisionKey::new(&request.item))?;
-        let (width, height) = metadata.dimensions();
-        Some(
-            decode_target(width, height, request)
-                .map(|target| rung_for(target, request.tier))
-                .unwrap_or(0),
-        )
+        Some(requested_rung(metadata.dimensions(), request).unwrap_or(0))
     }
 
     pub(crate) fn has_resident_image(&self, item: &MediaItem) -> bool {
@@ -461,26 +506,19 @@ impl ThumbnailCache {
     }
 
     fn best_resident(&self, revision: &RevisionKey, needed: u32) -> Option<&Resident> {
+        self.resident.get(&self.best_key(revision, needed)?)
+    }
+
+    fn best_key(&self, revision: &RevisionKey, needed: u32) -> Option<CacheKey> {
         let rungs = self.resident_rungs.get(revision)?;
-        let mut largest = None;
-        let mut containing = None;
-        for rung in rungs {
-            let resident = self.resident.get(&CacheKey {
-                revision: revision.clone(),
-                rung: *rung,
-            });
-            if let Some(resident) = resident {
-                largest = Some(resident);
-                if containing.is_none() && *rung >= needed {
-                    containing = Some(resident);
-                }
-            }
-        }
-        if needed == 0 {
-            largest
-        } else {
-            containing.or(largest)
-        }
+        let containing = rungs
+            .iter()
+            .find(|rung| needed > 0 && **rung >= needed)
+            .or_else(|| rungs.last())?;
+        Some(CacheKey {
+            revision: revision.clone(),
+            rung: *containing,
+        })
     }
 
     fn launch_jobs(&mut self, cx: &mut Context<Self>) {
@@ -495,21 +533,25 @@ impl ThumbnailCache {
             let app = app.clone();
             let completion_key = key.clone();
             let work = cx.spawn(async move |this, cx| {
-                let result = cx
+                let loaded = cx
                     .background_spawn({
-                        let cancel_for_worker = cancel_for_worker.clone();
+                        let app = app.clone();
                         async move {
                             if cancel_for_worker.load(Ordering::Relaxed) {
                                 return None;
                             }
-                            let result = load_and_decode(&app, &request).await;
-                            if cancel_for_worker.load(Ordering::Relaxed) {
-                                return None;
-                            }
-                            Some(result)
+                            Some(load_and_decode(&app, &request).await)
                         }
                     })
                     .await;
+                let result = loaded.map(|loaded| {
+                    loaded.map(|(decoded, entries)| {
+                        if !entries.is_empty() {
+                            cx.background_spawn(persist_entries(app, entries)).detach();
+                        }
+                        decoded
+                    })
+                });
                 if let Err(error) = this.update(cx, |cache, cx| {
                     cache.complete(completion_key, generation, result, cx);
                 }) {
@@ -535,10 +577,9 @@ impl ThumbnailCache {
             let Some((key, request)) = self.job_for(request) else {
                 continue;
             };
-            if self.jobs.iter().any(|job| job.key == key)
-                || started
-                    .iter()
-                    .any(|(started_key, _): &(CacheKey, _)| started_key == &key)
+            if started
+                .iter()
+                .any(|(started_key, _): &(CacheKey, _)| started_key == &key)
                 || !seen.insert(key.clone())
             {
                 continue;
@@ -566,29 +607,14 @@ impl ThumbnailCache {
         if self.states.contains_key(&revision) {
             return None;
         }
-        let needed = self.needed_rung(request);
-        if needed > 0 {
-            let covered = self
-                .resident_rungs
-                .get(&revision)
-                .is_some_and(|rungs| rungs.iter().any(|rung| *rung >= needed));
-            if covered {
-                return None;
-            }
-        } else {
-            let pending = self
-                .jobs
-                .iter()
-                .any(|job| job.key.revision == revision && job.key.rung == 0);
-            if pending {
-                return None;
-            }
-        }
         let key = CacheKey {
             revision,
-            rung: needed,
+            rung: self.needed_rung(request),
         };
-        if self.evicted_while_requested.contains(&key) {
+        if self.is_covered(&key)
+            || self.jobs.iter().any(|job| job.key == key)
+            || self.evicted_while_requested.contains(&key)
+        {
             return None;
         }
         Some((key, request.clone()))
@@ -623,6 +649,7 @@ impl ThumbnailCache {
             self.launch_jobs(cx);
             return;
         };
+        let requested_at = self.requested_at.remove(&key);
         match result {
             Ok(decoded) => {
                 self.metadata
@@ -638,6 +665,7 @@ impl ThumbnailCache {
                     cx.drop_image(previous, None);
                     existing.bytes = decoded.bytes;
                     existing.metadata = decoded.metadata;
+                    existing.requested_at = requested_at;
                     existing.ready_at = cx.background_executor().now();
                     self.bytes_used = self.bytes_used.saturating_add(existing.bytes);
                 } else {
@@ -645,6 +673,7 @@ impl ThumbnailCache {
                         image: decoded.image,
                         bytes: decoded.bytes,
                         metadata: decoded.metadata,
+                        requested_at,
                         ready_at: cx.background_executor().now(),
                     };
                     self.resident.insert(resolved.clone(), resident);
@@ -677,14 +706,12 @@ impl ThumbnailCache {
         let prefetch: HashSet<CacheKey> = self
             .prefetch
             .iter()
-            .map(|request| CacheKey {
-                revision: RevisionKey::new(&request.item),
-                rung: self.needed_rung(request),
-            })
+            .map(|request| self.request_key(request))
             .collect();
         let cap = Self::entry_cap_for(interest.len());
         while self.bytes_used > self.byte_budget || self.resident.len() > cap {
-            let Some(candidate) = self.eviction_candidate(&interest, &prefetch) else {
+            let shown = self.shown_keys();
+            let Some(candidate) = self.eviction_candidate(&interest, &prefetch, &shown) else {
                 break;
             };
             if let Some(resident) = self.resident.remove(&candidate) {
@@ -702,15 +729,30 @@ impl ThumbnailCache {
         dropped
     }
 
+    fn shown_keys(&self) -> HashSet<CacheKey> {
+        self.visible
+            .iter()
+            .filter_map(|request| {
+                self.best_key(&RevisionKey::new(&request.item), self.needed_rung(request))
+            })
+            .collect()
+    }
+
     fn eviction_candidate(
         &self,
         interest: &HashSet<CacheKey>,
         prefetch: &HashSet<CacheKey>,
+        shown: &HashSet<CacheKey>,
     ) -> Option<CacheKey> {
         self.order
             .iter()
-            .find(|key| !interest.contains(*key))
-            .or_else(|| self.order.iter().find(|key| prefetch.contains(*key)))
+            .find(|key| !interest.contains(*key) && !shown.contains(*key))
+            .or_else(|| {
+                self.order
+                    .iter()
+                    .find(|key| prefetch.contains(*key) && !shown.contains(*key))
+            })
+            .or_else(|| self.order.iter().find(|key| !interest.contains(*key)))
             .or_else(|| self.order.first())
             .cloned()
     }
@@ -751,6 +793,7 @@ impl ThumbnailCache {
             visible: Vec::new(),
             prefetch: Vec::new(),
             visible_since: HashMap::new(),
+            requested_at: HashMap::new(),
             jobs: Vec::new(),
             generation: 0,
             evicted_while_requested: HashSet::new(),
@@ -783,6 +826,7 @@ impl ThumbnailCache {
                     image,
                     bytes,
                     metadata,
+                    requested_at: None,
                     ready_at: Instant::now(),
                 },
             );
@@ -873,6 +917,10 @@ pub(crate) fn decode_target(
     u32::try_from(target as u64).ok()
 }
 
+fn requested_rung((width, height): (u32, u32), request: &ThumbnailRequest) -> Option<u32> {
+    decode_target(width, height, request).map(|target| rung_for(target, request.tier))
+}
+
 pub(crate) fn rung_for(target: u32, tier: DecodeTier) -> u32 {
     let ceiling = tier.ceiling();
     RUNGS
@@ -894,18 +942,227 @@ fn rung_dimensions(width: u32, height: u32, rung: u32) -> (u32, u32) {
     )
 }
 
+struct SourceStamp {
+    path: PathBuf,
+    size: u64,
+    modified: u64,
+}
+
+impl SourceStamp {
+    fn of_local_file(path: &Path) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            modified: modified.as_millis() as u64,
+        })
+    }
+
+    fn disk_key(&self, rung: u32) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.path.hash(&mut hasher);
+        self.size.hash(&mut hasher);
+        self.modified.hash(&mut hasher);
+        rung.hash(&mut hasher);
+        format!("t{DECODER_VERSION}{:016x}", hasher.finish())
+    }
+}
+
+struct DiskEntry {
+    key: String,
+    image: RawImage,
+}
+
+struct DiskLookup {
+    image: Option<RawImage>,
+    has_base: bool,
+}
+
+struct DiskRecord<'a> {
+    metadata: ImageMetadata,
+    thumbnail: (u32, u32),
+    payload: &'a [u8],
+}
+
+impl DiskRecord<'_> {
+    fn decode(&self, rung: u32) -> Option<RawImage> {
+        let decoder = PngDecoder::new(Cursor::new(self.payload)).ok()?;
+        if decoder.dimensions() != self.thumbnail {
+            return None;
+        }
+        let rgba = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
+        Some(RawImage {
+            rgba,
+            metadata: self.metadata.clone(),
+            rung,
+        })
+    }
+}
+
+fn encode_record(image: &RawImage) -> Result<Vec<u8>, ImageError> {
+    let (width, height) = image.rgba.dimensions();
+    let mut payload = Vec::new();
+    let encoder =
+        PngEncoder::new_with_quality(&mut payload, CompressionType::Fast, FilterType::Sub);
+    if image.metadata.alpha {
+        encoder.write_image(
+            image.rgba.as_raw(),
+            width,
+            height,
+            ExtendedColorType::Rgba8,
+        )?;
+    } else {
+        let rgb: Vec<u8> = image
+            .rgba
+            .pixels()
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect();
+        encoder.write_image(&rgb, width, height, ExtendedColorType::Rgb8)?;
+    }
+    let (source_width, source_height) = image.metadata.dimensions;
+    let mut flags = 0;
+    if image.metadata.alpha {
+        flags |= RECORD_ALPHA;
+    }
+    if image.metadata.icc {
+        flags |= RECORD_ICC;
+    }
+    let format = RECORD_FORMATS
+        .iter()
+        .position(|name| *name == image.metadata.format)
+        .unwrap_or_default();
+    let mut record = RECORD_MAGIC.to_vec();
+    for dimension in [source_width, source_height, width, height] {
+        record.extend_from_slice(&dimension.to_le_bytes());
+    }
+    record.extend_from_slice(&[flags, format as u8]);
+    record.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    record.extend_from_slice(&payload);
+    Ok(record)
+}
+
+fn parse_record(mut bytes: &[u8], rung: u32) -> Option<DiskRecord<'_>> {
+    if take_bytes::<4>(&mut bytes)? != RECORD_MAGIC {
+        return None;
+    }
+    let dimensions = (take_u32(&mut bytes)?, take_u32(&mut bytes)?);
+    let thumbnail = (take_u32(&mut bytes)?, take_u32(&mut bytes)?);
+    let [flags, format] = take_bytes::<2>(&mut bytes)?;
+    let payload_length = take_u32(&mut bytes)?;
+    check_dimensions(dimensions.0, dimensions.1).ok()?;
+    if rung > BROWSE_CEILING
+        || thumbnail != rung_dimensions(dimensions.0, dimensions.1, rung)
+        || usize::try_from(payload_length).ok()? != bytes.len()
+    {
+        return None;
+    }
+    Some(DiskRecord {
+        metadata: ImageMetadata {
+            dimensions,
+            alpha: flags & RECORD_ALPHA != 0,
+            icc: flags & RECORD_ICC != 0,
+            format: RECORD_FORMATS.get(usize::from(format)).copied()?,
+        },
+        thumbnail,
+        payload: bytes,
+    })
+}
+
+fn take_bytes<const LENGTH: usize>(bytes: &mut &[u8]) -> Option<[u8; LENGTH]> {
+    let (head, tail) = bytes.split_first_chunk::<LENGTH>()?;
+    *bytes = tail;
+    Some(*head)
+}
+
+fn take_u32(bytes: &mut &[u8]) -> Option<u32> {
+    take_bytes::<4>(bytes).map(u32::from_le_bytes)
+}
+
+async fn read_entry(app: &AppHandle, stamp: &SourceStamp, rung: u32) -> Option<Vec<u8>> {
+    match app.playback_cache_read(&stamp.disk_key(rung)).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            logging::debug!(error.code = %error.code(), "thumbnail cache read failed");
+            None
+        }
+    }
+}
+
+async fn read_from_disk(
+    app: &AppHandle,
+    stamp: &SourceStamp,
+    request: &ThumbnailRequest,
+) -> DiskLookup {
+    let missing = DiskLookup {
+        image: None,
+        has_base: false,
+    };
+    let Some(bytes) = read_entry(app, stamp, DISK_BASE_RUNG).await else {
+        return missing;
+    };
+    let Some(base) = parse_record(&bytes, DISK_BASE_RUNG) else {
+        return missing;
+    };
+    let Some(rung) = requested_rung(base.metadata.dimensions, request) else {
+        return missing;
+    };
+    if rung <= DISK_BASE_RUNG {
+        let image = base.decode(rung);
+        return DiskLookup {
+            has_base: image.is_some(),
+            image,
+        };
+    }
+    let image = if rung <= BROWSE_CEILING {
+        read_entry(app, stamp, rung)
+            .await
+            .and_then(|bytes| parse_record(&bytes, rung)?.decode(rung))
+    } else {
+        None
+    };
+    DiskLookup {
+        image,
+        has_base: true,
+    }
+}
+
+async fn persist_entries(app: AppHandle, entries: Vec<DiskEntry>) {
+    for entry in entries {
+        let bytes = match encode_record(&entry.image) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                logging::debug!(reason = %error, "thumbnail cache encoding failed");
+                continue;
+            }
+        };
+        if let Err(error) = app.playback_cache_write(&entry.key, &bytes).await {
+            logging::debug!(error.code = %error.code(), "thumbnail cache write failed");
+            continue;
+        }
+        let writes = DISK_WRITES.fetch_add(1, Ordering::Relaxed) + 1;
+        if writes.is_multiple_of(CACHE_EVICT_EVERY)
+            && let Err(error) = app
+                .playback_cache_evict(app::playback::PLAYBACK_DISK_CACHE_BUDGET)
+                .await
+        {
+            logging::debug!(error.code = %error.code(), "thumbnail cache eviction failed");
+        }
+    }
+}
+
 async fn load_and_decode(
     app: &AppHandle,
     request: &ThumbnailRequest,
-) -> Result<DecodedImage, MediaState> {
+) -> Result<(DecodedImage, Vec<DiskEntry>), MediaState> {
     let item = &request.item;
-    let input = match item.source() {
+    let (input, stamp) = match item.source() {
         MediaSource::Placeholder(state) => return Err(state.clone()),
         MediaSource::Encoded(bytes) => {
             if bytes.len() as u64 > MAX_INPUT_BYTES {
                 return Err(MediaState::TooLarge);
             }
-            JobInput::Bytes(bytes.clone())
+            (JobInput::Bytes(bytes.clone()), None)
         }
         MediaSource::Asset(path) => {
             let source = app
@@ -918,9 +1175,17 @@ async fn load_and_decode(
             if source.size() > MAX_INPUT_BYTES {
                 return Err(MediaState::TooLarge);
             }
-            JobInput::Path(source.absolute_path().to_path_buf())
+            let stamp = SourceStamp {
+                path: source.absolute_path().to_path_buf(),
+                size: source.size(),
+                modified: source.modified_ms(),
+            };
+            (JobInput::Path(stamp.path.clone()), Some(stamp))
         }
-        MediaSource::LocalFile(path) => JobInput::Path(path.clone()),
+        MediaSource::LocalFile(path) => (
+            JobInput::Path(path.clone()),
+            SourceStamp::of_local_file(path),
+        ),
         MediaSource::ProjectFile(path) => {
             let source = app
                 .project_file_source(path)
@@ -929,23 +1194,58 @@ async fn load_and_decode(
             if source.size() > MAX_INPUT_BYTES {
                 return Err(MediaState::TooLarge);
             }
-            let bytes = app
-                .read_project_file(path)
-                .await
-                .map_err(|error| map_app_error(&error))?;
-            JobInput::Bytes(Arc::from(bytes))
+            let stamp = SourceStamp {
+                path: source.absolute_path().to_path_buf(),
+                size: source.size(),
+                modified: source.modified_ms(),
+            };
+            (JobInput::ProjectFile(path.clone()), Some(stamp))
         }
     };
-    input.decode(request)
+    let Some(stamp) = stamp else {
+        let decoded = input.decode(app, request).await?;
+        return Ok((finish_decoding(decoded)?, Vec::new()));
+    };
+    let cached = read_from_disk(app, &stamp, request).await;
+    if let Some(image) = cached.image {
+        return Ok((finish_decoding(image)?, Vec::new()));
+    }
+    let mut decoded = input.decode(app, request).await?;
+    if let Some(rgba) = decoded.resized(decoded.rung.max(DISK_BASE_RUNG)) {
+        decoded.rgba = rgba;
+    }
+    let base = (!cached.has_base).then_some(DISK_BASE_RUNG);
+    let exact = (decoded.rung > DISK_BASE_RUNG && decoded.rung <= BROWSE_CEILING)
+        .then_some(decoded.rung);
+    let entries = base
+        .into_iter()
+        .chain(exact)
+        .map(|rung| DiskEntry {
+            key: stamp.disk_key(rung),
+            image: RawImage {
+                rgba: decoded
+                    .resized(rung)
+                    .unwrap_or_else(|| decoded.rgba.clone()),
+                metadata: decoded.metadata.clone(),
+                rung,
+            },
+        })
+        .collect();
+    Ok((finish_decoding(decoded)?, entries))
 }
 
 enum JobInput {
     Path(PathBuf),
+    ProjectFile(WorkspacePath),
     Bytes(Arc<[u8]>),
 }
 
 impl JobInput {
-    fn decode(self, request: &ThumbnailRequest) -> Result<DecodedImage, MediaState> {
+    async fn decode(
+        self,
+        app: &AppHandle,
+        request: &ThumbnailRequest,
+    ) -> Result<RawImage, MediaState> {
         match self {
             Self::Path(path) => {
                 let reader = ImageReader::open(path).map_err(|error| map_io_error(&error))?;
@@ -964,10 +1264,14 @@ impl JobInput {
                 };
                 decode_reader(reader, request)
             }
-            Self::Bytes(bytes) => {
-                let reader = ImageReader::new(Cursor::new(bytes));
-                decode_reader(reader, request)
+            Self::ProjectFile(path) => {
+                let bytes = app
+                    .read_project_file(&path)
+                    .await
+                    .map_err(|error| map_app_error(&error))?;
+                decode_reader(ImageReader::new(Cursor::new(bytes)), request)
             }
+            Self::Bytes(bytes) => decode_reader(ImageReader::new(Cursor::new(bytes)), request),
         }
     }
 }
@@ -975,7 +1279,7 @@ impl JobInput {
 fn decode_reader<R: BufRead + Seek>(
     reader: ImageReader<R>,
     request: &ThumbnailRequest,
-) -> Result<DecodedImage, MediaState> {
+) -> Result<RawImage, MediaState> {
     let mut limits = Limits::no_limits();
     limits.max_image_width = Some(u32::MAX);
     limits.max_image_height = Some(u32::MAX);
@@ -998,7 +1302,7 @@ fn decode_reader<R: BufRead + Seek>(
             animated_frame(decoder)?
         }
         ImageFormat::Png => {
-            let decoder = image::codecs::png::PngDecoder::with_limits(reader.into_inner(), limits)
+            let decoder = PngDecoder::with_limits(reader.into_inner(), limits)
                 .map_err(map_image_error)?;
             let (width, height) = decoder.dimensions();
             check_dimensions(width, height)?;
@@ -1029,13 +1333,28 @@ fn decode_reader<R: BufRead + Seek>(
     }
     decoded.metadata.format = format_name(format);
     decoded.rung = decoded.rung.max(resolve_decoded_rung(&decoded, request)?);
-    finish_decoding(decoded)
+    Ok(decoded)
 }
 
 struct RawImage {
     rgba: RgbaImage,
     metadata: ImageMetadata,
     rung: u32,
+}
+
+impl RawImage {
+    fn resized(&self, rung: u32) -> Option<RgbaImage> {
+        let (width, height) = self.metadata.dimensions;
+        let (width, height) = rung_dimensions(width, height, rung);
+        ((width, height) != self.rgba.dimensions()).then(|| {
+            image::imageops::resize(
+                &self.rgba,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            )
+        })
+    }
 }
 
 fn static_frame<D: ImageDecoder>(mut decoder: D) -> Result<RawImage, MediaState> {
@@ -1093,26 +1412,12 @@ fn check_dimensions(width: u32, height: u32) -> Result<(), MediaState> {
 }
 
 fn resolve_decoded_rung(decoded: &RawImage, request: &ThumbnailRequest) -> Result<u32, MediaState> {
-    let Some(target) = decode_target(
-        decoded.metadata.dimensions.0,
-        decoded.metadata.dimensions.1,
-        request,
-    ) else {
-        return Err(MediaState::TooLarge);
-    };
-    Ok(rung_for(target, request.tier))
+    requested_rung(decoded.metadata.dimensions, request).ok_or(MediaState::TooLarge)
 }
 
 fn finish_decoding(mut decoded: RawImage) -> Result<DecodedImage, MediaState> {
-    let (width, height) = decoded.metadata.dimensions;
-    let (target_width, target_height) = rung_dimensions(width, height, decoded.rung);
-    if (target_width, target_height) != (width, height) {
-        decoded.rgba = image::imageops::resize(
-            &decoded.rgba,
-            target_width,
-            target_height,
-            image::imageops::FilterType::Triangle,
-        );
+    if let Some(rgba) = decoded.resized(decoded.rung) {
+        decoded.rgba = rgba;
     }
     let mut buffer = decoded.rgba;
     for pixel in buffer.as_chunks_mut::<4>().0 {
@@ -1167,7 +1472,6 @@ mod tests {
 
     use app::AssetType;
     use gpui::TestAppContext;
-    use image::ImageEncoder as _;
 
     use super::*;
     use crate::design::media::frame::{MediaItem, MediaSource};
@@ -1383,7 +1687,7 @@ mod tests {
         let second = [200, 100, 50, 255];
         let bytes = two_frame_gif(first, second);
         let decoded = ImageReader::new(Cursor::new(bytes.as_slice()));
-        let decoded = decode_reader(decoded, &request).unwrap();
+        let decoded = finish_decoding(decode_reader(decoded, &request).unwrap()).unwrap();
         let image = decoded.image;
         assert_eq!(image.as_bytes(0).unwrap().len(), 4);
         assert!(image.as_bytes(1).is_none());
@@ -1780,5 +2084,306 @@ mod tests {
         assert!(cache.presentation(&first).image().is_some());
         assert!(cache.presentation(&second).image().is_none());
         assert!(cache.best_contained(&second.item).is_none());
+    }
+
+    fn raw_image(alpha: bool) -> RawImage {
+        let opacity = if alpha { 128 } else { u8::MAX };
+        RawImage {
+            rgba: RgbaImage::from_fn(512, 256, |x, y| {
+                image::Rgba([x as u8, y as u8, (x ^ y) as u8, opacity])
+            }),
+            metadata: ImageMetadata {
+                dimensions: (4000, 2000),
+                alpha,
+                icc: !alpha,
+                format: "jpg",
+            },
+            rung: DISK_BASE_RUNG,
+        }
+    }
+
+    #[test]
+    fn disk_records_round_trip_pixels_and_metadata() {
+        for alpha in [false, true] {
+            let image = raw_image(alpha);
+            let bytes = encode_record(&image).unwrap();
+            let record = parse_record(&bytes, DISK_BASE_RUNG).unwrap();
+            assert_eq!(record.metadata, image.metadata);
+            let decoded = record.decode(256).unwrap();
+            assert_eq!(decoded.rgba, image.rgba);
+            let finished = finish_decoding(decoded).unwrap();
+            assert_eq!(finished.rung, 256);
+            assert_eq!(finished.bytes, 256 * 128 * 4);
+            assert_eq!(finished.metadata.dimensions, (4000, 2000));
+        }
+    }
+
+    #[test]
+    fn damaged_disk_records_are_rejected() {
+        let decodes = |bytes: &[u8], rung| {
+            parse_record(bytes, rung)
+                .and_then(|record| record.decode(rung))
+                .is_some()
+        };
+        let bytes = encode_record(&raw_image(true)).unwrap();
+        assert!(decodes(&bytes, DISK_BASE_RUNG));
+        assert!(!decodes(&bytes, 1024));
+        assert!(!decodes(&[], DISK_BASE_RUNG));
+        assert!(!decodes(&bytes[..10], DISK_BASE_RUNG));
+        assert!(!decodes(&bytes[..bytes.len() - 1], DISK_BASE_RUNG));
+        let mut wrong_magic = bytes.clone();
+        wrong_magic[0] = b'X';
+        assert!(!decodes(&wrong_magic, DISK_BASE_RUNG));
+        let mut oversized = bytes.clone();
+        oversized[4..12].fill(u8::MAX);
+        assert!(!decodes(&oversized, DISK_BASE_RUNG));
+        let mut damaged_payload = bytes.clone();
+        let header = bytes.len() - parse_record(&bytes, DISK_BASE_RUNG).unwrap().payload.len();
+        damaged_payload[header..header + 32].fill(0);
+        assert!(!decodes(&damaged_payload, DISK_BASE_RUNG));
+    }
+
+    #[test]
+    fn disk_keys_are_valid_and_change_with_every_input() {
+        let stamp = |path: &str, size, modified| SourceStamp {
+            path: PathBuf::from(path),
+            size,
+            modified,
+        };
+        let keys = [
+            stamp("/media/a.png", 1, 2).disk_key(512),
+            stamp("/media/a.png", 1, 2).disk_key(1024),
+            stamp("/media/a.png", 1, 3).disk_key(512),
+            stamp("/media/a.png", 2, 2).disk_key(512),
+            stamp("/media/b.png", 1, 2).disk_key(512),
+        ];
+        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len());
+        for key in &keys {
+            assert!(key.starts_with("t1"));
+            assert_eq!(key.len(), 18);
+            assert!(key.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+        }
+    }
+
+    fn local_request(path: &Path, edge: f32) -> ThumbnailRequest {
+        ThumbnailRequest::new(
+            MediaItem::new(
+                "photo",
+                "photo.png",
+                AssetType::Image,
+                MediaSource::LocalFile(path.to_path_buf()),
+            ),
+            Size {
+                width: px(edge),
+                height: px(edge),
+            },
+            1.,
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        )
+    }
+
+    fn write_with_modified(path: &Path, bytes: &[u8], modified: std::time::SystemTime) {
+        std::fs::write(path, bytes).expect("source file");
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(modified))
+            .expect("modification time");
+    }
+
+    #[test]
+    fn cached_base_rung_replaces_the_original_until_it_is_damaged() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let project = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(project.path().to_path_buf(), "Thumbnails")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project");
+        let directory = tempfile::tempdir().expect("media directory");
+        let path = directory.path().join("photo.png");
+        RgbaImage::from_fn(1600, 800, |x, y| {
+            image::Rgba([x as u8, y as u8, 40, u8::MAX])
+        })
+        .save(&path)
+        .expect("source image");
+        let original = std::fs::read(&path).expect("source bytes");
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        write_with_modified(&path, &original, modified);
+
+        let (decoded, entries) = runtime
+            .block_on(load_and_decode(&handle, &local_request(&path, 100.)))
+            .expect("cold decode");
+        assert_eq!(decoded.rung, 128);
+        assert_eq!(decoded.bytes, 128 * 64 * 4);
+        assert_eq!(entries.len(), 1);
+        runtime.block_on(persist_entries(handle.clone(), entries));
+
+        write_with_modified(&path, &vec![0; original.len()], modified);
+        for (edge, rung) in [(100., 128), (300., 384), (500., 512)] {
+            let (decoded, entries) = runtime
+                .block_on(load_and_decode(&handle, &local_request(&path, edge)))
+                .expect("disk hit");
+            assert_eq!(decoded.rung, rung);
+            assert_eq!(decoded.bytes as u32, rung * rung / 2 * 4);
+            assert_eq!(decoded.metadata.dimensions, (1600, 800));
+            assert_eq!(decoded.metadata.format, "png");
+            assert!(entries.is_empty());
+        }
+        assert!(
+            runtime
+                .block_on(load_and_decode(&handle, &local_request(&path, 900.)))
+                .is_err()
+        );
+
+        write_with_modified(&path, &original, modified);
+        let base_key = SourceStamp::of_local_file(&path)
+            .expect("source stamp")
+            .disk_key(DISK_BASE_RUNG);
+        let (decoded, entries) = runtime
+            .block_on(load_and_decode(&handle, &local_request(&path, 900.)))
+            .expect("larger rung");
+        assert_eq!(decoded.rung, 1024);
+        assert_eq!(entries.len(), 1);
+        assert!(entries.iter().all(|entry| entry.key != base_key));
+
+        runtime
+            .block_on(handle.playback_cache_write(&base_key, b"OFT1 damaged"))
+            .expect("damaged entry");
+        let (decoded, entries) = runtime
+            .block_on(load_and_decode(&handle, &local_request(&path, 300.)))
+            .expect("fallback decode");
+        assert_eq!(decoded.rung, 384);
+        assert!(entries.iter().any(|entry| entry.key == base_key));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    fn square_request(id: &str, edge: f32) -> ThumbnailRequest {
+        ThumbnailRequest::new(
+            item(id, 1),
+            Size {
+                width: px(edge),
+                height: px(edge),
+            },
+            1.,
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        )
+    }
+
+    fn large_metadata() -> ImageMetadata {
+        ImageMetadata {
+            dimensions: (4000, 4000),
+            alpha: false,
+            icc: false,
+            format: "png",
+        }
+    }
+
+    #[gpui_kit::test]
+    fn rung_upgrades_report_their_own_latency(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1024));
+        let cx = cx.add_empty_window();
+        let small = square_request("alpha", 200.);
+        let large = square_request("alpha", 800.);
+        let finish = |cache: &mut ThumbnailCache,
+                      requested: u32,
+                      rung: u32,
+                      cx: &mut Context<ThumbnailCache>| {
+            let key = key("alpha", 1, requested);
+            cache.jobs.push(running_job(key.clone()));
+            let decoded = DecodedImage {
+                image: Arc::new(RenderImage::new(vec![image::Frame::new(RgbaImage::new(
+                    1, 1,
+                ))])),
+                bytes: 4,
+                metadata: large_metadata(),
+                rung,
+            };
+            cache.complete(key, 1, Some(Ok(decoded)), cx);
+        };
+        let latency = |cache: &ThumbnailCache, request: &ThumbnailRequest| {
+            let presentation = cache.presentation(request);
+            presentation
+                .ready_at()
+                .unwrap()
+                .checked_duration_since(presentation.visible_since().unwrap())
+        };
+        cx.update(|window, cx| {
+            cache.update(cx, |cache, cx| {
+                cache.replace_interest(vec![small.clone()], Vec::new(), window, cx);
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cache.update(cx, |cache, cx| {
+            finish(cache, 0, 256, cx);
+            assert_eq!(latency(cache, &small), Some(Duration::from_secs(1)));
+        });
+        cx.executor().advance_clock(Duration::from_secs(600));
+        cx.update(|window, cx| {
+            cache.update(cx, |cache, cx| {
+                cache.replace_interest(vec![large.clone()], Vec::new(), window, cx);
+                assert!(cache.presentation(&large).image().is_some());
+                assert_eq!(latency(cache, &large), Some(Duration::from_secs(1)));
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cache.update(cx, |cache, cx| {
+            finish(cache, 1024, 1024, cx);
+            assert_eq!(latency(cache, &large), Some(Duration::from_secs(2)));
+        });
+    }
+
+    #[test]
+    fn shown_placeholder_outlives_unrelated_residents_while_its_upgrade_loads() {
+        let mut cache = cache(8);
+        cache.insert_for_test(key("alpha", 1, 256), 4);
+        cache
+            .metadata
+            .insert(revision("alpha", 1), large_metadata());
+        cache.visible = vec![square_request("alpha", 800.)];
+        assert_eq!(cache.job_plan(MAX_JOBS).len(), 1);
+        cache.insert_for_test(key("beta", 1, 128), 4);
+        cache.insert_for_test(key("gamma", 1, 128), 4);
+        assert_eq!(
+            cache.resident_keys(),
+            vec![key("alpha", 1, 256), key("gamma", 1, 128)]
+        );
+        cache.visible.clear();
+        cache.insert_for_test(key("delta", 1, 128), 4);
+        assert_eq!(
+            cache.resident_keys(),
+            vec![key("gamma", 1, 128), key("delta", 1, 128)]
+        );
+    }
+
+    #[test]
+    fn visible_requests_are_planned_before_prefetch() {
+        let mut cache = cache(1024);
+        cache.visible = vec![square_request("visible", 100.)];
+        cache.prefetch = vec![square_request("prefetch", 100.)];
+        let planned = |limit| {
+            cache
+                .job_plan(limit)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(planned(1), vec![key("visible", 1, 0)]);
+        assert_eq!(
+            planned(MAX_JOBS),
+            vec![key("visible", 1, 0), key("prefetch", 1, 0)]
+        );
     }
 }
