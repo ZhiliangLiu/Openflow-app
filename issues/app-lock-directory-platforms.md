@@ -10,7 +10,7 @@ Module: app
 
 - `crates/workspace/src/lease.rs` still uses Unix-only `std::os::fd` and `rustix` APIs; the Windows project lease is not implemented.
 - `crates/app/tests/lock_contention.rs` has run only on macOS; equivalent contention results on Windows and Linux are not recorded.
-- The Linux CI workflow covers only `workspace` and does not run the `app` lock contention test.
+- `.github/workflows/rust-tests.yaml` defines a scheduled `cargo test --workspace` job on `ubuntu-24.04` and `macos-15`, which includes the `app` lock contention test, but a scheduled workflow runs only once the default branch contains the file, and there is no recorded result. It has no Windows job.
 
 ## Impact
 
