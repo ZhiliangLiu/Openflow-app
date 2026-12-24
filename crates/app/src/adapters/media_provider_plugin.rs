@@ -2479,9 +2479,7 @@ impl WasmMediaProvider {
         let response = provider
             .price(plugin_request, cancel.clone())
             .await
-            .map_err(|error| {
-                classify_call_error(error, dispatch.started() != 0, cancel.is_cancelled())
-            })?;
+            .map_err(|error| classify_query_error(error, &dispatch, cancel.is_cancelled()))?;
         let Some(response) = response else {
             return Ok(None);
         };
@@ -2517,9 +2515,8 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
                 let output = provider
                     .generate(prepared.request.clone(), context.cancel.clone())
                     .await;
-                let dispatched = dispatch.started() != 0;
                 let output = output.map_err(|error| {
-                    classify_call_error(error, dispatched, context.cancel.is_cancelled())
+                    classify_generate_error(error, &dispatch, context.cancel.is_cancelled())
                 })?;
                 match output {
                     ProviderSubmission::Deferred(after) => {
@@ -2571,7 +2568,7 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
             let dispatch = ProviderDispatch::new();
             let provider = self.provider.clone().with_dispatch(dispatch.clone());
             let output = provider.resume(plugin_data, context.cancel.clone()).await;
-            let dispatched = dispatch.started() != 0;
+            let dispatched = dispatch.started() != 0 || dispatch.network_failed();
             let output = output.map_err(|error| {
                 classify_resume_error(
                     error,
@@ -2607,9 +2604,8 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
             let dispatch = ProviderDispatch::new();
             let provider = self.provider.clone().with_dispatch(dispatch.clone());
             let outcome = provider.cancel(plugin_data, context.cancel.clone()).await;
-            let dispatched = dispatch.started() != 0;
             let outcome = outcome.map_err(|error| {
-                classify_call_error(error, dispatched, context.cancel.is_cancelled())
+                classify_query_error(error, &dispatch, context.cancel.is_cancelled())
             })?;
             Ok(match outcome {
                 ProviderCancelOutcome::Cancelled => MediaCancel::Confirmed,
@@ -2639,11 +2635,7 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
                 .balance(context.cancel.clone())
                 .await
                 .map_err(|error| {
-                    classify_call_error(
-                        error,
-                        dispatch.started() != 0,
-                        context.cancel.is_cancelled(),
-                    )
+                    classify_query_error(error, &dispatch, context.cancel.is_cancelled())
                 })?;
             let Some(response) = response else {
                 return Err(ProviderError::unsupported(
@@ -3550,6 +3542,42 @@ fn attach_detail_key(error: ProviderError, detail_key: Option<String>) -> Provid
     }
 }
 
+fn is_network_failure(error: &PluginError, dispatch: &ProviderDispatch) -> bool {
+    error.code() == PluginErrorCode::CapabilityUnavailable
+        && error.domain_code().is_none()
+        && dispatch.network_failed()
+}
+
+fn classify_generate_error(
+    error: PluginError,
+    dispatch: &ProviderDispatch,
+    outer_cancelled: bool,
+) -> ProviderError {
+    let dispatched = dispatch.started() != 0;
+    if outer_cancelled || !is_network_failure(&error, dispatch) {
+        return classify_call_error(error, dispatched, outer_cancelled);
+    }
+    if dispatched {
+        ProviderError::ResultUnknown { remote_id: None }
+            .with_detail_key("providers.connection_interrupted")
+    } else {
+        ProviderError::NotSubmitted
+    }
+}
+
+fn classify_query_error(
+    error: PluginError,
+    dispatch: &ProviderDispatch,
+    outer_cancelled: bool,
+) -> ProviderError {
+    if outer_cancelled || !is_network_failure(&error, dispatch) {
+        return classify_call_error(error, dispatch.started() != 0, outer_cancelled);
+    }
+    ProviderError::Network {
+        message: "media plugin reported a network failure".to_owned(),
+    }
+}
+
 fn classify_call_error(
     error: PluginError,
     dispatched: bool,
@@ -3680,14 +3708,18 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
-        canonical_auth_origin, classify_call_error, classify_resume_error, compress_image_to_fit,
+        canonical_auth_origin, classify_call_error, classify_generate_error, classify_query_error,
+        classify_resume_error, compress_image_to_fit,
         decode_base64, deferred_retry_delay, extract_provider_configs, extract_secret,
         generate_parameters, hmac_sha256_hex, infer_mime, load_or_create_connection_key,
         load_template_bytes, media_type_from_url, parse_balance, parse_price,
         parse_provider_catalog, parse_provider_rules, valid_auth_header,
         validate_provider_settings, validate_staging_file,
     };
-    use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
+    use plugins::{
+        PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, ProviderDispatch,
+        StagingFile,
+    };
     use providers::{
         AudioRequest, MediaRequest, MediaSelection, PromptSlotSyntax, ProviderError, RequestBudget,
         SlotNumbering, VideoRequest,
@@ -4107,6 +4139,44 @@ mod tests {
                 budget: RequestBudget::Upstream,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn network_failures_depend_on_whether_the_request_was_sent() {
+        let unavailable = PluginError::new(PluginErrorCode::CapabilityUnavailable);
+        let dispatch = ProviderDispatch::new();
+        assert_eq!(
+            classify_generate_error(unavailable.clone(), &dispatch, false).code(),
+            "providers.unsupported"
+        );
+
+        dispatch.record_network_failure();
+        assert_eq!(
+            classify_generate_error(unavailable.clone(), &dispatch, false).code(),
+            "providers.not_submitted"
+        );
+        assert_eq!(
+            classify_query_error(unavailable.clone(), &dispatch, false).code(),
+            "providers.network"
+        );
+
+        dispatch.begin();
+        assert_eq!(
+            classify_generate_error(unavailable.clone(), &dispatch, false).code(),
+            "providers.unsupported"
+        );
+        dispatch.record_network_failure();
+        let interrupted = classify_generate_error(unavailable.clone(), &dispatch, false);
+        assert_eq!(interrupted.code(), "providers.result_unknown");
+        assert_eq!(
+            interrupted.detail_key(),
+            Some("providers.connection_interrupted")
+        );
+        assert!(!interrupted.retryable());
+        assert!(matches!(
+            classify_generate_error(unavailable, &dispatch, true),
+            ProviderError::Cancelled
         ));
     }
 

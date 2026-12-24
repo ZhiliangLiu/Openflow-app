@@ -127,6 +127,7 @@ pub struct ConnectorError {
     kind: ConnectorErrorCode,
     external_message: Option<ExternalMessage>,
     source: Option<Arc<dyn Error + Send + Sync + 'static>>,
+    before_send: bool,
 }
 
 impl ConnectorError {
@@ -135,6 +136,7 @@ impl ConnectorError {
             kind,
             external_message: None,
             source: None,
+            before_send: false,
         }
     }
 
@@ -188,6 +190,15 @@ impl ConnectorError {
         self
     }
 
+    pub(crate) fn with_before_send(mut self, before_send: bool) -> Self {
+        self.before_send = before_send;
+        self
+    }
+
+    pub fn failed_before_send(&self) -> bool {
+        self.before_send
+    }
+
     pub fn kind(&self) -> ConnectorErrorCode {
         self.kind
     }
@@ -236,6 +247,7 @@ impl From<ConnectorError> for AppError {
             kind,
             external_message,
             source,
+            before_send: _,
         } = error;
         let mut builder = AppError::builder(kind.code());
         if let Some(message) = external_message {

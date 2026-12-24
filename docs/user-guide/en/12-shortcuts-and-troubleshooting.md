@@ -177,6 +177,8 @@ Quick Open and the file tree open supported images, videos and audio in the medi
 
 ## Troubleshooting
 
+Every red error notice has a copy icon button on the right that copies the full error text. You can also select the text in the notice with the pointer and press `Cmd/Ctrl+C`.
+
 ### Missing or Rejected API Keys and Credential File Errors
 
 - **Symptoms**: `The provider rejected the key. Update it in provider settings.`, `The search service rejected the key.`, or `The local credentials file is unavailable or cannot be read.`

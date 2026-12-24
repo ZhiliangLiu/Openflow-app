@@ -390,7 +390,9 @@ async fn execute_plugin_http_inner(
             .url
             .port_or_known_default()
             .ok_or_else(|| plugin_error(PluginErrorCode::PermissionDenied))?;
-        let addresses = resolve_addresses(host, port, call.deadline, &call.cancellation).await?;
+        let addresses = resolve_addresses(host, port, call.deadline, &call.cancellation)
+            .await
+            .inspect_err(|error| record_network_failure(call, error))?;
         if addresses
             .iter()
             .any(|address| !public_address(address.ip()))
@@ -448,7 +450,16 @@ async fn execute_plugin_http_inner(
             RequestContext::new(call.deadline, call.cancellation.clone()),
         )
         .await
-        .map_err(connector_error)?;
+        .map_err(|error| {
+            if error.failed_before_send()
+                && let Some(dispatch) = &call.dispatch
+            {
+                dispatch.retract();
+            }
+            let error = connector_error(error);
+            record_network_failure(call, &error);
+            error
+        })?;
     if let Some(limit) = limits.staged_file
         && response.body().len() as u64 > limit
     {
@@ -712,6 +723,14 @@ fn public_ipv6(address: Ipv6Addr) -> bool {
     !(segments[0] == 0x3fff && (segments[1] & 0xf000) == 0)
 }
 
+fn record_network_failure(call: &PluginHttpCall, error: &PluginError) {
+    if error.code() == PluginErrorCode::CapabilityUnavailable
+        && let Some(dispatch) = &call.dispatch
+    {
+        dispatch.record_network_failure();
+    }
+}
+
 fn connector_error(error: ConnectorError) -> PluginError {
     let code = match error.kind() {
         ConnectorErrorCode::Cancelled => PluginErrorCode::Cancelled,
@@ -730,14 +749,21 @@ fn plugin_error(code: PluginErrorCode) -> PluginError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
     use super::{
-        HttpLimits, MAX_PLUGIN_HTTP_BODY, ResponseMode, filter_response_headers,
-        prepare_plugin_http, redact_response_body, request_header_allowed, request_policy,
+        HttpLimits, MAX_PLUGIN_HTTP_BODY, PluginHttpCall, ResponseMode, execute_plugin_http,
+        filter_response_headers, prepare_plugin_http, redact_response_body, request_header_allowed,
+        request_policy,
     };
     use plugins::{
         CallPurpose, PermissionGrants, PluginErrorCode, PluginHttpMethod, PluginHttpRequest,
-        ProviderAuth,
+        PluginId, ProviderAuth, ProviderDispatch,
     };
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::TcpListener;
+    use types::CancellationToken;
 
     fn provider_auth() -> ProviderAuth {
         ProviderAuth::new(
@@ -932,6 +958,52 @@ mod tests {
         )
         .expect_err("path outside the auth prefix");
         assert_eq!(error.code(), PluginErrorCode::PermissionDenied);
+    }
+
+    fn loopback_call(origin: &str, dispatch: &ProviderDispatch) -> PluginHttpCall {
+        PluginHttpCall {
+            plugin: PluginId::parse("example.test").expect("plugin id"),
+            purpose: CallPurpose::ProviderGenerate,
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancellation: CancellationToken::new(),
+            effective_grants: loopback_grants(),
+            provider_auth: Some(Arc::new(loopback_auth(origin))),
+            dispatch: Some(dispatch.clone()),
+            request: loopback_request(&format!("{origin}/v1/info"), true),
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_connection_is_recorded_as_never_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let origin = format!("http://{}", listener.local_addr().expect("address"));
+        drop(listener);
+        let dispatch = ProviderDispatch::new();
+        let error = execute_plugin_http(&loopback_call(&origin, &dispatch), ResponseMode::Buffered)
+            .await
+            .expect_err("refused connection");
+        assert_eq!(error.code(), PluginErrorCode::CapabilityUnavailable);
+        assert!(dispatch.network_failed());
+        assert_eq!(dispatch.started(), 0);
+    }
+
+    #[tokio::test]
+    async fn connection_dropped_after_the_request_is_recorded_as_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let origin = format!("http://{}", listener.local_addr().expect("address"));
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let mut request = [0_u8; 1024];
+            stream.read(&mut request).await.expect("request")
+        });
+        let dispatch = ProviderDispatch::new();
+        let error = execute_plugin_http(&loopback_call(&origin, &dispatch), ResponseMode::Buffered)
+            .await
+            .expect_err("dropped connection");
+        assert!(server.await.expect("server") > 0);
+        assert_eq!(error.code(), PluginErrorCode::CapabilityUnavailable);
+        assert!(dispatch.network_failed());
+        assert_eq!(dispatch.started(), 1);
     }
 
     #[test]

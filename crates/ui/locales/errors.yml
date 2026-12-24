@@ -230,6 +230,9 @@ error.providers.not_submitted:
 error.providers.result_unknown:
   en: 'The result status is unknown. Check the provider console before retrying.'
   zh-CN: '结果状态未知，请先在供应商控制台确认再重试。'
+error.providers.connection_interrupted:
+  en: 'The connection dropped and the provider may already have received the request. Check the provider console before retrying.'
+  zh-CN: '网络连接中断，供应商可能已收到请求。请先在供应商控制台确认，再重试。'
 error.providers.cancelled:
   en: 'The request was cancelled.'
   zh-CN: '请求已取消。'

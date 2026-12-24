@@ -150,7 +150,7 @@ SegmentedControl::new("projects-view", self.view)
 | IconButton | Switch Ghost/Outline and toggle Selected and Disabled; confirm Outline keeps the raised default surface, selected uses `state.selected` + `accent.text`, disabled drops the icon to `text.muted` at 50%, loading blocks activation, and the dropdown menu opens with its accessible label. |
 | Switch | Turn the switch off and toggle Disabled; confirm the neutral `border_control()` track and `surface.raised` thumb remain distinct from the on state and the dimmed disabled state. |
 | DialogActions | Toggle `primary_disabled` and open AppDialog. A disabled primary with `primary_disabled_reason(Some(reason))` has a caption, a hover tooltip and a keyboard focus stop that announces the reason; check the dialog tokens and the 20/14 alert density. |
-| InlineAlert | Clear Title and Detail to center the message and dismiss button. Add either to align them at the top. |
+| InlineAlert | Clear Title and Detail to center the message and dismiss button. Add either to align them at the top. Select the text with the pointer; switch the tone to Danger and copy the text with the icon button. |
 | MediaFrame | Use the short filmstrip thumbnail with `show_state_copy(false)`, then enable the copy and compare placeholder states. |
 | SegmentedControl | Toggle `full_width` to compare a start-aligned track with equal-width segments across the parent; confirm the 38 px Medium track, 2 px item gap and exact sliding indicator. |
 | Tabs | Switch Solid and Underline, toggle Menu, Icons and Disabled, select a tab, drag a tab to another position, and open the labeled overflow menu; confirm 32/36 heights, 14 px labels and independent suffixes. |
@@ -508,7 +508,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | --- | --- |
 | Purpose | Persistent region-level condition |
 | API | `InlineAlert::new(id, message).tone(StatusTone::{Info, Success, Warning, Danger}).title(…).detail(external_message).action(Button).dismissible(bool)` |
-| Implementation | Wrap a transparent Kit `Alert` in a tone-tinted surface with a tone-colored left accent border, a subtle border on the other sides and matching corner radii (`design/inline_alert.rs`). |
+| Implementation | Selectable Kit `Label`s for the title, message and detail in a tone-tinted surface with a tone-colored left accent border, a subtle border on the other sides and matching corner radii (`design/inline_alert.rs`). The Danger tone always adds an icon-only copy `IconButton` that copies the title, message and detail; screens do not add their own. |
 | Tokens | `border.subtle`, tone-colored icon and left accent, `radius.md`, `Body` |
 | Replaces | The custom-drawn error bar in `state/errors.rs`; the "temporarily unavailable" text in `home/plugins.rs` and `settings/shell_and_general.rs:1682` |
 

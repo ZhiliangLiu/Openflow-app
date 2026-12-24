@@ -2,17 +2,18 @@ use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Icon, Sizable as _, Size, alert::Alert};
+use gpui_kit::component::{Icon, Sizable as _, Size, label::Label};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div,
+    App, ClickEvent, ClipboardItem, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 
 use super::icons::{Concept, concept, status};
 use super::status::StatusTone;
-use super::{ActionButton, action_button_sized, typography};
+use super::{ActionButton, IconButton, action_button_sized, scaled, typography};
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -84,34 +85,82 @@ impl RenderOnce for InlineAlert {
         let color = self.tone.color(theme);
         let parent_id = Arc::new(self.id.clone());
         let single_line = self.detail.is_none() && self.title.is_none();
-        let alert = typography(
-            Alert::new(
-                ElementId::NamedChild(parent_id.clone(), "message".into()),
-                self.message,
+        let text = |name: &'static str, value: SharedString| {
+            typography(
+                Label::new(value)
+                    .id(ElementId::NamedChild(parent_id.clone(), name.into()))
+                    .selectable(true),
+                TypographyRole::Body,
+                size,
+                cx,
             )
-            .icon(
-                Icon::new(status(self.tone))
-                    .with_size(metrics.icon)
-                    .text_color(color),
+            .w_full()
+            .min_w_0()
+        };
+        let copy = (self.tone == StatusTone::Danger).then(|| {
+            let report = [
+                self.title.as_ref(),
+                Some(&self.message),
+                self.detail.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(SharedString::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+            IconButton::new(
+                ElementId::NamedChild(parent_id.clone(), "copy".into()),
+                concept(Concept::Copy),
+                rust_i18n::t!("shell.action.copy"),
             )
-            .when_some(self.title, |alert, title| alert.title(title)),
-            TypographyRole::Body,
-            size,
+            .with_size(Size::Small)
+            .confirming(concept(Concept::Copied))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+            })
+        });
+        let line_height = scaled(
+            theme
+                .style
+                .typography(TypographyRole::Body, size)
+                .line_height,
             cx,
-        )
-        .min_w_0()
-        .p(Pixels::ZERO)
-        .border(Pixels::ZERO)
-        .rounded(Pixels::ZERO)
-        .bg(theme.transparent())
-        .text_color(theme.colors.text.primary);
+        );
+        let message = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap(theme.style.space.control_gap)
+            .child(
+                h_flex().h(line_height).flex_shrink_0().child(
+                    Icon::new(status(self.tone))
+                        .with_size(metrics.icon)
+                        .text_color(color),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(self.title, |body, title| {
+                        body.child(
+                            text("title", title)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.colors.text.primary),
+                        )
+                    })
+                    .child(text("message", self.message).text_color(theme.colors.text.primary)),
+            );
+        let detail = self
+            .detail
+            .map(|detail| text("detail", detail).text_color(theme.colors.text.secondary));
         let close = self
             .dismissible
             .then_some(self.on_close)
             .flatten()
             .map(|on_close| {
                 action_button_sized(
-                    ElementId::NamedChild(parent_id, "close".into()),
+                    ElementId::NamedChild(parent_id.clone(), "close".into()),
                     true,
                     Size::Small,
                     cx,
@@ -127,6 +176,7 @@ impl RenderOnce for InlineAlert {
         let border_width = theme.style.border.width;
         h_flex()
             .id(self.id)
+            .role(Role::Alert)
             .test_support()
             .w_full()
             .min_w_0()
@@ -155,17 +205,71 @@ impl RenderOnce for InlineAlert {
                             .flex_1()
                             .min_w_0()
                             .gap(theme.style.space.control_gap)
-                            .child(alert)
-                            .when_some(self.detail, |body, detail| {
-                                body.child(
-                                    typography(div(), TypographyRole::Body, size, cx)
-                                        .text_color(theme.colors.text.secondary)
-                                        .child(detail),
-                                )
-                            }),
+                            .child(message)
+                            .children(detail),
                     )
                     .children(self.action.map(|action| action.cursor_default()))
+                    .children(copy.map(|copy| div().flex_shrink_0().child(copy)))
                     .children(close),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div,
+    };
+    use std::sync::Arc;
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::InlineAlert;
+    use crate::design::StatusTone;
+
+    struct AlertHost;
+
+    impl Render for AlertHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    InlineAlert::new("failed", "The connection dropped")
+                        .title("Generation failed")
+                        .detail("socket closed")
+                        .tone(StatusTone::Danger),
+                )
+                .child(InlineAlert::new("notice", "Saved").tone(StatusTone::Success))
+        }
+    }
+
+    fn copy_id(alert: &'static str) -> ElementId {
+        ElementId::NamedChild(Arc::new(alert.into()), "copy".into())
+    }
+
+    #[gpui_kit::test]
+    fn error_alerts_copy_their_full_text(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| AlertHost);
+            Root::new(view, window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(copy_id("notice")).is_none());
+            window.click(copy_id("failed"), cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("Generation failed\nThe connection dropped\nsocket closed".to_owned())
+            );
+        });
     }
 }
