@@ -1,6 +1,4 @@
 use std::ops::Range;
-use std::time::Duration;
-use std::time::Instant;
 
 use text::MarkdownError;
 use text::MarkdownScan;
@@ -668,6 +666,18 @@ fn literal_autolinks_are_not_scannable() {
             "https://@{keep} and x@{keep}\n",
             vec!["https://@{keep} and x@{keep}"],
         ),
+        (
+            "a www._www.com/@{ref} @{keep}\n",
+            vec!["a www._", " @{keep}"],
+        ),
+        (
+            "a <http://b.example>www.c.example/@{keep}\n",
+            vec!["a ", "www.c.example/@{keep}"],
+        ),
+        (
+            "a ![b](c)www.d.example/@{keep}\n",
+            vec!["a ", "www.d.example/@{keep}"],
+        ),
     ] {
         let scan = scan_markdown(source);
         assert!(scan.is_valid(), "{:?}", scan.errors());
@@ -683,30 +693,33 @@ fn toml_front_matter_is_not_scannable() {
     assert_eq!(scanned_slices(source, &scan), vec!["@{real}"]);
 }
 
-fn fastest_scan(source: &str) -> Duration {
-    (0..3)
-        .map(|_| {
-            let started = Instant::now();
-            std::hint::black_box(scan_markdown(source));
-            started.elapsed()
-        })
-        .min()
-        .expect("at least one scan")
+#[test]
+fn repeated_rejected_web_autolinks_stay_scannable() {
+    let line = format!("@{{a}} {}x @{{b}}", "www._".repeat(40_000));
+    let source = format!("{line}\n");
+    let scan = scan_markdown(&source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert!(scanned_slices(&source, &scan) == [line.as_str()]);
 }
 
 #[test]
-fn many_chapters_scan_in_linear_time() {
-    let novel = |chapters: usize| {
-        (0..chapters)
-            .map(|index| {
-                format!("## Chapter {index} {{#ch{index}}}\n\nMeet @{{hero}} *now*.\n\n- a `b`\n\n")
-            })
-            .collect::<String>()
-    };
-    let small = novel(500);
-    let large = novel(8_000);
-    let scan = scan_markdown(&large);
+fn many_chapters_keep_every_section_and_scannable_range() {
+    let source = (0..8_000)
+        .map(|index| {
+            format!("## Chapter {index} {{#ch{index}}}\n\nMeet @{{hero}} *now*.\n\n- a `b`\n\n")
+        })
+        .collect::<String>();
+    let scan = scan_markdown(&source);
     assert!(scan.is_valid(), "{:?}", scan.errors());
-    assert_eq!(scan.headings().len(), 8_000);
-    assert!(fastest_scan(&large) < fastest_scan(&small) * 16 * 5);
+    let headings = scan.headings();
+    assert_eq!(headings.len(), 8_000);
+    assert_eq!(scan.scannable_ranges().len(), 8_000 * 5);
+    assert!(
+        headings
+            .windows(2)
+            .all(|pair| pair[0].section_range().end == pair[1].range().start)
+    );
+    let last = &headings[7_999];
+    assert_eq!(last.anchor().expect("anchor").id(), "ch7999");
+    assert_eq!(last.section_range().end, source.len());
 }

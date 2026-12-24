@@ -375,6 +375,7 @@ struct DocumentCollector<'source> {
     skipped_depth: usize,
     link_depth: usize,
     container_depth: usize,
+    rejected_until: usize,
     autolinks: Vec<Range<usize>>,
 }
 
@@ -390,6 +391,7 @@ impl<'source> DocumentCollector<'source> {
             skipped_depth: 0,
             link_depth: 0,
             container_depth: 0,
+            rejected_until: 0,
             autolinks: Vec::new(),
         }
     }
@@ -476,9 +478,14 @@ impl<'source> DocumentCollector<'source> {
                     self.link_depth += 1;
                 } else {
                     self.skipped_depth = 1;
+                    self.starts_line = false;
                 }
             }
-            Tag::Image { .. } | Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) => {
+            Tag::Image { .. } => {
+                self.skipped_depth = 1;
+                self.starts_line = false;
+            }
+            Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) => {
                 self.skipped_depth = 1;
             }
             Tag::TableCell => self.cell_end = Some(range.end),
@@ -588,6 +595,7 @@ impl<'source> DocumentCollector<'source> {
                 &segment,
                 self.cell_end.unwrap_or(self.source.len()),
                 self.link_depth > 0,
+                &mut self.rejected_until,
                 &mut self.autolinks,
             );
         }
@@ -606,6 +614,7 @@ fn scan_autolink_literals(
     segment: &LiteralSegment,
     limit: usize,
     inside_link: bool,
+    rejected_until: &mut usize,
     autolinks: &mut Vec<Range<usize>>,
 ) {
     let bytes = source.as_bytes();
@@ -615,7 +624,7 @@ fn scan_autolink_literals(
     let mut cursor = floor;
     while cursor < segment.range.end {
         let autolink = match bytes.get(cursor) {
-            Some(b'h' | b'H' | b'w' | b'W') => {
+            Some(b'h' | b'H' | b'w' | b'W') if cursor >= *rejected_until => {
                 let previous = if cursor == segment.range.start && segment.starts_line {
                     None
                 } else {
@@ -623,9 +632,16 @@ fn scan_autolink_literals(
                         .checked_sub(1)
                         .and_then(|index| bytes.get(index).copied())
                 };
-                web_autolink_domain(bytes, cursor, previous)
-                    .and_then(|domain| web_autolink_end(source, domain, limit))
-                    .map(|end| cursor..end)
+                match web_autolink_domain(bytes, cursor, previous)
+                    .map(|domain| web_autolink_end(source, domain, limit))
+                {
+                    Some(Ok(end)) => Some(cursor..end),
+                    Some(Err(position)) => {
+                        *rejected_until = position;
+                        None
+                    }
+                    None => None,
+                }
             }
             Some(b'@') if !inside_link => {
                 email_autolink(bytes, floor..segment.range.end, cursor)
@@ -665,7 +681,7 @@ fn web_autolink_domain(bytes: &[u8], start: usize, previous: Option<u8>) -> Opti
         .map(|protocol| start + protocol.len())
 }
 
-fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Option<usize> {
+fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Result<usize, usize> {
     let mut continues_until = domain;
     let mut ends_at = |position: usize| {
         if position < continues_until {
@@ -683,13 +699,17 @@ fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Option<usize> 
     let mut seen = false;
     let mut penultimate_underscore = false;
     let mut last_underscore = false;
-    for (offset, character) in source.get(domain..limit)?.char_indices() {
+    let mut penultimate_label = domain;
+    let mut last_label = domain;
+    for (offset, character) in source.get(domain..limit).unwrap_or_default().char_indices() {
         let position = domain + offset;
         let continues = match character {
             '.' | '_' if ends_at(position) => false,
             '.' => {
                 penultimate_underscore = last_underscore;
                 last_underscore = false;
+                penultimate_label = last_label;
+                last_label = position + 1;
                 true
             }
             '_' => {
@@ -708,12 +728,15 @@ fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Option<usize> 
             break;
         }
     }
-    if !seen || penultimate_underscore || last_underscore {
-        return None;
+    if !seen {
+        return Err(domain);
+    }
+    if penultimate_underscore || last_underscore {
+        return Err(penultimate_label);
     }
     let mut opened = 0_usize;
     let mut closed = 0_usize;
-    for (offset, character) in source.get(path..limit)?.char_indices() {
+    for (offset, character) in source.get(path..limit).unwrap_or_default().char_indices() {
         let position = path + offset;
         match character {
             '(' => opened += 1,
@@ -721,7 +744,7 @@ fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Option<usize> 
             '!' | '"' | '&' | '\'' | ')' | '*' | ',' | '.' | ':' | ';' | '<' | '?' | ']' | '_'
             | '~' => {
                 if ends_at(position) {
-                    return Some(position);
+                    return Ok(position);
                 }
                 if character == ')' {
                     closed += 1;
@@ -729,12 +752,12 @@ fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Option<usize> 
             }
             _ => {
                 if character.is_whitespace() {
-                    return Some(position);
+                    return Ok(position);
                 }
             }
         }
     }
-    Some(limit)
+    Ok(limit)
 }
 
 fn autolink_trail_continuation(source: &str, start: usize) -> Option<usize> {
