@@ -66,6 +66,8 @@ pub struct CardPlan {
     pub rows: Vec<CardRow>,
     pub title_overlay: bool,
     pub thumbnail_aspect: f32,
+    pub simplified: bool,
+    pub reserved_height: Option<f32>,
 }
 
 impl CardPlan {
@@ -76,9 +78,14 @@ impl CardPlan {
     }
 
     pub fn required_height(&self, metrics: &CardMetrics) -> f32 {
-        let content: f32 = self.rows.iter().map(|row| row.height).sum();
-        let gaps = metrics.gap * self.rows.len().saturating_sub(1) as f32;
-        content + gaps
+        let content: f32 = self
+            .rows
+            .iter()
+            .map(|row| row.height)
+            .chain(self.reserved_height)
+            .sum();
+        let stacked = self.rows.len() + usize::from(self.reserved_height.is_some());
+        content + metrics.gap * stacked.saturating_sub(1) as f32
     }
 
     #[cfg(test)]
@@ -147,6 +154,18 @@ pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>
         strict
     } else {
         previous
+    }
+}
+
+pub fn select_tier_for_motion(
+    width: f32,
+    metrics: &CardMetrics,
+    previous: Option<CardTier>,
+    in_motion: bool,
+) -> CardTier {
+    match previous {
+        Some(previous) if in_motion && width.is_finite() && width > 0.0 => previous,
+        previous => select_tier(width, metrics, previous),
     }
 }
 
@@ -259,9 +278,33 @@ pub fn plan_card(
         rows,
         title_overlay: tier == CardTier::Minimal && content.image && content.thumbnail,
         thumbnail_aspect,
+        simplified: false,
+        reserved_height: None,
     };
     if let Some(limit) = height_limit.filter(|limit| limit.is_finite() && *limit > 0.0) {
         trim_to_height(&mut plan, limit, metrics);
+    }
+    plan
+}
+
+pub fn plan_card_for_motion(
+    tier: CardTier,
+    title_lines: usize,
+    content: &CardContent,
+    width: f32,
+    height_limit: Option<f32>,
+    metrics: &CardMetrics,
+    in_motion: bool,
+) -> CardPlan {
+    let mut plan = plan_card(tier, title_lines, content, width, height_limit, metrics);
+    if in_motion && tier == CardTier::Compact {
+        plan.simplified = true;
+        plan.reserved_height = plan
+            .rows
+            .iter()
+            .find(|row| row.kind == CardRowKind::Meta)
+            .map(|row| row.height);
+        plan.rows.retain(|row| row.kind != CardRowKind::Meta);
     }
     plan
 }
@@ -304,7 +347,8 @@ mod tests {
     use node_graph::DetailLevel;
 
     use super::{
-        CardContent, CardMetrics, CardRowKind, CardTier, detail_level, plan_card, select_tier,
+        CardContent, CardMetrics, CardRowKind, CardTier, detail_level, plan_card,
+        plan_card_for_motion, select_tier, select_tier_for_motion,
     };
 
     fn metrics() -> CardMetrics {
@@ -584,6 +628,59 @@ mod tests {
                 CardRowKind::Meta,
             ]
         );
+    }
+
+    #[test]
+    fn motion_freezes_the_previous_tier_until_the_viewport_settles() {
+        let compact = metrics().scaled(0.5);
+        let width = 224.0 * 0.5;
+        assert_eq!(
+            select_tier_for_motion(width, &compact, Some(CardTier::Full), true),
+            CardTier::Full
+        );
+        assert_eq!(
+            select_tier_for_motion(width, &compact, Some(CardTier::Full), false),
+            CardTier::Compact
+        );
+        assert_eq!(
+            select_tier_for_motion(width, &compact, None, true),
+            CardTier::Compact
+        );
+        for invalid in [0.0, f32::NAN] {
+            assert_eq!(
+                select_tier_for_motion(invalid, &compact, Some(CardTier::Full), true),
+                CardTier::Glyph
+            );
+        }
+    }
+
+    #[test]
+    fn compact_motion_drops_the_status_row_without_changing_the_card_height() {
+        let metrics = metrics();
+        let plan = |tier, content: &CardContent, in_motion| {
+            plan_card_for_motion(tier, 2, content, 224.0, None, &metrics, in_motion)
+        };
+        let settled = plan(CardTier::Compact, &card(), false);
+        let moving = plan(CardTier::Compact, &card(), true);
+        assert_eq!(
+            settled,
+            plan_card(CardTier::Compact, 2, &card(), 224.0, None, &metrics)
+        );
+        assert!(moving.simplified);
+        assert_eq!(
+            moving.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![CardRowKind::Title, CardRowKind::Thumbnail]
+        );
+        assert_eq!(
+            moving.required_height(&metrics),
+            settled.required_height(&metrics)
+        );
+        let mut quiet = card();
+        quiet.status = false;
+        assert_eq!(plan(CardTier::Compact, &quiet, true).reserved_height, None);
+        for tier in [CardTier::Glyph, CardTier::Minimal, CardTier::Full] {
+            assert_eq!(plan(tier, &card(), true), plan(tier, &card(), false));
+        }
     }
 
     #[test]

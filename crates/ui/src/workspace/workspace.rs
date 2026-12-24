@@ -382,6 +382,7 @@ pub struct WorkspaceShell {
     local_state_saving: bool,
     pending_local_state: Vec<PendingLocalStateUpdate>,
     assemble_film_generation: u64,
+    assemble_film_snapshot_version: Option<u64>,
     mini_player_visible: bool,
     trash_count: usize,
     trash_count_generation: u64,
@@ -492,6 +493,7 @@ impl WorkspaceShell {
             local_state_saving: false,
             pending_local_state: Vec::new(),
             assemble_film_generation: 0,
+            assemble_film_snapshot_version: None,
             mini_player_visible,
             trash_count: 0,
             trash_count_generation: 0,
@@ -525,6 +527,14 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(state_subscription);
+        shell
+            ._subscriptions
+            .push(cx.observe(&app_state, |this, app_state, cx| {
+                let version = app_state.read(cx).semantic_snapshot_version();
+                if version != this.assemble_film_snapshot_version {
+                    this.refresh_assemble_film(cx);
+                }
+            }));
         let mut pending = shell.agent.read(cx).has_pending_approval();
         shell
             ._subscriptions
@@ -5017,6 +5027,7 @@ impl WorkspaceShell {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
+        self.assemble_film_snapshot_version = Some(snapshot.version());
         let ordered = self.canvas_ordered_shot_symbols(cx, &snapshot);
         let canvas = self
             .semantic_canvas
@@ -7810,6 +7821,90 @@ mod tests {
             media_jump_target(&entity_media, empty_snapshot.as_ref(), false),
             MediaJump::Unavailable
         );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn assemble_film_follows_snapshots_without_a_canvas_notification(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                directory.path().to_path_buf(),
+                "Film",
+            )))
+            .expect("project created");
+        let write = |path: &str, body: &str| {
+            let path = app::WorkspacePath::parse(path).expect("workspace path");
+            runtime
+                .block_on(handle.write_project_file(&path, body, None))
+                .expect("file written");
+            runtime
+                .block_on(handle.refresh_semantic_snapshot())
+                .expect("snapshot refreshed");
+        };
+        write(
+            "canvases/main/nodes/shot_a.xml",
+            "<video-gen id=\"shot_a\" name=\"Shot A\"><params provider=\"studio\" model=\"video-preview\" duration=\"4\" /><prompt>first shot</prompt></video-gen>",
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            WorkspaceShell::new(app_state, prefs, window, cx)
+        });
+        wait_until(&runtime, window, "workspace canvas", |window| {
+            window.update(|_, cx| shell.read(cx).has_semantic_canvas())
+        });
+        window.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_assemble_film_panel(window, cx));
+        });
+        wait_until(&runtime, window, "missing shot listed", |window| {
+            window.update(|_, cx| {
+                shell
+                    .read(cx)
+                    .assemble_film_state(cx)
+                    .timeline
+                    .as_ref()
+                    .is_some_and(|timeline| {
+                        timeline
+                            .missing_video
+                            .iter()
+                            .any(|shot| shot.node_id == "shot_a")
+                    })
+            })
+        });
+        window.update(|_, cx| {
+            shell.update(cx, |shell, _| shell.canvas_observation = None);
+        });
+        write(
+            "canvases/main/results/shot_a.json",
+            "{\"version\":2,\"node\":\"shot_a\",\"src\":\"media/outputs/shot_a.mp4\"}",
+        );
+        wait_until(&runtime, window, "adopted clip listed", |window| {
+            window.update(|_, cx| {
+                shell
+                    .read(cx)
+                    .assemble_film_state(cx)
+                    .timeline
+                    .as_ref()
+                    .is_some_and(|timeline| {
+                        timeline.clips.iter().any(|clip| clip.node_id == "shot_a")
+                    })
+            })
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
