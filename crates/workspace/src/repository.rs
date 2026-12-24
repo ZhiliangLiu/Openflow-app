@@ -73,8 +73,8 @@ const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const CHECKPOINT_MARKER_VERSION: u64 = 1;
 const HISTORY_DEFAULT_LIMIT: usize = 50;
 const HISTORY_MAX_LIMIT: usize = 200;
-const MANAGED_DIRECTORIES: [&str; 7] = [
-    "entities", "nodes", "docs", "results", "canvases", "scenes", ".agent",
+const MANAGED_DIRECTORIES: [&str; 8] = [
+    "entities", "nodes", "docs", "results", "canvases", "scenes", ".agent", ".agents",
 ];
 const MANAGED_FILES: [&str; 2] = [".gitignore", "openflow.toml"];
 const TEXT_EXTENSIONS: [&str; 13] = [

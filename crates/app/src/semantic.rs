@@ -83,7 +83,7 @@ const PROJECT_DIRECTORIES: [&str; 15] = [
     "scenes",
     "media/imports",
     "media/outputs",
-    ".agent",
+    ".agents",
     ".openflow/cache",
     ".openflow/tasks",
     ".openflow/sessions",

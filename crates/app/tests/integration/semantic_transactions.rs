@@ -79,7 +79,7 @@ async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
         "scenes",
         "media/imports",
         "media/outputs",
-        ".agent",
+        ".agents",
         ".openflow/cache",
         ".openflow/tasks",
         ".openflow/sessions",

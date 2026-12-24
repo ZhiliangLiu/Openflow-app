@@ -222,7 +222,7 @@ mod tests {
             "scenes",
             "media/imports",
             "media/outputs",
-            ".agent",
+            ".agents",
             ".openflow/cache",
             ".openflow/tasks",
             ".openflow/sessions",
