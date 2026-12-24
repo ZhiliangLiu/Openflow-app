@@ -23,7 +23,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use types::{AppError, CancellationToken, TaskEvent, TaskId};
 use uuid::Uuid;
 use workspace::{
-    EntryType, FileRevision, Workspace, WorkspaceEntryKey, WorkspaceError, WorkspacePath,
+    DirectoryEntry, EntryType, FileContent, FileRevision, Workspace, WorkspaceEntryKey, WorkspaceError, WorkspacePath,
     WorkspaceRoot, WriteMode, WriteOptions,
 };
 
@@ -51,6 +51,7 @@ use crate::{RunId, RunQuote, RunQuoteEntry, RunQuoteReason, RunQuoteState};
 use providers::{Message, MessageRole};
 
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CACHED_FACTS: usize = 2048;
 const MAX_LEGACY_OUTPUT_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Default)]
@@ -151,6 +152,12 @@ impl MediaCoordinator {
             .fact_cache
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if cache.len() >= MAX_CACHED_FACTS
+            && !cache.contains_key(&key)
+            && let Some(evicted) = cache.keys().next().cloned()
+        {
+            cache.remove(&evicted);
+        }
         cache.insert(
             key,
             CachedFactProbe {
@@ -631,6 +638,7 @@ const SEMANTIC_OUTPUTS_DIRECTORY: &str = "media/outputs";
 const SEMANTIC_AUXILIARY_FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SEMANTIC_RECORD_VERSION: u32 = 1;
 const SEMANTIC_RECORD_LIMIT: u64 = 4 * 1024 * 1024;
+const SEMANTIC_RECORD_READ_CONCURRENCY: usize = 6;
 const SEMANTIC_CANDIDATE_RETENTION_DAYS: i64 = 7;
 const SEMANTIC_EXCERPT_CHARACTERS: usize = 200;
 
@@ -1213,31 +1221,7 @@ pub(crate) async fn recover_semantic_generation_snapshots(
         }
     };
     let _lane = app.0.media.write_lock.lock().await;
-    let mut loaded_records = Vec::new();
-    let mut inspected = 0usize;
-    for entry in entries {
-        if entry.entry_type() != EntryType::File {
-            continue;
-        }
-        inspected = inspected.saturating_add(1);
-        if inspected > 500 {
-            logging::debug!("app.semantic_task_recovery_reached_the_record_limit");
-            break;
-        }
-        let Some(file_name) = entry.path().as_str().rsplit('/').next() else {
-            continue;
-        };
-        let Some(stem) = file_name.strip_suffix(".json") else {
-            continue;
-        };
-        let Ok(task_id) = TaskId::parse(stem) else {
-            continue;
-        };
-        let Ok(Some(loaded)) = read_semantic_record(workspace, project_id, &task_id).await else {
-            continue;
-        };
-        loaded_records.push((task_id, loaded));
-    }
+    let loaded_records = read_semantic_records(workspace, project_id, entries).await;
     let mut latest_ready: HashMap<NodeKey, i64> = HashMap::new();
     for (_, loaded) in &loaded_records {
         if !matches!(
@@ -1329,6 +1313,59 @@ pub(crate) async fn recover_semantic_generation_snapshots(
         .into_iter()
         .map(|(_, snapshot)| snapshot)
         .collect()
+}
+
+async fn read_semantic_records(
+    workspace: &Workspace,
+    project_id: &str,
+    entries: Vec<DirectoryEntry>,
+) -> Vec<(TaskId, LoadedSemanticRecord)> {
+    let mut task_ids = Vec::new();
+    let mut paths = Vec::new();
+    let mut inspected = 0usize;
+    for entry in entries {
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        inspected = inspected.saturating_add(1);
+        if inspected > 500 {
+            logging::debug!("app.semantic_task_recovery_reached_the_record_limit");
+            break;
+        }
+        let Some(file_name) = entry.path().as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let Ok(path) = semantic_task_record_path(&task_id) else {
+            continue;
+        };
+        task_ids.push(task_id);
+        paths.push(path);
+    }
+    let contents = workspace
+        .read_batch(
+            &paths,
+            SEMANTIC_RECORD_READ_CONCURRENCY,
+            &CancellationToken::new(),
+        )
+        .await;
+    let mut loaded_records = Vec::new();
+    for (task_id, (_, content)) in task_ids.into_iter().zip(contents) {
+        let Ok(content) = content else {
+            continue;
+        };
+        let Ok(loaded) = parse_semantic_record(workspace, project_id, &task_id, content).await
+        else {
+            continue;
+        };
+        loaded_records.push((task_id, loaded));
+    }
+    loaded_records
 }
 
 fn recovered_generation_snapshot(
@@ -1455,17 +1492,31 @@ async fn read_semantic_record(
         Err(WorkspaceError::FileTooLarge) => return Err(app_error("app.task_not_resumable")),
         Err(error) => return Err(error.into()),
     };
+    parse_semantic_record(workspace, project_id, task_id, content)
+        .await
+        .map(Some)
+}
+
+async fn parse_semantic_record(
+    workspace: &Workspace,
+    project_id: &str,
+    task_id: &TaskId,
+    content: FileContent,
+) -> Result<LoadedSemanticRecord, AppError> {
     let entry_key = content.entry_key().clone();
     let (bytes, revision) = content.into_parts();
+    if bytes.len() as u64 > SEMANTIC_RECORD_LIMIT {
+        return Err(app_error("app.task_not_resumable"));
+    }
     let mut record: SemanticTaskRecord =
         serde_json::from_slice(&bytes).map_err(|_| app_error("app.task_not_resumable"))?;
     reconcile_semantic_candidates(workspace, &mut record, &CancellationToken::new()).await?;
     validate_semantic_record(project_id, task_id, &record)?;
-    Ok(Some(LoadedSemanticRecord {
+    Ok(LoadedSemanticRecord {
         record,
         revision,
         entry_key,
-    }))
+    })
 }
 
 async fn reconcile_semantic_candidates(
@@ -7374,6 +7425,89 @@ mod semantic_candidate_tests {
         assert!(takes[0].is_adopted());
         assert_eq!(takes[1].id(), &CandidateTakeId::new(second_task, 0));
         assert!(!takes[1].is_adopted());
+    }
+
+    #[tokio::test]
+    async fn batched_task_records_match_single_reads_and_skip_unusable_files() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = WorkspaceRoot::open_or_create(temp.path())
+            .await
+            .expect("root");
+        let workspace = Workspace::new(root);
+        let project = ProjectId::new();
+        let node = NodeKey::new(
+            SymbolScope::scratch("test").expect("scope"),
+            SymbolId::parse("shot01").expect("node"),
+        );
+        let tasks = temp.path().join(SEMANTIC_TASKS_DIRECTORY);
+        std::fs::create_dir_all(tasks.join("staging")).expect("tasks directory");
+        let write = |task_id: &TaskId, bytes: &[u8]| {
+            std::fs::write(tasks.join(format!("{}.json", task_id.as_str())), bytes)
+                .expect("write record");
+        };
+        let mut expected = BTreeMap::new();
+        for index in 0..12 {
+            let task_id = TaskId::new();
+            let mut record = candidate_record(
+                &project,
+                &task_id,
+                &node,
+                SemanticTaskState::ResultUnknown,
+                false,
+                String::new(),
+                String::new(),
+                index,
+            );
+            record.candidates.clear();
+            write(&task_id, &serde_json::to_vec(&record).expect("encode record"));
+            expected.insert(task_id.as_str().to_owned(), index);
+        }
+        let foreign_task = TaskId::new();
+        let mut foreign = candidate_record(
+            &ProjectId::new(),
+            &foreign_task,
+            &node,
+            SemanticTaskState::Pending,
+            false,
+            String::new(),
+            String::new(),
+            1,
+        );
+        foreign.candidates.clear();
+        write(
+            &foreign_task,
+            &serde_json::to_vec(&foreign).expect("encode record"),
+        );
+        write(&TaskId::new(), b"{\"version\":1");
+        let oversized_task = TaskId::new();
+        foreign.project_id = project.as_str().to_owned();
+        foreign.task_id = oversized_task.as_str().to_owned();
+        let mut oversized = serde_json::to_vec(&foreign).expect("encode record");
+        oversized.resize(SEMANTIC_RECORD_LIMIT as usize + 1, b' ');
+        write(&oversized_task, &oversized);
+        std::fs::write(tasks.join("notes.txt"), b"ignored").expect("write notes");
+
+        let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY).expect("tasks path");
+        let entries = workspace.list(&directory).await.expect("list tasks");
+        let loaded = read_semantic_records(&workspace, project.as_str(), entries).await;
+        let actual = loaded
+            .iter()
+            .map(|(task_id, loaded)| {
+                (
+                    task_id.as_str().to_owned(),
+                    loaded.record.created_at_milliseconds,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(actual, expected);
+        for (task_id, batched) in &loaded {
+            let single = read_semantic_record(&workspace, project.as_str(), task_id)
+                .await
+                .expect("read record")
+                .expect("record");
+            assert_eq!(batched.revision, single.revision);
+            assert_eq!(batched.entry_key, single.entry_key);
+        }
     }
 
     #[test]

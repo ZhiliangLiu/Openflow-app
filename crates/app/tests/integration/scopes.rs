@@ -961,6 +961,7 @@ async fn scratch_sessions_are_removed_on_close_and_only_old_ones_on_open() {
         .open_semantic_project(ProjectLocation::new(directory.clone()))
         .await
         .expect("reopen project");
+    common::wait_for_open_cleanup(&handle, &old).await;
     assert!(!old.exists(), "sessions older than seven days are swept");
     assert!(fresh.exists(), "recent scratch sessions are kept");
     assert!(!scratch.join("closing").exists());

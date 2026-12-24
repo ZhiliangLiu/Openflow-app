@@ -3384,6 +3384,7 @@ async fn expired_hidden_pending_candidates_are_purged_on_open() {
         .open_project(ProjectLocation::new(directory.clone()))
         .await
         .expect("reopen");
+    common::wait_for_open_cleanup(&handle, &entry_path).await;
     assert!(trash_page(&handle).await.is_empty());
     assert!(!entry_path.exists());
     assert!(!directory.join(&candidate_path).exists());

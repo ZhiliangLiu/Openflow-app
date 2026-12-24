@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use app::{
     App, AppConfig, AppError, AppHandle, CredentialKey, CredentialStore, NewSemanticProject,
@@ -67,6 +68,20 @@ impl CredentialStore for MemoryCredentials {
             .remove(key.as_str());
         Ok(())
     }
+}
+
+pub async fn wait_for_open_cleanup(handle: &AppHandle, expired: &Path) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while expired.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("opening a project removes expired entries in the background");
+    handle
+        .flush_project_edits()
+        .await
+        .expect("settle the opening cleanup");
 }
 
 pub async fn start_app(temp: &tempfile::TempDir) -> (App, AppHandle) {
