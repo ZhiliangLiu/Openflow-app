@@ -25,13 +25,13 @@ shows = "全窗口首次运行向导（Welcome 路由不再显示侧栏）：Wel
 id = "home-overview"
 route = "home"
 chapter = "01-getting-started.md"
-shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 composer（项目/文本模型选择器）、Continue creating（位于 composer 下方、Quick start 上方）、四张带“新建项目 / 填入提示词”操作标记的 Quick start 卡片、Get started checklist、任务队列、Assistant activity。"
+shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 composer（项目/文本模型选择器）与 Continue creating 项目卡片、右侧 Get started 清单（2 项已完成，未完成的“完成首次生成”展开并带 Open media models 按钮）、Assistant activity 空态（含 New project / Open folder… 操作）；Quick start 位于视口下方。"
 
 [[screenshot]]
 id = "home-activity"
 route = "home-activity"
 chapter = "01-getting-started.md"
-shows = "Home 页运行中活动视图：任务队列中的进行中与排队中任务（任务身份、排队位次或当前阶段、仅真实进度条与取消按钮）以及 Assistant activity 动态（每个筛选最多 5 条），包含已受理与未受理两条`结果待核对`记录及其计费提示。"
+shows = "Home 页运行中活动视图：任务队列显示三条 `Provider setup · Semantic S…` 任务（两条运行中，分别显示 `Downloading result...` / `Generating...` 与 35% / 70% 进度；一条排队中，显示 `position 1 · Submitting re…`），侧栏底部 `Tasks 3`；下方仅露出 Assistant activity 标题。"
 
 [[screenshot]]
 id = "projects-directory"
@@ -67,7 +67,7 @@ shows = "Legacy project migration 对话框：旧画布数量、源目录只读�
 id = "legacy-migration-result"
 overlay = "legacy-migration-result"
 chapter = "02-projects-and-workspace.md"
-shows = "Legacy project migration 结果摘要对话框：迁移成功状态、目标语义项目路径、采用统计与打开新项目动作。"
+shows = "Legacy project migration 结果摘要对话框：说明无阻断性诊断且媒体引用均可解析、完成迁移会创建检查点；显示 Migration complete、New project（Migrated project / migrated-project）、Adopted outputs（rainy-night-inn 与 opening 及来源路径）、折叠的 View migration report (original)，以及 Keep editing / Finish migration 操作。"
 
 [[screenshot]]
 id = "workspace-overview"
@@ -91,7 +91,7 @@ shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开�
 id = "workspace-left-assets"
 route = "workspace-left-assets"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 左侧栏 Assets 标签页：内嵌当前项目的素材浏览器，包含搜索框、文件夹与类型下拉筛选、导入/选择素材/显示详情图标按钮、拖入导入网格、已选数量与取消选择行，以及底部“打开素材库”按钮。"
+shows = "Workspace 左侧栏 Assets 标签页：内嵌当前项目的素材浏览器，包含 Files / Outline / Assets 标签、搜索框、Folders 与 All types 下拉筛选、导入与选择图标按钮、两张素材卡片（linxiao-costume.png、linxiao-portrait.png）以及底部“打开素材库”按钮。"
 
 [[screenshot]]
 id = "workspace-file-tree-context-menu"
@@ -109,13 +109,13 @@ shows = "Workspace 文件重命名对话框：输入新文件名并校验冲突�
 id = "workspace-file-delete-confirm"
 overlay = "workspace-file-delete-confirm"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 文件删除确认对话框：说明将文件移入项目 Trash 并可恢复，提供危险确认动作。"
+shows = "Workspace 文件删除确认对话框：标题为 `Delete “canvas.json”?`，说明文件将从磁盘移除且无法恢复，显示路径 canvases/main/canvas.json，提供 Cancel 与 Delete file。"
 
 [[screenshot]]
 id = "workspace-tab-context-menu"
 overlay = "workspace-tab-context-menu"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 顶部栏标签页右键菜单：关闭当前标签、关闭其他标签、全部关闭及重新打开已关闭标签。"
+shows = "Workspace 顶部栏标签页右键菜单：关闭当前标签（`Close “canvas.json” ⌘W`）、关闭其他标签、全部关闭、Move left（禁用）/ Move right 以及重新打开已关闭标签（Reopen closed tab ⇧⌘T）。"
 
 [[screenshot]]
 id = "workspace-version-history"
@@ -139,19 +139,19 @@ shows = "Library 左面板：16px 内边距、按实测宽度 2–3 列的虚拟
 id = "semantic-inspector"
 route = "semantic-inspector"
 chapter = "03-semantic-library-and-entities.md"
-shows = "Workspace 右面板 Inspector：surface.panel、项目 ID 折叠 Disclosure、分区/类目 Tag、provider/model 子标签、按类型的参数控件、提示词 focus ring、仅生成节点显示的 Locate on canvas。"
+shows = "Workspace 右面板 Inspector：角色“林霄”的 Character 类目、可编辑名称、Variants（ID default 与“少年”胶囊、+ Add variant）、Media（Generate character image / Add image、正面照 Cover 与服装设定卡片、Set as cover 与删除操作）、Description（黑发微乱，穿青色布衣。）以及 English visual anchor (optional) 字段；顶部提供后退/前进与更多图标。"
 
 [[screenshot]]
 id = "semantic-inspector-generation"
 route = "semantic-inspector-generation"
 chapter = "03-semantic-library-and-entities.md"
-shows = "Workspace 右面板 Inspector 的实体临时生图区域：提示词、供应商、模型、Schema 驱动的参数控件或可编辑的 `key=value` 回退（有 Schema 时可展开`高级参数`）、继续到画布与重新生成按钮，以及内联候选区域；面板较窄时操作行自动换行。"
+shows = "Workspace 右面板 Inspector 的实体临时生图区域（Location“客栈”）：English visual anchor (optional) 字段、Generate image、@ 引用提示词（@{inn/default#desc} 雨夜回眸，电影剧照）、Provider / Model、可编辑的 key=value Parameters（aspect-ratio=16:9），以及 Continue on canvas / Regenerate 操作。"
 
 [[screenshot]]
 id = "semantic-media-inspector"
 route = "semantic-media-inspector"
 chapter = "03-semantic-library-and-entities.md"
-shows = "Workspace 右面板 Inspector（媒体/实体参考视图）：展示导入的媒体参考图、元信息与绑定详情。"
+shows = "Workspace 右面板 Inspector（媒体视图）：可编辑名称 linxiao-portrait.png、Media 标签、预览图，以及 File name、Path（单行省略）、Type、Format、Size、Dimensions、Source 与 Show in file manager 操作。"
 
 [[screenshot]]
 id = "semantic-canvas"
@@ -163,13 +163,13 @@ shows = "Semantic Canvas：单行顶部栏与 Run 范围按钮；无全宽画布
 id = "canvas-add-node-menu"
 overlay = "canvas-add-node-menu"
 chapter = "04-canvas-and-generation.md"
-shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子菜单、Image/Video/Text/Audio 生成节点与 New entity 子菜单；图标列对齐。"
+shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子菜单、Image generation / Video generation / Text generation、Audio generation 子菜单与 Arrange canvas；图标列对齐。"
 
 [[screenshot]]
 id = "semantic-generation"
 route = "semantic-generation"
 chapter = "04-canvas-and-generation.md"
-shows = "选中生成节点的画布：单行顶部栏的 Run 范围按钮；Inspector 中聚焦的生成配方（可编辑名称、类型与状态、用于实体链接、提示词、供应商/模型、输入槽位与参数（Schema 驱动的参数控件、可展开的`高级参数`无损 `key=value` 编辑器或缺失 Schema 时的直接回退）、保存配方/预览编译、底部生成文本按钮）；左侧画布与浮动 MiniMap。"
+shows = "选中文本生成节点的画布：单行顶部栏的 Run 范围按钮；Inspector 显示 Text generation / Canvas: 主画布 / No result yet 标签、可编辑名称“雨夜推门”、Preview compile、Provider / Model、Inputs（Attachment ≤ 32 与 + Add input）、Parameters 2（Document glossary 开关与 Vision 固定为 false）、折叠的 Advanced parameters 与 Identity & Advanced、Generate Text 按钮；左侧画布与浮动 MiniMap。"
 
 [[screenshot]]
 id = "canvas-context-menu"
@@ -181,19 +181,19 @@ shows = "空白画布右键菜单：Add node 子菜单、Paste / Select All / Un
 id = "canvas-node-context-menu"
 overlay = "canvas-node-context-menu"
 chapter = "04-canvas-and-generation.md"
-shows = "画布节点右键菜单：针对单个节点的检查、复制引用地址、编组、复制/粘贴与移除等快捷操作。"
+shows = "画布节点右键菜单：Copy address、Plugin actions 子菜单与 Delete；下方可见 Candidate takes 候选条空态（No candidate takes）。"
 
 [[screenshot]]
 id = "canvas-plugin-node-menu"
 overlay = "canvas-plugin-node-menu"
 chapter = "04-canvas-and-generation.md"
-shows = "画布插件节点右键菜单：展示已启用插件向画布节点注入的扩展动作入口。"
+shows = "画布插件节点右键菜单：Copy address、展开的 Plugin actions 子菜单（Caption image）与 Delete，展示已启用插件注入的扩展动作入口。"
 
 [[screenshot]]
 id = "document-editor"
 route = "document"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 Rich text 模式：紧凑工具栏（模式在左、动作在右，不再重复文件名；Save 仅 dirty 时出现；分栏较窄时模式收为选择器，放不下的插入素材/保存/冲突动作进入`更多操作`）、写作面上下 `editor_padding_y`、600 标题、行内引用 pills、storyboard 表格、左侧 Outline。"
+shows = "文档编辑器 Rich text 模式：Reference Editor 示例项目、左侧 Files 标签页（Files / Outline / Assets）、精简工具栏（Rich text / Source / Preview 与 Insert asset...）、正文“客栈初遇”与引用胶囊（林霄、客栈、林霄 · 老年），右侧 Inspector 显示 No object selected 空态。"
 
 [[screenshot]]
 id = "document-source-mode"
@@ -205,7 +205,7 @@ shows = "文档编辑器 Source 原文模式：等宽字体编辑器带左侧行
 id = "document-preview-mode"
 route = "document-preview-mode"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 Preview 预览模式：正文在居中的阅读栏中只读排版预览，用于审阅最终剧本文本与结构。"
+shows = "文档编辑器 Preview 预览模式：正文在居中的阅读栏中只读排版预览，无法解析的引用以加粗的无效引用提示标出。"
 
 [[screenshot]]
 id = "document-reference-picker"
@@ -223,7 +223,7 @@ shows = "Background tasks 浮层：固定 header、`Clear completed`、关闭 `�
 id = "assistant-panel"
 route = "assistant-panel"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "Workspace 右面板 Assistant：单行顶部栏与真实对话轮次；可读引用芯片与消息下方 Copy / Fork from here 操作行；统一输入框中的待发送提及托盘、模型与思考选择器、权限/上下文控件及更新后的占位提示；Outline 发送态；标题栏右侧 New chat / 会话历史 / 会话菜单。"
+shows = "Workspace 右面板 Assistant：单行顶部栏（会话标题“雨夜推门分镜”、新建、历史与会话菜单）与真实对话轮次；可读引用芯片与消息下方 Copy / Fork 操作；统一输入框中的待发送提及托盘（林霄 ×）、占位提示 `Ask anything · @ reference, / skill`、模型选择器、权限/上下文控件与禁用发送按钮。"
 
 [[screenshot]]
 id = "assistant-thinking-tools"
@@ -259,7 +259,7 @@ shows = "包含插件贡献的会话：顶部`参与本会话的插件`行显示
 id = "assistant-plugin-tool-approval"
 overlay = "assistant-plugin-tool-approval"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "覆盖在对话上的`插件工具`审批卡片：`Prompt Kit`与`写入`徽标、`工具：update_storyboard_notes`、`来源：example.assistant`、格式化后的 JSON 参数预览（`scene`、`beats`、`style`），以及固定操作区的`批准`、`拒绝`、`中止`操作。"
+shows = "对话内的插件工具审批卡片：Plugin tool、Prompt Kit 与 Write 徽标、Tool: update_storyboard_notes、Source: example.assistant、格式化后的 JSON 参数预览（scene、beats），以及 Abort / Reject / Approve 操作。"
 
 [[screenshot]]
 id = "assistant-history"
@@ -307,19 +307,19 @@ shows = "Settings > Text models：Providers 卡（唯一 Primary `Add provider�
 id = "settings-text-provider-editor"
 overlay = "settings-text-provider-editor"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "文本模型供应商编辑对话框：编辑示例供应商（Provider ID 只读）、显示名称、协议、Base URL、API Key（带本地凭据文件说明或留空保留提示）、自定义请求头、获取模型列表/停止/重试获取按钮与保存状态；缺失必填字段在对应字段下方显示错误并聚焦首个无效字段。"
+shows = "文本模型供应商编辑对话框：Provider ID 只读、必填 Display name、Protocol 分段（OpenAI Completions / OpenAI Responses / Anthropic Messages）、必填 Base URL、API key 与本地凭据说明、Custom request headers（Name: value 与 {{session_id}} 提示）、Models 区块与 Fetch models，底部 Delete provider、Cancel、Save。"
 
 [[screenshot]]
 id = "settings-text-model-editor"
 overlay = "settings-text-model-editor"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "文本模型编辑对话框：模型 ID（新增必填、编辑只读）、模型名称、上下文窗口、最大输出、共享 token 提示与推理档位；字段错误显示在对应字段下方，推理与后端错误显示在顶部提示中。"
+shows = "文本模型编辑对话框：只读 Model ID、必填 Model name、Context 与 Max output 步进器（留空继承模型目录值）、Reasoning 分段（From model catalog / Disabled / Custom levels），以及 Cancel / Save。"
 
 [[screenshot]]
 id = "settings-media-models"
 route = "settings-media-models"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable 与说明缺失字段/来源原因的完整悬停提示；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、状态值中的余额不可用说明、分隔排布的普通操作行与破坏性操作行，选中音频模型时的 WAV/MP3 与 FFmpeg 提示。"
+shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable 与说明缺失字段/来源原因的完整悬停提示；详情面板的只读来源徽章、准确 provider/model ID、状态值与分隔排布的普通/破坏性操作行；截图中选中 Fake image（Image）行。"
 
 [[screenshot]]
 id = "settings-media-add-provider"
@@ -331,7 +331,7 @@ shows = "Add provider 对话框：已安装且启用的插件媒体供应商行�
 id = "settings-media-configure"
 overlay = "settings-media-configure"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Configure provider 对话框：标题包含供应商名；input、带范围或单边限制说明的 number、boolean 开关、select 四类规则控件；必填标记（含必填 select）；仅需密钥时显示的 API key 字段与“Leave empty to keep the stored key.”说明；错误聚焦首个无效字段，后端错误位于顶部并滚动到可见位置，本机服务供应商首次保存后出现的地址确认 Callout 与“允许连接到此地址”开关；提交时禁用保存并显示“Saving…”。"
+shows = "媒体供应商配置对话框（Offline Media）：必填 Fixture key、Loopback base URL、Batch size（1，提示 1–4）、Watermark 开关、Region 下拉（Global）、API key 与原始密钥/不加 Bearer 说明，以及 Cancel / Save。"
 
 [[screenshot]]
 id = "settings-media-cost-reminder"
@@ -343,7 +343,7 @@ shows = "媒体模型费用提醒设置对话框：启用超过金额提醒并�
 id = "settings-connectors"
 route = "settings-connectors"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Connectors：MCP servers 空态与 Add connector…、Browser 可执行文件路径（System default 占位、Choose… 与禁用的 Save）、Web search 与 Web fetch 的数值范围提示及禁用的 Save，以及各卡片布局。"
+shows = "Settings > Connectors：MCP servers 空态与 Add connector…、Browser 可执行文件路径（System default 占位、Choose… 与禁用的 Save）、Web search（DuckDuckGo、Max results 与 Timeout 数值范围提示及禁用的 Save）；Web fetch 位于视口下方。"
 
 [[screenshot]]
 id = "settings-add-connector"
@@ -355,13 +355,13 @@ shows = "Add connector 对话框：header/body hairline、可折叠 FormSection�
 id = "plugins-installed"
 route = "plugins-installed"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Plugins 路由：按显示名与 ID 排序的示例插件卡片（Example Captions、Example Preferences），显示名称、`id · version`、Enabled 状态徽章、启用开关、更多操作菜单，以及 Example Preferences 的 Configure…。"
+shows = "Plugins 路由：`Plugins 5 plugins` 标题与唯一主按钮 `Install plugin…`；按显示名与 ID 排序的五张插件卡片（Example Captions、Example Media Provider、Example Preferences、Prompt Kit、Style Notes），显示名称、`id · version`、Enabled 状态与启用开关、更多操作菜单，以及 Example Preferences 的 Configure…。"
 
 [[screenshot]]
 id = "settings-plugins-installed"
 route = "settings-plugins-installed"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Plugins 页面：按显示名排序的已安装插件列表行（Example Captions、Example Preferences），显示名称、`id · version` 说明、Enabled 状态徽章、Configure…、启用开关与更多操作菜单。"
+shows = "Settings > Plugins 页面：按显示名排序的五张已安装插件卡片（Example Captions、Example Media Provider、Example Preferences、Prompt Kit、Style Notes），显示名称、`id · version` 说明、Enabled 状态、Configure…、启用开关与更多操作菜单，以及 Open plugins page 按钮和下方 Assistant extension order 区块（Prompt Kit、Style Notes）。"
 
 [[screenshot]]
 id = "plugin-permission"
@@ -397,7 +397,7 @@ shows = "`Prompt Kit` 1.4.0（`example.assistant`）的安装权限审查对话�
 id = "settings-plugin-assistant"
 route = "settings-plugin-assistant"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "`设置 > 插件`中 `Prompt Kit`（`example.assistant · 1.4.0`）的宿主插件页面及`助手扩展`区块：技能、团队、系统提示段落、替换整个系统提示、工具、斜杠命令、发送前钩子、回复后钩子各自的开关，其中替换整个系统提示关闭、其余开启；下方`钩子状态`行显示`运行中`。"
+shows = "`设置 > 插件`中 `Prompt Kit`（`example.assistant · 1.4.0`）的宿主插件页面及`助手扩展`区块：技能、团队、系统提示段落、替换整个系统提示、工具、斜杠命令、发送前钩子、回复后钩子各自的开关；下方 `Hook status` 为 `Running`、`Assistant runtime` 为 `Inactive`，以及底部的 `System prompt character limit` 卡片。"
 
 [[screenshot]]
 id = "plugin-contribution-confirm"
@@ -427,19 +427,19 @@ shows = "Settings > Appearance：三组 ChoiceCard 整宽铺满（风格/配色/
 id = "settings-personalization"
 route = "settings-personalization"
 chapter = "11-settings-and-customization.md"
-shows = "Settings > Personalization：AGENTS.md 指令编辑器与字符计数、Local memory 开关/编辑器、Save memory、Danger zone 删除本地记忆。"
+shows = "Settings > Personalization：Openflow instructions 卡片（占位提示、0 / 20,000 计数、Make a change to save.、Reload / Save）、Local memory 开关（开启）与空态（No local memory yet、Add a note before saving local memory.、Edit memory）；底部仅露出 Danger zone 标题。"
 
 [[screenshot]]
 id = "settings-developer-unlocked"
 route = "settings-developer-unlocked"
 chapter = "11-settings-and-customization.md"
-shows = "Settings > Developer（解锁态）：展示 AI 助手系统提示词覆写、占位符校验与恢复默认/保存操作。"
+shows = "Settings > Developer（解锁态）：AI 助手系统提示词覆写卡片，显示提示词编辑区、{{tools}} / {{guidelines}} / {{environment}} 占位符提示、0 / 20,000 计数、Make a change to save.，以及禁用的 Restore default / Save 操作。"
 
 [[screenshot]]
 id = "settings-logs"
 route = "settings-logs-seeded"
 chapter = "11-settings-and-customization.md"
-shows = "Settings > Logs & diagnostics：Scope/时间范围/级别筛选、搜索、Export diagnostics、摘要条（总数、错误/警告计数与热点芯片）、Time/Level/Source/Event 日志表（seeded fixture，首行展开显示 Event 行、明细字段与复制按钮）。"
+shows = "Settings > Logs & diagnostics：Detailed canvas performance logs 开关卡片；摘要卡（7 total、1 error、2 warnings、2 slow，Top errors 与 Slowest）；Scope / Time range / Level 筛选、Search logs 与 Refresh；Time/Level/Source/Event 日志表（seeded fixture，首行展开显示 Event 行、明细字段与复制按钮）。"
 
 [[screenshot]]
 id = "settings-logs-export"
