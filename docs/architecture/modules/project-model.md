@@ -114,7 +114,7 @@ results/<node-id>.md             Text output
 canvases/**/<id>.json
 media/imports/
 media/outputs/
-.agent/                          Project instructions and skills, tracked by Git
+.agents/                         Project skills and templates, tracked by Git
 .openflow/state.json
 .openflow/cache/
 .openflow/tasks/
@@ -240,7 +240,7 @@ The complete initial `.gitignore` is below. The extension patterns match case wi
 *.[pP][cC][mM]
 ```
 
-`.ts` is not ignored: it is both the MPEG-TS and the TypeScript extension, and project media already lives under the ignored `/media/`. This list is tested for conformance against the extension tables for media import and output. When the application stages its own commits, it includes only project text in managed directories plus `.gitignore`, `openflow.toml` and `.agent/`, and checks extensions, UTF-8 and size limits, so an application commit never brings in binaries even if the ignore rules were changed externally.
+`.ts` is not ignored: it is both the MPEG-TS and the TypeScript extension, and project media already lives under the ignored `/media/`. This list is tested for conformance against the extension tables for media import and output. When the application stages its own commits, it includes only project text in managed directories plus `.gitignore`, `openflow.toml`, `.agents/` and the older `.agent/`, and checks extensions, UTF-8 and size limits, so an application commit never brings in binaries even if the ignore rules were changed externally.
 
 All reads and writes go through `workspace`. Symbolic links, Windows reparse points, out-of-bounds paths, reserved file names and case conflicts are rejected. Semantic text is UTF-8 and may carry a BOM, at most 2 MiB per file and at most 16 KiB of front matter.
 

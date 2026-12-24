@@ -29,8 +29,8 @@ const HISTORY_DEFAULT_LIMIT: usize = 50;
 const HISTORY_MAXIMUM_LIMIT: usize = 200;
 const MANUAL_TITLE_LIMIT: usize = 200;
 const TEXT_READ_LIMIT: u64 = 2 * 1024 * 1024;
-const MANAGED_DIRECTORIES: [&str; 5] = [
-    "entities", "docs", "canvases", "scenes", ".agent",
+const MANAGED_DIRECTORIES: [&str; 6] = [
+    "entities", "docs", "canvases", "scenes", ".agent", ".agents",
 ];
 const MANAGED_ROOT_FILES: [&str; 2] = [".gitignore", "openflow.toml"];
 const TEXT_EXTENSIONS: [&str; 13] = [
@@ -516,6 +516,8 @@ pub(crate) async fn managed_files(
                 }
             }
             Err(WorkspaceError::NotFound) => {}
+            // `.agents` is often a symlink shared between coding agents; it must not block checkpoints.
+            Err(WorkspaceError::Symlink) if directory.as_str() == ".agents" => {}
             Err(error) => return Err(error.into()),
         }
     }

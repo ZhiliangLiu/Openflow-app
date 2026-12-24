@@ -170,6 +170,48 @@ async fn automatic_triggers_commit_only_a_dirty_worktree() {
 }
 
 #[tokio::test]
+async fn project_templates_are_checkpointed_and_restored() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "templates").await;
+    assert!(!directory.join(".agent").exists());
+    let template = ".agents/templates/lighting/neon-rain.md";
+    write_new(&handle, template, b"neon rain".to_vec()).await;
+    let commit = checkpoint(&handle, "template").await;
+    std::fs::remove_file(directory.join(template)).expect("remove template");
+    let plan = handle
+        .preview_project_restore(RestoreTarget::project(commit.id().clone()))
+        .expect("preview handle")
+        .result()
+        .await
+        .expect("preview");
+    handle
+        .restore_project(plan, CancellationToken::new())
+        .await
+        .expect("restore");
+    assert_eq!(
+        std::fs::read(directory.join(template)).expect("template"),
+        b"neon rain"
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_agents_directory_does_not_block_checkpoints() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "symlink").await;
+    let shared = temp.path().join("shared-agents");
+    std::fs::create_dir(&shared).expect("shared directory");
+    std::fs::remove_dir(directory.join(".agents")).expect("remove empty directory");
+    std::os::unix::fs::symlink(&shared, directory.join(".agents")).expect("symlink");
+    write_new(&handle, "docs/note.md", b"note".to_vec()).await;
+    checkpoint(&handle, "note").await;
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn idle_checkpoint_waits_for_the_delay_and_checks_once() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

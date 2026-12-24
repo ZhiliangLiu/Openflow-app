@@ -74,6 +74,7 @@ my-project/
 │   │   ├── nodes/        # 生成节点 XML（text-gen / image-gen / video-gen / audio-gen 配方）
 │   │   └── results/      # 该画布内生成节点采纳的成果记录
 │   └── <canvas>/...      # 其他画布使用相同的目录结构
+├── .agents/            # 项目技能（skills/）与项目模板（templates/），随版本历史保存
 └── media/
     ├── imports/        # 外部导入的参考图、视频与音频
     └── outputs/        # 生成节点产出的候选与采纳媒体
