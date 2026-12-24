@@ -2699,6 +2699,15 @@ pub trait SessionStore: Send + Sync {
         expected: SessionRevision,
         bytes: Vec<u8>,
     ) -> BoxFuture<'_, Result<SessionRevision, AgentError>>;
+    fn append(
+        &self,
+        _workspace: WorkspaceId,
+        _file: SessionFile,
+        _expected: SessionRevision,
+        _appended: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Option<SessionRevision>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub trait ProjectAgentContext: Send + Sync {

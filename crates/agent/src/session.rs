@@ -211,10 +211,16 @@ struct ConfirmedParts {
     version: u32,
     error: Option<ConfirmedError>,
     foreign: bool,
+    appendable: bool,
 }
 
 impl ConfirmedParts {
     fn into_document(self, readonly: bool, original: Option<Vec<u8>>) -> SessionDocument {
+        let persisted_entries = if self.appendable {
+            self.entries.len()
+        } else {
+            0
+        };
         let mut document = SessionDocument {
             header: self.header.unwrap_or_default(),
             header_line: self.header_line,
@@ -222,6 +228,7 @@ impl ConfirmedParts {
             entries: self.entries,
             index: HashMap::new(),
             effective: Vec::new(),
+            persisted_entries,
             readonly,
             dirty: false,
             header_dirty: false,
@@ -284,6 +291,7 @@ pub(crate) struct SessionDocument {
     entries: Vec<SessionEntry>,
     index: HashMap<String, usize>,
     effective: Vec<usize>,
+    persisted_entries: usize,
     readonly: bool,
     dirty: bool,
     header_dirty: bool,
@@ -307,6 +315,7 @@ impl SessionDocument {
             entries: Vec::new(),
             index: HashMap::new(),
             effective: Vec::new(),
+            persisted_entries: 0,
             readonly: false,
             dirty: true,
             header_dirty: true,
@@ -386,6 +395,49 @@ impl SessionDocument {
             output.push('\n');
         }
         Ok(output.into_bytes())
+    }
+
+    pub(crate) fn encode_appended_delta(&mut self) -> Result<Option<Vec<u8>>, AgentError> {
+        if self.readonly || self.header_dirty || self.persisted_entries == 0 {
+            return Ok(None);
+        }
+        let appended = self
+            .entries
+            .get_mut(self.persisted_entries..)
+            .unwrap_or_default();
+        if appended.is_empty() {
+            return Ok(None);
+        }
+        let mut output = String::new();
+        for entry in appended {
+            let line = match entry.line.take() {
+                Some(line) => line,
+                None => {
+                    serde_json::to_string(&entry.raw).map_err(|_| AgentError::SessionInvalid)?
+                }
+            };
+            output.push_str(&line);
+            output.push('\n');
+            entry.line = Some(line);
+        }
+        Ok(Some(output.into_bytes()))
+    }
+
+    pub(crate) fn mark_persisted(&mut self) {
+        if !self.dirty && !self.header_dirty {
+            return;
+        }
+        self.persisted_entries = self.entries.len();
+        self.dirty = false;
+        self.header_dirty = false;
+        self.original = None;
+    }
+
+    fn mark_entry_changed(&mut self, position: usize) {
+        self.dirty = true;
+        if position < self.persisted_entries {
+            self.persisted_entries = 0;
+        }
     }
 
     pub(crate) fn header_id(&self) -> String {
@@ -1245,7 +1297,7 @@ impl SessionDocument {
                 .raw
                 .insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
             entry.line = None;
-            self.dirty = true;
+            self.mark_entry_changed(position);
             return Ok(id);
         }
         self.append_custom(PLUGIN_CONTEXT_ENTRY, data, timestamp)?;
@@ -1259,7 +1311,6 @@ impl SessionDocument {
     ) -> Result<(), AgentError> {
         let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let positions = self.effective.clone();
-        let mut changed = false;
         for position in positions {
             let Some(entry) = self.entries.get(position) else {
                 continue;
@@ -1276,10 +1327,7 @@ impl SessionDocument {
                 entry.raw.insert("data".to_owned(), data);
                 entry.line = None;
             }
-            changed = true;
-        }
-        if changed {
-            self.dirty = true;
+            self.mark_entry_changed(position);
         }
         Ok(())
     }
@@ -1881,6 +1929,7 @@ fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
         version: 0,
         error: None,
         foreign: false,
+        appendable: bytes.ends_with(b"\n"),
     };
     let mut ids = HashSet::new();
     let mut offset = 0usize;
@@ -1921,8 +1970,12 @@ fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
             }
             continue;
         }
-        let entry = serde_json::from_slice::<Value>(line)
-            .ok()
+        let value = serde_json::from_slice::<Value>(line).ok();
+        let unterminated = offset > bytes.len();
+        if value.is_none() && unterminated {
+            break;
+        }
+        let entry = value
             .and_then(|value| value.as_object().cloned())
             .filter(|raw| raw.get("format").and_then(Value::as_str) != Some(SESSION_FORMAT))
             .and_then(|raw| SessionEntry::new(raw, String::from_utf8(segment.to_vec()).ok()).ok());
@@ -2695,7 +2748,7 @@ mod tests {
         let first = header_line("session-id");
         let second = item_line("a", "user", Value::String("kept".to_owned()));
         let third = "{\"id\":\"b\",\"timestamp\":";
-        let bytes = format!("{first}\n{second}\n{third}");
+        let bytes = format!("{first}\n{second}\n{third}\n");
         let confirmed = SessionDocument::parse_confirmed_prefix(bytes.as_bytes());
         assert_eq!(confirmed.entries().len(), 1);
         assert_eq!(confirmed.entries()[0].id, "a");
@@ -2706,6 +2759,103 @@ mod tests {
         let document = confirmed.document();
         assert!(document.readonly());
         assert!(document.encode().is_err());
+    }
+
+    #[test]
+    fn torn_final_line_recovers_the_confirmed_prefix_and_forces_a_full_rewrite() {
+        let intact = format!(
+            "{}\n{}\n",
+            header_line("session-id"),
+            item_line("a", "user", Value::String("kept".to_owned())),
+        );
+        let lost = item_line("b", "assistant", Value::String("丢失".to_owned()));
+        for end in 1..lost.len() {
+            let mut torn = intact.clone().into_bytes();
+            torn.extend_from_slice(&lost.as_bytes()[..end]);
+            let confirmed = SessionDocument::parse_confirmed_prefix(&torn);
+            assert!(!confirmed.readonly());
+            assert_eq!(confirmed.entries().len(), 1);
+            let mut document = SessionDocument::parse(&torn).unwrap();
+            document.mark_persisted();
+            document
+                .append_message("assistant", Value::String("next".to_owned()), TS2)
+                .unwrap();
+            assert_eq!(document.encode_appended_delta().unwrap(), None);
+            let rewritten = document.encode().unwrap();
+            assert!(rewritten.starts_with(intact.as_bytes()));
+            assert_eq!(lines(&rewritten).len(), 3);
+        }
+        assert!(SessionDocument::parse(&header_line("session-id").as_bytes()[..20]).is_err());
+    }
+
+    #[test]
+    fn complete_final_line_without_a_newline_is_kept_and_not_appended_to() {
+        let bytes = format!(
+            "{}\n{}",
+            header_line("session-id"),
+            item_line("a", "user", Value::String("kept".to_owned())),
+        );
+        let mut document = SessionDocument::parse(bytes.as_bytes()).unwrap();
+        assert_eq!(document.entries().len(), 1);
+        document
+            .append_message("assistant", Value::String("next".to_owned()), TS2)
+            .unwrap();
+        assert_eq!(document.encode_appended_delta().unwrap(), None);
+        assert_eq!(lines(&document.encode().unwrap()).len(), 3);
+    }
+
+    #[test]
+    fn appended_deltas_extend_the_persisted_bytes_to_the_full_encoding() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("one".to_owned()), TS1)
+            .unwrap();
+        assert_eq!(document.encode_appended_delta().unwrap(), None);
+        let mut persisted = document.encode().unwrap();
+        document.mark_persisted();
+        assert_eq!(document.encode_appended_delta().unwrap(), None);
+        for _ in 0..2 {
+            document
+                .append_message("assistant", Value::String("two".to_owned()), TS2)
+                .unwrap();
+            document
+                .append_custom("openflowPlanMode", Value::Bool(true), TS3)
+                .unwrap();
+            let delta = document.encode_appended_delta().unwrap().unwrap();
+            assert_eq!(lines(&delta).len(), 2);
+            persisted.extend(delta);
+            document.mark_persisted();
+            assert_eq!(document.encode().unwrap(), persisted);
+        }
+        let reopened = SessionDocument::parse(&persisted).unwrap();
+        assert_eq!(ids(&reopened), ids(&document));
+    }
+
+    #[test]
+    fn edited_records_and_headers_require_a_full_rewrite() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("one".to_owned()), TS1)
+            .unwrap();
+        let context = document
+            .append_plugin_context("plugin", "Plugin", "1.0.0", "text", TS1)
+            .unwrap();
+        document.mark_persisted();
+        let message = document
+            .append_message("user", Value::String("two".to_owned()), TS2)
+            .unwrap();
+        document
+            .consume_plugin_context(&[context], &message)
+            .unwrap();
+        assert_eq!(document.encode_appended_delta().unwrap(), None);
+        document.mark_persisted();
+
+        document
+            .append_message("assistant", Value::String("three".to_owned()), TS3)
+            .unwrap();
+        assert!(document.encode_appended_delta().unwrap().is_some());
+        document.set_parent_session("parent");
+        assert_eq!(document.encode_appended_delta().unwrap(), None);
     }
 
     #[test]
