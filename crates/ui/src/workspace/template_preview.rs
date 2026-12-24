@@ -738,12 +738,12 @@ mod tests {
             (
                 LocalePreference::En,
                 "Character profile",
-                "Describe a character’s face, body, default outfit and personality for an entity description.",
+                "Describe a character’s face, body and personality for an entity description.",
             ),
             (
                 LocalePreference::ZhCn,
                 "人物设定",
-                "描写人物的五官、身材、默认服装与性格，用于实体描述。",
+                "描写人物的五官、身材与性格，用于实体描述。",
             ),
         ];
         for (locale, expected_name, expected_description) in locales {
@@ -831,11 +831,11 @@ mod tests {
         let locales = [
             (
                 LocalePreference::En,
-                "Describe a character’s face, body, default outfit and personality for an entity description.",
+                "Describe a character’s face, body and personality for an entity description.",
             ),
             (
                 LocalePreference::ZhCn,
-                "描写人物的五官、身材、默认服装与性格，用于实体描述。",
+                "描写人物的五官、身材与性格，用于实体描述。",
             ),
         ];
         for (locale, expected_description) in locales {
