@@ -27,9 +27,9 @@ use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
-    DropPayload, EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData, GraphDelta,
-    GraphEdge, GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection,
-    PortId, PortRef, PortSide, Selection, Viewport,
+    DetailLevel, DropPayload, EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData,
+    GraphDelta, GraphEdge, GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph,
+    PortDirection, PortId, PortRef, PortSide, Selection, Viewport,
 };
 use project_model::{EntityKind, InputRole, SelectorValue};
 use rust_i18n::t;
@@ -2769,6 +2769,7 @@ pub struct SemanticCanvasPanel {
     graph_node_order: Vec<node_graph::NodeId>,
     graph_edge_ids: HashSet<node_graph::EdgeId>,
     node_sizes: HashMap<node_graph::NodeId, (node_graph::Size, u64)>,
+    deferred_measurements: HashSet<node_graph::NodeId>,
     controller: GraphController,
     selection: Selection,
     viewport: Viewport,
@@ -2985,6 +2986,7 @@ impl SemanticCanvasPanel {
             graph_node_order: Vec::new(),
             graph_edge_ids: HashSet::new(),
             node_sizes: HashMap::new(),
+            deferred_measurements: HashSet::new(),
             controller: GraphController::new(),
             selection: Selection::default(),
             viewport,
@@ -3307,6 +3309,20 @@ impl SemanticCanvasPanel {
         if std::mem::take(&mut self.remeasure_scheduled) {
             self.remeasure_nodes(card_aspect_follows_decode, cx);
         }
+    }
+
+    fn remeasure_deferred_nodes(&mut self, cx: &mut Context<Self>) {
+        if self.deferred_measurements.is_empty()
+            || detail_level(self.viewport.zoom, crate::design::text_scale(cx)) != DetailLevel::Full
+        {
+            return;
+        }
+        let deferred = std::mem::take(&mut self.deferred_measurements);
+        self.graph.update(cx, |graph, _| {
+            for id in &deferred {
+                graph.invalidate_node_size(id);
+            }
+        });
     }
 
     fn remeasure_nodes(
@@ -3903,6 +3919,7 @@ impl SemanticCanvasPanel {
             graph_node_order: Vec::new(),
             graph_edge_ids: HashSet::new(),
             node_sizes: HashMap::new(),
+            deferred_measurements: HashSet::new(),
             controller: GraphController::new(),
             selection: Selection::default(),
             viewport: Viewport::default(),
@@ -7184,6 +7201,7 @@ impl SemanticCanvasPanel {
                         panel.perf.flush_viewport();
                         panel.viewport_flush_active = false;
                         panel.viewport_epoch = panel.viewport_epoch.wrapping_add(1);
+                        panel.remeasure_deferred_nodes(cx);
                         cx.notify();
                         true
                     } else {
@@ -7485,6 +7503,7 @@ impl SemanticCanvasPanel {
                         .is_some_and(|entry| entry.tier_deferred)
                 });
                 if tier_deferred {
+                    self.deferred_measurements.insert(id.clone());
                     return;
                 }
                 let id = node_graph::NodeId::new(id.as_str().to_owned());
@@ -12734,6 +12753,88 @@ mod tests {
         window.run_until_parked();
         assert!(!panel.read_with(window, |panel, _| panel.viewport_flush_active));
         assert_eq!(observe(window), (true, settled));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn measurements_ignored_in_motion_are_taken_again_at_full_detail(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(harness.handle(), cx)));
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
+                    note_canvas(&[]),
+                    None,
+                    cx,
+                )
+            })
+        });
+        let card_id = NodeId::parse("shot").expect("node id");
+        let graph_id = node_graph::NodeId::new("shot");
+        let stored = node_graph::Size::new(280.0, 200.0);
+        let ignored = node_graph::Size::new(280.0, 160.0);
+        panel.update(cx, |panel, cx| {
+            let card = projection_card(&card_id, "Shot", SemanticCardType::Reference, None);
+            let fingerprint = card.fingerprint();
+            panel.projection = canvas_projection(vec![card], Vec::new());
+            panel.rebuild_graph(cx);
+            panel.graph.update(cx, |graph, _| {
+                assert!(graph.set_node_measured_size(&graph_id, stored));
+            });
+            panel.card_layouts.borrow_mut().insert(
+                card_id.clone(),
+                CardLayoutEntry {
+                    fingerprint,
+                    em_bits: 0,
+                    width_bucket: 0,
+                    tier: CardTier::Compact,
+                    title_lines: 1,
+                    viewport_epoch: 0,
+                    tier_deferred: true,
+                },
+            );
+        });
+        let idle = cx.update(|cx| cx.global::<theme::AppTheme>().style.motion.slow);
+        let window = cx.add_empty_window();
+        for (zoom, remeasured) in [(0.6, false), (1.0, true)] {
+            window.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.viewport.zoom = zoom;
+                    panel.arm_viewport_flush(cx);
+                    panel.handle_event(
+                        &node_graph::GraphEvent::NodeMeasured(graph_id.clone(), ignored),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            window.run_until_parked();
+            window.cx.background_executor.advance_clock(idle * 2);
+            window.run_until_parked();
+            panel.read_with(window, |panel, cx| {
+                assert!(!panel.viewport_flush_active);
+                let graph = panel.graph.read(cx);
+                let node = graph.node(&graph_id).expect("graph node");
+                assert_eq!(node.size, Some(stored));
+                assert_eq!(node.size_is_provisional, remeasured);
+            });
+        }
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
