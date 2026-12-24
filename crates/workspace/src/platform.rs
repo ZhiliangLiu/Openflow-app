@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
@@ -245,6 +247,40 @@ impl DirectoryHandle {
         self.dir
             .entries()
             .map_err(|error| WorkspaceError::io("list directory", None, error))
+    }
+
+    pub(crate) fn entry_identities(
+        &self,
+        requested: &HashSet<String>,
+    ) -> Result<HashMap<String, EntryIdentity>, WorkspaceError> {
+        let mut identities = HashMap::with_capacity(requested.len());
+        for entry in self.entries()? {
+            let entry = entry.map_err(|error| WorkspaceError::io("list directory", None, error))?;
+            let Some(name) = entry
+                .file_name()
+                .to_str()
+                .filter(|name| requested.contains(*name))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let file_type = entry
+                .file_type()
+                .map_err(|error| WorkspaceError::io("read entry type", None, error))?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            match entry.metadata() {
+                Ok(metadata) => {
+                    identities.insert(name, EntryIdentity::from_cap_metadata(&metadata));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(WorkspaceError::io("read entry metadata", None, error));
+                }
+            }
+        }
+        Ok(identities)
     }
 
     pub(crate) fn inspect(&self, name: &str) -> Result<Option<EntryInfo>, WorkspaceError> {

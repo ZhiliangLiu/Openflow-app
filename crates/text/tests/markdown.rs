@@ -1,4 +1,6 @@
 use std::ops::Range;
+use std::time::Duration;
+use std::time::Instant;
 
 use text::MarkdownError;
 use text::MarkdownScan;
@@ -583,4 +585,128 @@ fn error_codes_are_stable() {
             .iter()
             .any(|code| code == "text.markdown_front_matter_missing_field")
     );
+}
+
+#[test]
+fn headings_inside_containers_and_setext_headings_keep_their_ranges() {
+    let source = "Title\n===\n\n  ## Indented ##\n\n> ## Quoted {#quoted}\n> @{a}\n\n- item @{b}\n  ### Nested {#nested}\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    let headings: Vec<(u8, &str, &str)> = scan
+        .headings()
+        .iter()
+        .map(|heading| {
+            (
+                heading.depth(),
+                source_slice(source, heading.range()),
+                source_slice(source, heading.text_range()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        vec![
+            (1, "Title\n===", "Title"),
+            (2, "  ## Indented ##", "Indented"),
+            (2, "## Quoted {#quoted}", "Quoted"),
+            (3, "### Nested {#nested}", "Nested"),
+        ]
+    );
+    assert_eq!(
+        scanned_slices(source, &scan),
+        vec!["Title", "Indented", "Quoted", "@{a}", "item @{b}", "Nested"]
+    );
+}
+
+#[test]
+fn soft_breaks_and_escapes_stay_inside_one_scannable_range() {
+    let source = "first @{a}\nsecond \\*literal\\* &amp; @{b}\n\nhard  \nbreak\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(
+        scanned_slices(source, &scan),
+        vec![
+            "first @{a}\nsecond \\*literal\\* &amp; @{b}",
+            "hard",
+            "break"
+        ]
+    );
+}
+
+#[test]
+fn table_cells_are_scannable_without_their_code_spans() {
+    let source = "| name | note |\n| --- | --- |\n| @{a} | x `@{code}` y |\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(
+        scanned_slices(source, &scan),
+        vec!["name", "note", "@{a}", "x ", " y"]
+    );
+}
+
+#[test]
+fn literal_autolinks_are_not_scannable() {
+    for (source, expected) in [
+        (
+            "see https://example.com/@{ref}, then @{keep}\n",
+            vec!["see ", ", then @{keep}"],
+        ),
+        ("go www.example.com/a_(b)/@{ref}.\n", vec!["go ", "."]),
+        (
+            "mail first.last@example.com now @{keep}\n",
+            vec!["mail ", " now @{keep}"],
+        ),
+        (
+            "[see https://example.com/@{ref}](target) @{keep}\n",
+            vec!["see ", " @{keep}"],
+        ),
+        (
+            "| https://example.com/@{ref}|@{keep} |\n| --- | --- |\n",
+            vec!["@{keep}"],
+        ),
+        (
+            "https://@{keep} and x@{keep}\n",
+            vec!["https://@{keep} and x@{keep}"],
+        ),
+    ] {
+        let scan = scan_markdown(source);
+        assert!(scan.is_valid(), "{:?}", scan.errors());
+        assert_eq!(scanned_slices(source, &scan), expected, "{source}");
+    }
+}
+
+#[test]
+fn toml_front_matter_is_not_scannable() {
+    let source = "+++\nname = \"@{literal}\"\n+++\n\n@{real}\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(scanned_slices(source, &scan), vec!["@{real}"]);
+}
+
+fn fastest_scan(source: &str) -> Duration {
+    (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            std::hint::black_box(scan_markdown(source));
+            started.elapsed()
+        })
+        .min()
+        .expect("at least one scan")
+}
+
+#[test]
+fn many_chapters_scan_in_linear_time() {
+    let novel = |chapters: usize| {
+        (0..chapters)
+            .map(|index| {
+                format!("## Chapter {index} {{#ch{index}}}\n\nMeet @{{hero}} *now*.\n\n- a `b`\n\n")
+            })
+            .collect::<String>()
+    };
+    let small = novel(500);
+    let large = novel(8_000);
+    let scan = scan_markdown(&large);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(scan.headings().len(), 8_000);
+    assert!(fastest_scan(&large) < fastest_scan(&small) * 16 * 5);
 }

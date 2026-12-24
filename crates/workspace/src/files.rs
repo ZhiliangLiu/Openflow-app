@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::io::Read;
 use std::io::Seek;
@@ -14,6 +17,8 @@ use std::time::SystemTime;
 
 use sha2::Digest;
 use sha2::Sha256;
+use tokio::task::JoinError;
+use tokio::task::JoinSet;
 use types::CancellationToken;
 
 use crate::access::Coordinator;
@@ -39,6 +44,8 @@ use crate::private_temporary::PrivateTemporaryDirectory;
 use crate::private_temporary::PrivateTemporaryTarget;
 
 const READ_CHUNK: usize = 64 * 1024;
+const READ_ALL_CHUNK: u64 = 256 * 1024;
+const MAX_READ_PREALLOCATION: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct FileRevision(String);
@@ -373,6 +380,12 @@ struct PreparedRead {
     path: WorkspacePath,
 }
 
+struct ReadDirectory {
+    parent: DirectoryHandle,
+    canonical: WorkspacePath,
+    identities: HashMap<String, EntryIdentity>,
+}
+
 struct PreparedWrite {
     check_entry: bool,
     parent: DirectoryHandle,
@@ -419,28 +432,7 @@ impl Workspace {
         path: &WorkspacePath,
         cancel: &CancellationToken,
     ) -> Result<FileContent, WorkspaceError> {
-        if path.as_str().is_empty() {
-            return Err(WorkspaceError::UnsupportedEntry);
-        }
-        if cancel.is_cancelled() {
-            return Err(WorkspaceError::Cancelled);
-        }
-        let workspace = self.clone();
-        let requested = path.clone();
-        let prepared = blocking("prepare file read", move || {
-            workspace.prepare_read(&requested)
-        })
-        .await?;
-        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
-        let permit = self
-            .coordinator
-            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
-            .await?;
-        let cancel = cancel.clone();
-        blocking("read file", move || {
-            Self::read_prepared(prepared, permit, cancel, None)
-        })
-        .await
+        self.read_with(path, None, cancel, Self::prepare_read).await
     }
 
     pub async fn read_limited(
@@ -448,6 +440,116 @@ impl Workspace {
         path: &WorkspacePath,
         max_bytes: u64,
         cancel: &CancellationToken,
+    ) -> Result<FileContent, WorkspaceError> {
+        self.read_with(path, Some(max_bytes), cancel, Self::prepare_read)
+            .await
+    }
+
+    pub async fn read_batch(
+        &self,
+        paths: &[WorkspacePath],
+        concurrency: usize,
+        cancel: &CancellationToken,
+    ) -> Vec<(WorkspacePath, Result<FileContent, WorkspaceError>)> {
+        let concurrency = concurrency.max(1);
+        let mut directories = BTreeMap::<WorkspacePath, Vec<(usize, WorkspacePath)>>::new();
+        for (index, path) in paths.iter().enumerate() {
+            directories
+                .entry(path.parent().unwrap_or_else(WorkspacePath::root))
+                .or_default()
+                .push((index, path.clone()));
+        }
+        let mut results = paths.iter().map(|_| None).collect::<Vec<_>>();
+        let mut failures = Vec::new();
+        let mut record =
+            |joined: Result<(usize, Result<FileContent, WorkspaceError>), JoinError>| match joined {
+                Ok((index, result)) => {
+                    if let Some(slot) = results.get_mut(index) {
+                        *slot = Some(result);
+                    }
+                }
+                Err(error) => failures.push(error),
+            };
+        let mut tasks = JoinSet::new();
+        for (parent, files) in directories {
+            let directory = self.read_directory(parent, &files, cancel).await;
+            for (index, path) in files {
+                while tasks.len() >= concurrency {
+                    if let Some(joined) = tasks.join_next().await {
+                        record(joined);
+                    }
+                }
+                let workspace = self.clone();
+                let directory = directory.clone();
+                let cancel = cancel.clone();
+                tasks.spawn(async move {
+                    let result = workspace
+                        .read_with(&path, None, &cancel, move |workspace, path| {
+                            match directory {
+                                Some(directory) => Self::prepare_listed_read(&directory, path),
+                                None => workspace.prepare_read(path),
+                            }
+                        })
+                        .await;
+                    (index, result)
+                });
+            }
+        }
+        while let Some(joined) = tasks.join_next().await {
+            record(joined);
+        }
+        paths
+            .iter()
+            .cloned()
+            .zip(results)
+            .map(|(path, result)| {
+                let result = result.unwrap_or_else(|| {
+                    let source = failures.pop().map_or_else(
+                        || io::Error::other("the batch read did not finish"),
+                        io::Error::other,
+                    );
+                    Err(WorkspaceError::io("read file batch", None, source))
+                });
+                (path, result)
+            })
+            .collect()
+    }
+
+    async fn read_directory(
+        &self,
+        parent: WorkspacePath,
+        files: &[(usize, WorkspacePath)],
+        cancel: &CancellationToken,
+    ) -> Option<Arc<ReadDirectory>> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let requested = files
+            .iter()
+            .filter_map(|(_, path)| path.leaf().map(str::to_owned))
+            .collect::<HashSet<_>>();
+        let workspace = self.clone();
+        blocking("list read directory", move || {
+            let (parent, canonical) = workspace.resolve_access_directory(&parent)?;
+            let identities = parent.entry_identities(&requested)?;
+            Ok(Arc::new(ReadDirectory {
+                parent,
+                canonical,
+                identities,
+            }))
+        })
+        .await
+        .ok()
+    }
+
+    async fn read_with(
+        &self,
+        path: &WorkspacePath,
+        max_bytes: Option<u64>,
+        cancel: &CancellationToken,
+        prepare: impl FnOnce(&Self, &WorkspacePath) -> Result<PreparedRead, WorkspaceError>
+        + Send
+        + 'static,
     ) -> Result<FileContent, WorkspaceError> {
         if path.as_str().is_empty() {
             return Err(WorkspaceError::UnsupportedEntry);
@@ -458,7 +560,7 @@ impl Workspace {
         let workspace = self.clone();
         let requested = path.clone();
         let prepared = blocking("prepare file read", move || {
-            workspace.prepare_read(&requested)
+            prepare(&workspace, &requested)
         })
         .await?;
         let coordinator_path = self.root.coordinator_path(&prepared.path)?;
@@ -468,7 +570,7 @@ impl Workspace {
             .await?;
         let cancel = cancel.clone();
         blocking("read file", move || {
-            Self::read_prepared(prepared, permit, cancel, Some(max_bytes))
+            Self::read_prepared(prepared, permit, cancel, max_bytes)
         })
         .await
     }
@@ -894,13 +996,39 @@ impl Workspace {
 
     fn prepare_read(&self, path: &WorkspacePath) -> Result<PreparedRead, WorkspaceError> {
         let (parent, leaf, parent_path) = self.resolve_access_parent(path)?;
+        Self::prepare_resolved_read(parent, leaf, &parent_path, None)
+    }
+
+    fn prepare_listed_read(
+        directory: &ReadDirectory,
+        path: &WorkspacePath,
+    ) -> Result<PreparedRead, WorkspaceError> {
+        let leaf = path.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
+        if is_journal_path(path) || is_journal_path(&directory.canonical.join(&leaf)?) {
+            return Err(WorkspaceError::Protected);
+        }
+        let listed = directory.identities.get(&leaf).copied();
+        let parent = directory.parent.try_clone()?;
+        Self::prepare_resolved_read(parent, leaf, &directory.canonical, listed)
+    }
+
+    fn prepare_resolved_read(
+        parent: DirectoryHandle,
+        leaf: String,
+        parent_path: &WorkspacePath,
+        listed: Option<EntryIdentity>,
+    ) -> Result<PreparedRead, WorkspaceError> {
         let probe = parent.open_regular_file(&leaf)?;
         let probe_identity = entry_identity(&probe)?;
         drop(probe);
-        let name = parent.resolve_actual_name(&leaf, probe_identity, || {
-            let probe = parent.open_regular_file(&leaf)?;
-            entry_identity(&probe)
-        })?;
+        let name = if listed == Some(probe_identity) {
+            leaf.clone()
+        } else {
+            parent.resolve_actual_name(&leaf, probe_identity, || {
+                let probe = parent.open_regular_file(&leaf)?;
+                entry_identity(&probe)
+            })?
+        };
         let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
         let canonical = parent_path.join(&name)?;
         Ok(PreparedRead {
@@ -1002,17 +1130,16 @@ impl Workspace {
     ) -> Result<FileContent, WorkspaceError> {
         let _permit = permit;
         let mut file = prepared.parent.open_regular_file(&prepared.leaf)?;
-        if let Some(max_bytes) = max_bytes {
-            let length = file
-                .metadata()
-                .map(|metadata| metadata.len())
-                .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
-            if length > max_bytes {
-                return Err(WorkspaceError::FileTooLarge);
-            }
+        let length = file
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+        if max_bytes.is_some_and(|max_bytes| length > max_bytes) {
+            return Err(WorkspaceError::FileTooLarge);
         }
+        let capacity_hint = usize::try_from(length.min(MAX_READ_PREALLOCATION)).ok();
         let mut hasher = Sha256::new();
-        let bytes = read_all_limited(&mut file, max_bytes, &cancel, &mut hasher)?;
+        let bytes = read_all_limited(&mut file, max_bytes, capacity_hint, &cancel, &mut hasher)?;
         Ok(FileContent {
             path: prepared.path,
             entry_key: prepared.key,
@@ -1347,13 +1474,23 @@ impl Workspace {
         }
         let leaf = path.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
         let parent = path.parent().ok_or(WorkspaceError::Protected)?;
-        let resolved = self.resolve_lock_path(&parent, true)?;
-        let directory = resolved.directory.ok_or(WorkspaceError::NotFound)?;
-        let full = resolved.canonical.join(&leaf)?;
-        if is_journal_path(&resolved.canonical) || is_journal_path(&full) {
+        let (directory, canonical) = self.resolve_access_directory(&parent)?;
+        if is_journal_path(&canonical.join(&leaf)?) {
             return Err(WorkspaceError::Protected);
         }
-        Ok((directory, leaf, resolved.canonical))
+        Ok((directory, leaf, canonical))
+    }
+
+    fn resolve_access_directory(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(DirectoryHandle, WorkspacePath), WorkspaceError> {
+        let resolved = self.resolve_lock_path(path, true)?;
+        let directory = resolved.directory.ok_or(WorkspaceError::NotFound)?;
+        if is_journal_path(&resolved.canonical) {
+            return Err(WorkspaceError::Protected);
+        }
+        Ok((directory, resolved.canonical))
     }
 
     fn resolve_lock_path(
@@ -1503,28 +1640,28 @@ fn hash_file_with_cancel(
 fn read_all_limited(
     reader: &mut impl Read,
     max_bytes: Option<u64>,
+    capacity_hint: Option<usize>,
     cancel: &CancellationToken,
     hasher: &mut Sha256,
 ) -> Result<Vec<u8>, WorkspaceError> {
-    let mut bytes = Vec::new();
-    let mut buffer = [0_u8; READ_CHUNK];
+    let mut bytes = Vec::with_capacity(capacity_hint.unwrap_or_default());
     loop {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
+        let start = bytes.len();
         let read = reader
-            .read(&mut buffer)
+            .by_ref()
+            .take(READ_ALL_CHUNK)
+            .read_to_end(&mut bytes)
             .map_err(|error| WorkspaceError::io("read file", None, error))?;
         if read == 0 {
             break;
         }
-        if let Some(max_bytes) = max_bytes
-            && bytes.len() as u64 + read as u64 > max_bytes
-        {
+        if max_bytes.is_some_and(|max_bytes| bytes.len() as u64 > max_bytes) {
             return Err(WorkspaceError::FileTooLarge);
         }
-        bytes.extend_from_slice(&buffer[..read]);
-        hasher.update(&buffer[..read]);
+        hasher.update(bytes.get(start..).unwrap_or_default());
     }
     Ok(bytes)
 }
@@ -2135,10 +2272,55 @@ mod tests {
     }
 
     #[test]
+    fn listed_read_resolves_entries_changed_after_the_listing() {
+        let (directory, root) = temporary_root();
+        let entry = directory.path().join("entry");
+        std::fs::write(&entry, b"old").expect("write");
+        let workspace = Workspace::new(root);
+        let (parent, canonical) = workspace
+            .resolve_access_directory(&WorkspacePath::root())
+            .expect("directory");
+        let identities = parent
+            .entry_identities(&HashSet::from(["entry".to_owned(), "late".to_owned()]))
+            .expect("identities");
+        assert_eq!(identities.len(), 1);
+        let listing = ReadDirectory {
+            parent,
+            canonical,
+            identities,
+        };
+        let replacement = directory.path().join("replacement");
+        std::fs::write(&replacement, b"new").expect("replacement");
+        std::fs::rename(&replacement, &entry).expect("replace");
+        std::fs::write(directory.path().join("late"), b"late").expect("late");
+        for name in ["entry", "late"] {
+            let path = WorkspacePath::parse(name).expect("path");
+            let prepared = Workspace::prepare_listed_read(&listing, &path).expect("prepared");
+            assert_eq!(prepared.path, path);
+            assert_eq!(prepared.key.name, name);
+        }
+        std::fs::remove_file(&entry).expect("remove");
+        std::os::unix::fs::symlink("late", &entry).expect("link");
+        assert!(matches!(
+            Workspace::prepare_listed_read(
+                &listing,
+                &WorkspacePath::parse("entry").expect("path")
+            ),
+            Err(WorkspaceError::Symlink)
+        ));
+    }
+
+    #[test]
     fn read_limited_rejects_while_streaming() {
         let mut reader = std::io::Cursor::new(vec![7_u8; 32]);
         let mut hasher = Sha256::new();
-        let result = read_all_limited(&mut reader, Some(8), &CancellationToken::new(), &mut hasher);
+        let result = read_all_limited(
+            &mut reader,
+            Some(8),
+            None,
+            &CancellationToken::new(),
+            &mut hasher,
+        );
         assert!(matches!(result, Err(WorkspaceError::FileTooLarge)));
     }
 

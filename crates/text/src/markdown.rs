@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use markdown::mdast::{Heading, Node};
-use markdown::unist::Position;
-use markdown::{Constructs, ParseOptions};
+use pulldown_cmark::Event as MarkdownEvent;
+use pulldown_cmark::Options;
+use pulldown_cmark::Parser as MarkdownParser;
+use pulldown_cmark::Tag;
+use pulldown_cmark::TagEnd;
 use types::ErrorCode;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
@@ -13,7 +15,8 @@ pub const MAX_FRONT_MATTER_BYTES: usize = 16 * 1024;
 
 const MAX_YAML_DEPTH: usize = 8;
 const BOM_BYTES: usize = 3;
-const FENCE: &str = "---";
+const YAML_FENCE: &str = "---";
+const TOML_FENCE: &str = "+++";
 
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -311,22 +314,9 @@ impl MarkdownError {
 pub fn scan_markdown(source: &str) -> MarkdownScan {
     let mut scan = MarkdownScan::default();
     scan.front_matter = scan_front_matter(source, &mut scan.errors);
-    let bom_offset = if source.starts_with('\u{feff}') {
-        BOM_BYTES
-    } else {
-        0
-    };
-    let ast_source = source.get(bom_offset..).unwrap_or(source);
-    match markdown::to_mdast(ast_source, &parse_options()) {
-        Ok(Node::Root(root)) => collect_document(&root.children, source, bom_offset, &mut scan),
-        Ok(_) => scan.errors.push(MarkdownError::ParseFailed {
-            range: 0..source.len(),
-        }),
-        Err(_) => scan.errors.push(MarkdownError::ParseFailed {
-            range: 0..source.len(),
-        }),
-    }
+    let autolinks = collect_document(source, body_start(source), &mut scan);
     normalize_scannable_ranges(&mut scan.scannable_ranges);
+    exclude_ranges(&mut scan.scannable_ranges, &autolinks);
     assign_section_ranges(&mut scan.headings, source.len());
     trim_heading_anchor_ranges(&mut scan.scannable_ranges, &scan.headings);
     report_duplicate_anchors(&scan.headings, &mut scan.errors);
@@ -340,130 +330,528 @@ pub fn scan_markdown(source: &str) -> MarkdownScan {
     scan
 }
 
-fn parse_options() -> ParseOptions {
-    ParseOptions {
-        constructs: Constructs {
-            frontmatter: true,
-            ..Constructs::gfm()
-        },
-        ..ParseOptions::gfm()
-    }
+fn body_start(source: &str) -> usize {
+    [YAML_FENCE, TOML_FENCE]
+        .into_iter()
+        .find_map(|fence| match front_matter_bounds(source, fence) {
+            FrontMatterBounds::Closed { block, .. } => Some(block.end),
+            FrontMatterBounds::Absent | FrontMatterBounds::Unclosed { .. } => None,
+        })
+        .unwrap_or_else(|| bom_length(source))
 }
 
-fn collect_document(children: &[Node], source: &str, bom_offset: usize, scan: &mut MarkdownScan) {
-    let mut stack: Vec<&Node> = children.iter().rev().collect();
-    while let Some(node) = stack.pop() {
-        match node {
-            Node::Text(text) => {
-                if text.value.is_empty() {
-                    continue;
+fn collect_document(source: &str, body_start: usize, scan: &mut MarkdownScan) -> Vec<Range<usize>> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let body = source.get(body_start..).unwrap_or_default();
+    let mut collector = DocumentCollector::new(source);
+    for (event, range) in MarkdownParser::new_ext(body, options).into_offset_iter() {
+        collector.collect(event, range.start + body_start..range.end + body_start, scan);
+    }
+    collector.finish_text(scan);
+    collector.autolinks
+}
+
+struct OpenHeading {
+    depth: u8,
+    range: Range<usize>,
+    content: Option<Range<usize>>,
+}
+
+struct LiteralSegment {
+    range: Range<usize>,
+    starts_line: bool,
+}
+
+struct DocumentCollector<'source> {
+    source: &'source str,
+    text: Option<Range<usize>>,
+    segment: Option<LiteralSegment>,
+    starts_line: bool,
+    heading: Option<OpenHeading>,
+    cell_end: Option<usize>,
+    skipped_depth: usize,
+    link_depth: usize,
+    container_depth: usize,
+    autolinks: Vec<Range<usize>>,
+}
+
+impl<'source> DocumentCollector<'source> {
+    fn new(source: &'source str) -> Self {
+        Self {
+            source,
+            text: None,
+            segment: None,
+            starts_line: true,
+            heading: None,
+            cell_end: None,
+            skipped_depth: 0,
+            link_depth: 0,
+            container_depth: 0,
+            autolinks: Vec::new(),
+        }
+    }
+
+    fn collect(&mut self, event: MarkdownEvent<'_>, range: Range<usize>, scan: &mut MarkdownScan) {
+        if self.skipped_depth > 0 {
+            match event {
+                MarkdownEvent::Start(_) => self.skipped_depth += 1,
+                MarkdownEvent::End(_) => self.skipped_depth -= 1,
+                MarkdownEvent::Text(_)
+                | MarkdownEvent::Code(_)
+                | MarkdownEvent::InlineMath(_)
+                | MarkdownEvent::DisplayMath(_)
+                | MarkdownEvent::Html(_)
+                | MarkdownEvent::InlineHtml(_)
+                | MarkdownEvent::FootnoteReference(_)
+                | MarkdownEvent::SoftBreak
+                | MarkdownEvent::HardBreak
+                | MarkdownEvent::Rule
+                | MarkdownEvent::TaskListMarker(_) => {}
+            }
+            return;
+        }
+        if !matches!(event, MarkdownEvent::End(_)) {
+            self.extend_heading_content(&range);
+        }
+        match event {
+            MarkdownEvent::Text(text) => {
+                if range.is_empty() {
+                    return;
                 }
-                if let Some(range) = node_range(node, bom_offset) {
-                    scan.scannable_ranges.push(range);
+                if self.source.get(range.clone()) == Some(&*text) {
+                    self.extend_segment(&range);
+                } else {
+                    self.finish_segment();
+                }
+                self.starts_line = false;
+                self.extend_text(range);
+            }
+            MarkdownEvent::SoftBreak => {
+                self.finish_segment();
+                self.starts_line = true;
+                self.extend_text(range);
+            }
+            MarkdownEvent::HardBreak => {
+                self.finish_text(scan);
+                self.starts_line = true;
+            }
+            MarkdownEvent::Start(tag) => {
+                self.finish_text(scan);
+                self.starts_line = true;
+                self.open(tag, range);
+            }
+            MarkdownEvent::End(tag) => {
+                self.finish_text(scan);
+                self.starts_line = false;
+                self.close(tag, scan);
+            }
+            MarkdownEvent::Code(_)
+            | MarkdownEvent::InlineMath(_)
+            | MarkdownEvent::DisplayMath(_)
+            | MarkdownEvent::Html(_)
+            | MarkdownEvent::InlineHtml(_)
+            | MarkdownEvent::FootnoteReference(_)
+            | MarkdownEvent::Rule
+            | MarkdownEvent::TaskListMarker(_) => {
+                self.finish_text(scan);
+                self.starts_line = false;
+            }
+        }
+    }
+
+    fn open(&mut self, tag: Tag<'_>, range: Range<usize>) {
+        match tag {
+            Tag::Heading { level, .. } => {
+                self.heading = Some(OpenHeading {
+                    depth: level as u8,
+                    range: self.heading_range(range),
+                    content: None,
+                });
+            }
+            Tag::Link { .. } => {
+                if self.source.as_bytes().get(range.start) == Some(&b'[') {
+                    self.link_depth += 1;
+                } else {
+                    self.skipped_depth = 1;
                 }
             }
-            Node::Heading(heading) => {
-                collect_heading(
-                    node,
-                    heading,
-                    source,
-                    bom_offset,
-                    &mut scan.headings,
-                    &mut scan.errors,
-                );
-                push_children(&mut stack, node);
+            Tag::Image { .. } | Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) => {
+                self.skipped_depth = 1;
             }
-            Node::Link(_) => {
-                if link_shows_text(node, source, bom_offset) {
-                    push_children(&mut stack, node);
+            Tag::TableCell => self.cell_end = Some(range.end),
+            Tag::BlockQuote(_) | Tag::Item | Tag::FootnoteDefinition(_) => {
+                self.container_depth += 1;
+            }
+            Tag::Paragraph
+            | Tag::List(_)
+            | Tag::DefinitionList
+            | Tag::DefinitionListTitle
+            | Tag::DefinitionListDefinition
+            | Tag::Table(_)
+            | Tag::TableHead
+            | Tag::TableRow
+            | Tag::Emphasis
+            | Tag::Strong
+            | Tag::Strikethrough
+            | Tag::Superscript
+            | Tag::Subscript => {}
+        }
+    }
+
+    fn close(&mut self, tag: TagEnd, scan: &mut MarkdownScan) {
+        match tag {
+            TagEnd::Heading(_) => {
+                if let Some(heading) = self.heading.take() {
+                    collect_heading(heading, self.source, &mut scan.headings, &mut scan.errors);
                 }
             }
-            Node::Root(_)
-            | Node::Blockquote(_)
-            | Node::FootnoteDefinition(_)
-            | Node::List(_)
-            | Node::ListItem(_)
-            | Node::Paragraph(_)
-            | Node::Emphasis(_)
-            | Node::Strong(_)
-            | Node::Delete(_)
-            | Node::LinkReference(_)
-            | Node::Table(_)
-            | Node::TableRow(_)
-            | Node::TableCell(_)
-            | Node::MdxJsxFlowElement(_)
-            | Node::MdxJsxTextElement(_) => push_children(&mut stack, node),
-            Node::Break(_)
-            | Node::InlineCode(_)
-            | Node::InlineMath(_)
-            | Node::Code(_)
-            | Node::Math(_)
-            | Node::Html(_)
-            | Node::Image(_)
-            | Node::ImageReference(_)
-            | Node::FootnoteReference(_)
-            | Node::Definition(_)
-            | Node::Yaml(_)
-            | Node::Toml(_)
-            | Node::MdxjsEsm(_)
-            | Node::MdxTextExpression(_)
-            | Node::MdxFlowExpression(_)
-            | Node::ThematicBreak(_) => {}
+            TagEnd::Link => self.link_depth = self.link_depth.saturating_sub(1),
+            TagEnd::TableCell => self.cell_end = None,
+            TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::FootnoteDefinition => {
+                self.container_depth = self.container_depth.saturating_sub(1);
+            }
+            TagEnd::Paragraph
+            | TagEnd::CodeBlock
+            | TagEnd::HtmlBlock
+            | TagEnd::List(_)
+            | TagEnd::DefinitionList
+            | TagEnd::DefinitionListTitle
+            | TagEnd::DefinitionListDefinition
+            | TagEnd::Table
+            | TagEnd::TableHead
+            | TagEnd::TableRow
+            | TagEnd::Emphasis
+            | TagEnd::Strong
+            | TagEnd::Strikethrough
+            | TagEnd::Superscript
+            | TagEnd::Subscript
+            | TagEnd::Image
+            | TagEnd::MetadataBlock(_) => {}
+        }
+    }
+
+    fn heading_range(&self, range: Range<usize>) -> Range<usize> {
+        let bytes = self.source.as_bytes();
+        let mut start = range.start;
+        if self.container_depth == 0 {
+            while start > 0 && matches!(bytes.get(start - 1), Some(&b' ' | &b'\t')) {
+                start -= 1;
+            }
+        }
+        let block = self.source.get(range.clone()).unwrap_or_default();
+        let content = block.strip_suffix('\n').unwrap_or(block);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        start..range.start + content.len()
+    }
+
+    fn extend_heading_content(&mut self, range: &Range<usize>) {
+        let Some(heading) = &mut self.heading else {
+            return;
+        };
+        if range.is_empty() {
+            return;
+        }
+        match &mut heading.content {
+            Some(content) => content.end = content.end.max(range.end),
+            None => heading.content = Some(range.clone()),
+        }
+    }
+
+    fn extend_text(&mut self, range: Range<usize>) {
+        match &mut self.text {
+            Some(text) => text.end = text.end.max(range.end),
+            None => self.text = Some(range),
+        }
+    }
+
+    fn extend_segment(&mut self, range: &Range<usize>) {
+        if let Some(segment) = &mut self.segment
+            && segment.range.end == range.start
+        {
+            segment.range.end = range.end;
+            return;
+        }
+        self.finish_segment();
+        self.segment = Some(LiteralSegment {
+            range: range.clone(),
+            starts_line: self.starts_line,
+        });
+    }
+
+    fn finish_segment(&mut self) {
+        if let Some(segment) = self.segment.take() {
+            scan_autolink_literals(
+                self.source,
+                &segment,
+                self.cell_end.unwrap_or(self.source.len()),
+                self.link_depth > 0,
+                &mut self.autolinks,
+            );
+        }
+    }
+
+    fn finish_text(&mut self, scan: &mut MarkdownScan) {
+        self.finish_segment();
+        if let Some(text) = self.text.take() {
+            scan.scannable_ranges.push(text);
         }
     }
 }
 
-fn push_children<'tree>(stack: &mut Vec<&'tree Node>, node: &'tree Node) {
-    if let Some(children) = node.children() {
-        for child in children.iter().rev() {
-            stack.push(child);
+fn scan_autolink_literals(
+    source: &str,
+    segment: &LiteralSegment,
+    limit: usize,
+    inside_link: bool,
+    autolinks: &mut Vec<Range<usize>>,
+) {
+    let bytes = source.as_bytes();
+    let mut floor = autolinks.last().map_or(segment.range.start, |autolink| {
+        autolink.end.max(segment.range.start)
+    });
+    let mut cursor = floor;
+    while cursor < segment.range.end {
+        let autolink = match bytes.get(cursor) {
+            Some(b'h' | b'H' | b'w' | b'W') => {
+                let previous = if cursor == segment.range.start && segment.starts_line {
+                    None
+                } else {
+                    cursor
+                        .checked_sub(1)
+                        .and_then(|index| bytes.get(index).copied())
+                };
+                web_autolink_domain(bytes, cursor, previous)
+                    .and_then(|domain| web_autolink_end(source, domain, limit))
+                    .map(|end| cursor..end)
+            }
+            Some(b'@') if !inside_link => {
+                email_autolink(bytes, floor..segment.range.end, cursor)
+            }
+            Some(_) | None => None,
+        };
+        match autolink {
+            Some(autolink) => {
+                floor = autolink.end;
+                cursor = autolink.end;
+                autolinks.push(autolink);
+            }
+            None => cursor += 1,
         }
     }
 }
 
-fn link_shows_text(node: &Node, source: &str, bom_offset: usize) -> bool {
-    match node_range(node, bom_offset) {
-        Some(range) => source.as_bytes().get(range.start) == Some(&b'['),
-        None => true,
+fn web_autolink_domain(bytes: &[u8], start: usize, previous: Option<u8>) -> Option<usize> {
+    let starts_with = |prefix: &str| {
+        bytes
+            .get(start..start + prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    };
+    if starts_with("www.") {
+        return matches!(
+            previous,
+            None | Some(b'\t' | b'\n' | b'\r' | b' ' | b'(' | b'*' | b'_' | b'[' | b']' | b'~')
+        )
+        .then_some(start);
+    }
+    if previous.is_some_and(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    ["https://", "http://"]
+        .into_iter()
+        .find(|protocol| starts_with(protocol))
+        .map(|protocol| start + protocol.len())
+}
+
+fn web_autolink_end(source: &str, domain: usize, limit: usize) -> Option<usize> {
+    let mut continues_until = domain;
+    let mut ends_at = |position: usize| {
+        if position < continues_until {
+            return false;
+        }
+        match autolink_trail_continuation(source, position) {
+            Some(continuation) => {
+                continues_until = continuation;
+                false
+            }
+            None => true,
+        }
+    };
+    let mut path = limit;
+    let mut seen = false;
+    let mut penultimate_underscore = false;
+    let mut last_underscore = false;
+    for (offset, character) in source.get(domain..limit)?.char_indices() {
+        let position = domain + offset;
+        let continues = match character {
+            '.' | '_' if ends_at(position) => false,
+            '.' => {
+                penultimate_underscore = last_underscore;
+                last_underscore = false;
+                true
+            }
+            '_' => {
+                last_underscore = true;
+                true
+            }
+            '-' => true,
+            _ => {
+                let alphanumeric = character.is_alphanumeric();
+                seen |= alphanumeric;
+                alphanumeric
+            }
+        };
+        if !continues {
+            path = position;
+            break;
+        }
+    }
+    if !seen || penultimate_underscore || last_underscore {
+        return None;
+    }
+    let mut opened = 0_usize;
+    let mut closed = 0_usize;
+    for (offset, character) in source.get(path..limit)?.char_indices() {
+        let position = path + offset;
+        match character {
+            '(' => opened += 1,
+            ')' if closed < opened => closed += 1,
+            '!' | '"' | '&' | '\'' | ')' | '*' | ',' | '.' | ':' | ';' | '<' | '?' | ']' | '_'
+            | '~' => {
+                if ends_at(position) {
+                    return Some(position);
+                }
+                if character == ')' {
+                    closed += 1;
+                }
+            }
+            _ => {
+                if character.is_whitespace() {
+                    return Some(position);
+                }
+            }
+        }
+    }
+    Some(limit)
+}
+
+fn autolink_trail_continuation(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut cursor = start;
+    loop {
+        match bytes.get(cursor) {
+            Some(
+                b'!' | b'"' | b'\'' | b')' | b'*' | b',' | b'.' | b':' | b';' | b'?' | b'_' | b'~',
+            ) => cursor += 1,
+            Some(b'&') => {
+                let name = cursor + 1;
+                let length = bytes
+                    .get(name..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphabetic())
+                    .count();
+                if length == 0 || bytes.get(name + length) != Some(&b';') {
+                    return Some(name);
+                }
+                cursor = name + length + 1;
+            }
+            Some(b'<') | None => return None,
+            Some(b']') => {
+                cursor += 1;
+                if matches!(
+                    bytes.get(cursor),
+                    None | Some(b'\t' | b'\n' | b'\r' | b' ' | b'(' | b'[')
+                ) {
+                    return None;
+                }
+            }
+            Some(_) => {
+                let next = source.get(cursor..).and_then(|rest| rest.chars().next());
+                return next
+                    .is_some_and(|character| !character.is_whitespace())
+                    .then_some(cursor);
+            }
+        }
     }
 }
 
-fn node_range(node: &Node, offset: usize) -> Option<Range<usize>> {
-    node.position()
-        .and_then(position_range)
-        .map(|range| (range.start + offset)..(range.end + offset))
-}
-
-fn position_range(position: &Position) -> Option<Range<usize>> {
-    (position.start.offset <= position.end.offset)
-        .then_some(position.start.offset..position.end.offset)
+fn email_autolink(bytes: &[u8], bounds: Range<usize>, at: usize) -> Option<Range<usize>> {
+    let mut start = at;
+    while start > bounds.start
+        && bytes.get(start - 1).is_some_and(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.' | b'_')
+        })
+    {
+        start -= 1;
+    }
+    if start == at || (start > bounds.start && bytes.get(start - 1) == Some(&b'/')) {
+        return None;
+    }
+    let mut allows_slash = false;
+    if start > bounds.start && bytes.get(start - 1) == Some(&b':') {
+        let colon = start - 1;
+        let mut scheme = colon;
+        while scheme > bounds.start
+            && bytes
+                .get(scheme - 1)
+                .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        {
+            scheme -= 1;
+        }
+        let name = bytes.get(scheme..colon).unwrap_or_default();
+        allows_slash = name.eq_ignore_ascii_case(b"xmpp");
+        if allows_slash || name.eq_ignore_ascii_case(b"mailto") {
+            start = scheme;
+        }
+    }
+    let domain = at + 1;
+    let mut end = domain;
+    let mut dotted = false;
+    while end < bounds.end {
+        match bytes.get(end) {
+            Some(b'-' | b'_') => {}
+            Some(b'/') if allows_slash => {}
+            Some(b'.')
+                if end + 1 < bounds.end
+                    && bytes
+                        .get(end + 1)
+                        .is_some_and(|byte| byte.is_ascii_alphanumeric()) =>
+            {
+                dotted = true;
+            }
+            Some(byte) if byte.is_ascii_alphanumeric() => {}
+            Some(_) | None => break,
+        }
+        end += 1;
+    }
+    let ends_in_letter = end > domain
+        && bytes
+            .get(end - 1)
+            .is_some_and(|byte| byte.is_ascii_alphabetic());
+    (dotted && ends_in_letter).then_some(start..end)
 }
 
 fn collect_heading(
-    node: &Node,
-    heading: &Heading,
+    heading: OpenHeading,
     source: &str,
-    bom_offset: usize,
     headings: &mut Vec<MarkdownHeading>,
     errors: &mut Vec<MarkdownError>,
 ) {
-    let Some(range) = node_range(node, bom_offset) else {
-        errors.push(MarkdownError::ParseFailed {
-            range: 0..source.len(),
-        });
-        return;
+    let OpenHeading {
+        depth,
+        range,
+        content,
+    } = heading;
+    let (content_start, content_end) = match content {
+        Some(content) => (content.start, content.end),
+        None => {
+            let start = heading_content_start(source, &range);
+            (start, start)
+        }
     };
-    let content_start = heading
-        .children
-        .first()
-        .and_then(|child| node_range(child, bom_offset).map(|child_range| child_range.start))
-        .unwrap_or_else(|| heading_content_start(source, &range));
-    let content_end = heading
-        .children
-        .last()
-        .and_then(|child| node_range(child, bom_offset).map(|child_range| child_range.end))
-        .filter(|end| *end >= content_start && *end <= source.len())
-        .unwrap_or(content_start);
     let mut visible_end = content_end;
     while visible_end > content_start
         && matches!(source.as_bytes().get(visible_end - 1), Some(&b' ' | &b'\t'))
@@ -496,10 +884,10 @@ fn collect_heading(
         }
     }
     headings.push(MarkdownHeading {
-        depth: heading.depth,
-        range: range.clone(),
-        text_range: content_start..text_end,
+        depth,
         section_range: range.start..range.start,
+        range,
+        text_range: content_start..text_end,
         anchor,
     });
 }
@@ -559,6 +947,30 @@ fn normalize_scannable_ranges(ranges: &mut Vec<Range<usize>>) {
         }
     }
     *ranges = merged;
+}
+
+fn exclude_ranges(ranges: &mut Vec<Range<usize>>, excluded: &[Range<usize>]) {
+    if excluded.is_empty() {
+        return;
+    }
+    let mut remaining = Vec::with_capacity(ranges.len() + excluded.len());
+    let mut gaps = excluded.iter().peekable();
+    for range in ranges.drain(..) {
+        let mut start = range.start;
+        while let Some(gap) = gaps.next_if(|gap| gap.end <= range.end) {
+            if start < gap.start {
+                remaining.push(start..gap.start);
+            }
+            start = start.max(gap.end);
+        }
+        let end = gaps
+            .peek()
+            .map_or(range.end, |gap| gap.start.min(range.end));
+        if start < end {
+            remaining.push(start..end);
+        }
+    }
+    *ranges = remaining;
 }
 
 fn assign_section_ranges(headings: &mut [MarkdownHeading], source_len: usize) {
@@ -630,18 +1042,22 @@ enum FrontMatterBounds {
     },
 }
 
-fn front_matter_bounds(source: &str) -> FrontMatterBounds {
-    let start = if source.starts_with('\u{feff}') {
+fn bom_length(source: &str) -> usize {
+    if source.starts_with('\u{feff}') {
         BOM_BYTES
     } else {
         0
-    };
-    let Some(opening_end) = fence_line_end(source, start) else {
+    }
+}
+
+fn front_matter_bounds(source: &str, fence: &str) -> FrontMatterBounds {
+    let start = bom_length(source);
+    let Some(opening_end) = fence_line_end(source, start, fence) else {
         return FrontMatterBounds::Absent;
     };
     let mut cursor = opening_end;
     while cursor < source.len() {
-        if let Some(close_end) = fence_line_end(source, cursor) {
+        if let Some(close_end) = fence_line_end(source, cursor, fence) {
             return FrontMatterBounds::Closed {
                 block: start..close_end,
                 content: opening_end..cursor,
@@ -650,16 +1066,16 @@ fn front_matter_bounds(source: &str) -> FrontMatterBounds {
         cursor = next_line_start(source, cursor);
     }
     FrontMatterBounds::Unclosed {
-        range: start..start + FENCE.len(),
+        range: start..start + fence.len(),
     }
 }
 
-fn fence_line_end(source: &str, start: usize) -> Option<usize> {
-    if source.get(start..start + FENCE.len()) != Some(FENCE) {
+fn fence_line_end(source: &str, start: usize, fence: &str) -> Option<usize> {
+    if source.get(start..start + fence.len()) != Some(fence) {
         return None;
     }
     let bytes = source.as_bytes();
-    let mut cursor = start + FENCE.len();
+    let mut cursor = start + fence.len();
     while matches!(bytes.get(cursor), Some(&b' ' | &b'\t')) {
         cursor += 1;
     }
@@ -679,7 +1095,7 @@ fn next_line_start(source: &str, cursor: usize) -> usize {
 }
 
 fn scan_front_matter(source: &str, errors: &mut Vec<MarkdownError>) -> Option<FrontMatter> {
-    let (block, content) = match front_matter_bounds(source) {
+    let (block, content) = match front_matter_bounds(source, YAML_FENCE) {
         FrontMatterBounds::Absent => return None,
         FrontMatterBounds::Unclosed { range } => {
             errors.push(MarkdownError::UnclosedFrontMatter { range });

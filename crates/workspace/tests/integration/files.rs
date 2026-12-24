@@ -117,6 +117,78 @@ async fn snapshot_uses_master_sha256() {
 }
 
 #[tokio::test]
+async fn batch_read_keeps_request_order_and_reports_each_failure() {
+    let (directory, workspace) = temporary_workspace().await;
+    let mut paths = Vec::new();
+    for folder in ["b", "a"] {
+        std::fs::create_dir(directory.path().join(folder)).expect("folder");
+        for index in 0..20 {
+            let text = format!("{folder}/{index:02}.txt");
+            std::fs::write(directory.path().join(&text), &text).expect("write");
+            paths.push(WorkspacePath::parse(&text).expect("path"));
+        }
+    }
+    std::os::unix::fs::symlink("00.txt", directory.path().join("a/link.txt")).expect("link");
+    let readable = paths.len();
+    for text in ["a/link.txt", "a/missing.txt", "absent/file.txt", "a", ""] {
+        paths.push(WorkspacePath::parse(text).expect("path"));
+    }
+    let cancel = CancellationToken::new();
+    let results = workspace.read_batch(&paths, 4, &cancel).await;
+    assert_eq!(
+        results.iter().map(|(path, _)| path).collect::<Vec<_>>(),
+        paths.iter().collect::<Vec<_>>()
+    );
+    for (index, (path, result)) in results.into_iter().enumerate() {
+        let single = workspace.read(&path, &cancel).await;
+        match (result, single) {
+            (Ok(batch), Ok(single)) => {
+                assert!(index < readable, "{path} must fail");
+                assert_eq!(batch.path(), &path);
+                assert_eq!(batch.entry_key(), single.entry_key());
+                assert_eq!(batch.into_parts(), single.into_parts());
+            }
+            (Err(batch), Err(single)) => {
+                assert!(index >= readable, "{path} must be readable");
+                assert_eq!(batch.code(), single.code(), "{path}");
+            }
+            (Ok(_), Err(error)) | (Err(error), Ok(_)) => panic!("{path} differs: {error}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelled_batch_read_reports_every_path() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::write(directory.path().join("file"), b"content").expect("write");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let paths = [WorkspacePath::parse("file").expect("path")];
+    let results = workspace.read_batch(&paths, 0, &cancel).await;
+    assert!(matches!(
+        results.as_slice(),
+        [(_, Err(WorkspaceError::Cancelled))]
+    ));
+}
+
+#[tokio::test]
+async fn read_returns_every_byte_across_read_chunks() {
+    let (directory, workspace) = temporary_workspace().await;
+    let content = (0..700_001_u32)
+        .map(|index| (index % 251) as u8)
+        .collect::<Vec<_>>();
+    std::fs::write(directory.path().join("large"), &content).expect("write");
+    let path = WorkspacePath::parse("large").expect("path");
+    let (bytes, revision) = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read")
+        .into_parts();
+    assert!(bytes == content);
+    assert_eq!(revision, FileRevision::from_bytes(&content));
+}
+
+#[tokio::test]
 async fn range_stops_at_eof() {
     let (directory, workspace) = temporary_workspace().await;
     std::fs::write(directory.path().join("data"), b"abcdef").expect("write");
