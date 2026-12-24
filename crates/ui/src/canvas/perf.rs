@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
@@ -17,6 +18,9 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "canvas.perf_frame",
     "canvas.perf_frame_detail",
     "canvas.perf_frame_content",
+    "canvas.perf_frame_offscreen",
+    "canvas.perf_frame_pacing",
+    "canvas.perf_frame_phases",
     "canvas.perf_gesture",
     "canvas.perf_hit_test",
     "canvas.perf_projection",
@@ -33,6 +37,7 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "canvas.perf_import",
     "canvas.perf_interaction",
     "canvas.perf_slow_frame",
+    "canvas.perf_slow_frame_scene",
     "canvas.perf_slow_operation",
 ])
 .with_numeric_fields(&[
@@ -90,10 +95,40 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "write_us",
     "patches",
     "kind",
+    "offscreen_us",
+    "offscreen_p50_us",
+    "offscreen_p95_us",
+    "readback_wait_us",
+    "readback_wait_p50_us",
+    "readback_wait_p95_us",
+    "readback_copy_us",
+    "readback_copy_p50_us",
+    "readback_copy_p95_us",
+    "texture_update_us",
+    "texture_update_p50_us",
+    "texture_update_p95_us",
+    "layout_p50_us",
+    "layout_p95_us",
+    "paint_p50_us",
+    "paint_p95_us",
+    "present_interval_us",
+    "present_interval_p50_us",
+    "present_interval_p95_us",
+    "slow_p50_us",
+    "slow_p95_us",
+    "slow_max_us",
+    "slow_count",
+    "lane_wait_us",
+    "read_us",
+    "parse_us",
+    "emit_us",
 ]);
 
 const FRAME_WARN_MS: f64 = 50.0;
 const SAMPLE_FRAMES: u64 = 60;
+const SAMPLE_OPERATIONS: u64 = 20;
+const SLOW_FRAME_SAMPLES: usize = 256;
+const PRESENT_IDLE_GAP: Duration = Duration::from_millis(500);
 const WARN_INTERVAL: Duration = Duration::from_secs(1);
 const PROJECTION_WARN_MS: f64 = 25.0;
 const GRAPH_WARN_MS: f64 = 20.0;
@@ -320,6 +355,24 @@ impl RateLimiter {
     }
 }
 
+#[derive(Default)]
+struct RecordSampler {
+    records: Cell<u64>,
+}
+
+impl RecordSampler {
+    fn allow(&self, every: u64) -> bool {
+        let records = self.records.get();
+        self.records.set(records.wrapping_add(1));
+        detailed() || records.is_multiple_of(every)
+    }
+}
+
+fn present_interval_us(previous: Option<Instant>, now: Instant) -> Option<u64> {
+    let interval = now.saturating_duration_since(previous?);
+    (interval <= PRESENT_IDLE_GAP).then_some(interval.as_micros() as u64)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct FrameCounters {
     cards_full: u64,
@@ -346,9 +399,21 @@ impl FrameCounters {
 }
 
 #[derive(Default)]
+struct PhaseSamples {
+    offscreen_us: Vec<u64>,
+    readback_wait_us: Vec<u64>,
+    readback_copy_us: Vec<u64>,
+    texture_update_us: Vec<u64>,
+    layout_us: Vec<u64>,
+    paint_us: Vec<u64>,
+    present_interval_us: Vec<u64>,
+}
+
+#[derive(Default)]
 struct FrameWindow {
     frames: u64,
     frame_us: Vec<u64>,
+    phases: PhaseSamples,
     layout_us: u64,
     prepaint_us: u64,
     paint_us: u64,
@@ -367,11 +432,24 @@ struct FrameWindow {
 }
 
 impl FrameWindow {
-    fn record(&mut self, sample: &FrameSample, counters: &FrameCounters) {
+    fn record(
+        &mut self,
+        sample: &FrameSample,
+        counters: &FrameCounters,
+        present_interval_us: Option<u64>,
+    ) {
         self.frames = self.frames.saturating_add(1);
         if self.frame_us.len() < SAMPLE_FRAMES as usize {
-            self.frame_us
-                .push(sample.prepaint_us().saturating_add(sample.paint_us()));
+            self.frame_us.push(sample.total_us());
+            self.phases.offscreen_us.push(sample.offscreen_us());
+            self.phases.readback_wait_us.push(sample.readback_wait_us());
+            self.phases.readback_copy_us.push(sample.readback_copy_us());
+            self.phases
+                .texture_update_us
+                .push(sample.texture_update_us());
+            self.phases.layout_us.push(sample.layout_us());
+            self.phases.paint_us.push(sample.paint_us());
+            self.phases.present_interval_us.extend(present_interval_us);
         }
         self.layout_us = self.layout_us.max(sample.layout_us());
         self.prepaint_us = self.prepaint_us.max(sample.prepaint_us());
@@ -440,6 +518,118 @@ impl TierMix {
     }
 }
 
+fn slow_phase_code(sample: &FrameSample) -> u64 {
+    let prepaint_without_layout = sample.prepaint_us().saturating_sub(sample.layout_us());
+    if sample.offscreen_us() > sample.prepaint_us().max(sample.paint_us()) {
+        3
+    } else if sample.layout_us() >= prepaint_without_layout
+        && sample.layout_us() >= sample.paint_us()
+    {
+        0
+    } else if sample.prepaint_us() >= sample.paint_us() {
+        1
+    } else {
+        2
+    }
+}
+
+struct SlowFrameSummary {
+    count: u64,
+    percentiles: Percentiles,
+    worst: FrameSample,
+    counters: FrameCounters,
+}
+
+impl SlowFrameSummary {
+    fn log(&self) {
+        let sample = &self.worst;
+        let tier_mix = TierMix::from_counters(&self.counters);
+        logging::warn!(
+            target: "canvas::perf",
+            duration_ms = millis(Duration::from_micros(sample.total_us())),
+            threshold_ms = FRAME_WARN_MS,
+            phase = slow_phase_code(sample),
+            slow_count = self.count,
+            slow_p50_us = self.percentiles.p50,
+            slow_p95_us = self.percentiles.p95,
+            slow_max_us = self.percentiles.max,
+            offscreen_us = sample.offscreen_us(),
+            readback_wait_us = sample.readback_wait_us(),
+            texture_update_us = sample.texture_update_us(),
+            layout_us = sample.layout_us(),
+            paint_us = sample.paint_us(),
+            "canvas.perf_slow_frame"
+        );
+        logging::info!(
+            target: "canvas::perf",
+            nodes = sample.nodes() as u64,
+            edges = sample.edges() as u64,
+            visible_nodes = sample.visible_nodes() as u64,
+            zoom_milli = milli(sample.zoom()),
+            cards_full = tier_mix.full,
+            cards_compact = tier_mix.compact,
+            cards_minimal = tier_mix.minimal,
+            cards_glyph = tier_mix.glyph,
+            "canvas.perf_slow_frame_scene"
+        );
+    }
+}
+
+#[derive(Default)]
+struct SlowFrames {
+    count: u64,
+    samples: VecDeque<u64>,
+    worst: Option<(FrameSample, FrameCounters)>,
+    last_emitted: Option<Instant>,
+}
+
+impl SlowFrames {
+    fn record(
+        &mut self,
+        sample: &FrameSample,
+        counters: &FrameCounters,
+        now: Instant,
+    ) -> Option<SlowFrameSummary> {
+        let total = sample.total_us();
+        if millis(Duration::from_micros(total)) > FRAME_WARN_MS {
+            self.count = self.count.saturating_add(1);
+            if self.samples.len() == SLOW_FRAME_SAMPLES {
+                self.samples.pop_front();
+            }
+            self.samples.push_back(total);
+            if self
+                .worst
+                .as_ref()
+                .is_none_or(|(worst, _)| total > worst.total_us())
+            {
+                self.worst = Some((*sample, *counters));
+            }
+        }
+        if self
+            .last_emitted
+            .is_some_and(|last| now.saturating_duration_since(last) < WARN_INTERVAL)
+        {
+            return None;
+        }
+        let summary = self.take()?;
+        self.last_emitted = Some(now);
+        Some(summary)
+    }
+
+    fn take(&mut self) -> Option<SlowFrameSummary> {
+        let (worst, counters) = self.worst.take()?;
+        let samples: Vec<u64> = std::mem::take(&mut self.samples).into();
+        let mut percentiles = percentiles(&samples);
+        percentiles.max = worst.total_us();
+        Some(SlowFrameSummary {
+            count: std::mem::take(&mut self.count),
+            percentiles,
+            worst,
+            counters,
+        })
+    }
+}
+
 struct GestureRun {
     gesture: GraphGesture,
     started: Instant,
@@ -454,13 +644,12 @@ struct GestureRun {
 
 impl GestureRun {
     fn record(&mut self, sample: &FrameSample) {
-        let total = sample.prepaint_us().saturating_add(sample.paint_us());
         self.frames = self.frames.saturating_add(1);
         self.hit_tests = self.hit_tests.saturating_add(u64::from(sample.hit_tests()));
         self.hit_us = self.hit_us.saturating_add(sample.hit_us());
         self.zoom_end = sample.zoom();
         if self.samples.len() < GESTURE_SAMPLES {
-            self.samples.push(total);
+            self.samples.push(sample.total_us());
         }
     }
 }
@@ -480,12 +669,11 @@ struct ViewportRun {
 
 impl ViewportRun {
     fn record(&mut self, sample: &FrameSample) {
-        let total = sample.prepaint_us().saturating_add(sample.paint_us());
         self.frames = self.frames.saturating_add(1);
         self.hit_tests = self.hit_tests.saturating_add(u64::from(sample.hit_tests()));
         self.hit_us = self.hit_us.saturating_add(sample.hit_us());
         if self.samples.len() < GESTURE_SAMPLES {
-            self.samples.push(total);
+            self.samples.push(sample.total_us());
         }
     }
 }
@@ -505,11 +693,26 @@ struct PerfState {
     gesture: RefCell<Option<GestureRun>>,
     viewport: RefCell<Option<ViewportRun>>,
     zoom_input: Cell<Option<(GraphGesture, Instant)>>,
-    frame_limiter: RefCell<RateLimiter>,
+    last_frame_at: Cell<Option<Instant>>,
+    slow_frames: RefCell<SlowFrames>,
     operation_limiter: RefCell<RateLimiter>,
+    thumbnail_failure_limiter: RefCell<RateLimiter>,
+    projection_sampler: RecordSampler,
+    graph_sampler: RecordSampler,
+    thumbnail_sampler: RecordSampler,
+    hit_test_sampler: RecordSampler,
+    minimap_sampler: RecordSampler,
     open_started: Cell<Option<Instant>>,
     press_at: Cell<Option<Instant>>,
     thumbnails: RefCell<ThumbnailState>,
+}
+
+impl Drop for PerfState {
+    fn drop(&mut self) {
+        if let Some(summary) = self.slow_frames.get_mut().take() {
+            summary.log();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -573,7 +776,7 @@ impl CanvasPerf {
             return;
         }
         if let Some(run) = viewport.take() {
-            log_gesture(
+            self.log_gesture(
                 run.gesture.code(),
                 now.saturating_duration_since(run.started),
                 run.zoom_start,
@@ -603,7 +806,7 @@ impl CanvasPerf {
         let Some(run) = self.state.viewport.borrow_mut().take() else {
             return;
         };
-        log_gesture(
+        self.log_gesture(
             run.gesture.code(),
             run.last_activity.saturating_duration_since(run.started),
             run.zoom_start,
@@ -631,17 +834,11 @@ impl CanvasPerf {
     }
 
     pub(crate) fn tier_changed(&self) {
-        if !detailed() {
-            return;
-        }
         let mut counters = self.state.counters.borrow_mut();
         counters.tier_changes = counters.tier_changes.saturating_add(1);
     }
 
     pub(crate) fn text_layout(&self, cache_hit: bool) {
-        if !detailed() {
-            return;
-        }
         let mut counters = self.state.counters.borrow_mut();
         if cache_hit {
             counters.text_hits = counters.text_hits.saturating_add(1);
@@ -651,9 +848,6 @@ impl CanvasPerf {
     }
 
     pub(crate) fn thumbnail_painted(&self) {
-        if !detailed() {
-            return;
-        }
         let mut counters = self.state.counters.borrow_mut();
         counters.thumbnails = counters.thumbnails.saturating_add(1);
     }
@@ -665,7 +859,7 @@ impl CanvasPerf {
         edges: usize,
         cards_changed: usize,
     ) {
-        if detailed() {
+        if self.state.projection_sampler.allow(SAMPLE_OPERATIONS) {
             logging::debug!(
                 target: "canvas::perf",
                 duration_ms = millis(duration),
@@ -679,7 +873,7 @@ impl CanvasPerf {
     }
 
     pub fn record_graph(&self, duration: Duration, nodes: usize, edges: usize, rebuild: bool) {
-        if detailed() {
+        if self.state.graph_sampler.allow(SAMPLE_OPERATIONS) {
             logging::debug!(
                 target: "canvas::perf",
                 duration_ms = millis(duration),
@@ -783,7 +977,7 @@ impl CanvasPerf {
                             .saturating_mul(u64::from(height))
                             .saturating_mul(4)
                     });
-                if detailed() {
+                if self.state.thumbnail_sampler.allow(SAMPLE_OPERATIONS) {
                     logging::debug!(
                         target: "canvas::perf",
                         duration_ms = millis(duration),
@@ -811,11 +1005,21 @@ impl CanvasPerf {
                     return;
                 }
                 thumbnails.failed.insert(id.clone(), ());
-                if detailed() {
+                let reason = state_code(state);
+                let suppressed = if detailed() {
+                    Some(0)
+                } else {
+                    self.state
+                        .thumbnail_failure_limiter
+                        .borrow_mut()
+                        .allow(reason, Instant::now())
+                };
+                if let Some(suppressed) = suppressed {
                     logging::warn!(
                         target: "canvas::perf",
                         source_kind = source_kind,
-                        reason = state_code(state),
+                        reason = reason,
+                        suppressed = suppressed,
                         "canvas.perf_thumbnail_failed"
                     );
                 }
@@ -852,85 +1056,47 @@ impl CanvasPerf {
         );
     }
 
-    fn warn_frame(&self, sample: &FrameSample, counters: &FrameCounters) {
-        let duration_ms = millis(Duration::from_micros(
-            sample.prepaint_us().saturating_add(sample.paint_us()),
-        ));
-        if duration_ms <= FRAME_WARN_MS {
-            return;
-        }
-        let phase = if sample.layout_us() >= sample.prepaint_us().saturating_sub(sample.layout_us())
-            && sample.layout_us() >= sample.paint_us()
-        {
-            0
-        } else if sample.prepaint_us() >= sample.paint_us() {
-            1
-        } else {
-            2
-        };
-        let now = Instant::now();
-        let Some(suppressed) = self.state.frame_limiter.borrow_mut().allow(0, now) else {
-            return;
-        };
-        let tier_mix = TierMix::from_counters(counters);
-        logging::warn!(
-            target: "canvas::perf",
-            duration_ms = duration_ms,
-            threshold_ms = FRAME_WARN_MS,
-            phase = phase,
-            nodes = sample.nodes() as u64,
-            edges = sample.edges() as u64,
-            visible_nodes = sample.visible_nodes() as u64,
-            zoom_milli = milli(sample.zoom()),
-            cards_full = tier_mix.full,
-            cards_compact = tier_mix.compact,
-            cards_minimal = tier_mix.minimal,
-            cards_glyph = tier_mix.glyph,
-            suppressed = suppressed,
-            "canvas.perf_slow_frame"
-        );
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the summary carries one value per gesture field"
-)]
-fn log_gesture(
-    gesture: u64,
-    duration: Duration,
-    zoom_start: f32,
-    zoom_end: f32,
-    nodes: usize,
-    samples: &[u64],
-    frames: u64,
-    hit_tests: u64,
-    hit_us: u64,
-) {
-    let percentiles = percentiles(samples);
-    logging::info!(
-        target: "canvas::perf",
-        gesture_kind = gesture,
-        duration_ms = millis(duration),
-        frames = frames,
-        p50_us = percentiles.p50,
-        p95_us = percentiles.p95,
-        max_us = percentiles.max,
-        over_16 = percentiles.over_16,
-        over_33 = percentiles.over_33,
-        nodes = nodes as u64,
-        zoom_start_milli = milli(zoom_start),
-        zoom_end_milli = milli(zoom_end),
-        "canvas.perf_gesture"
-    );
-    if detailed() {
-        logging::debug!(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the summary carries one value per gesture field"
+    )]
+    fn log_gesture(
+        &self,
+        gesture: u64,
+        duration: Duration,
+        zoom_start: f32,
+        zoom_end: f32,
+        nodes: usize,
+        samples: &[u64],
+        frames: u64,
+        hit_tests: u64,
+        hit_us: u64,
+    ) {
+        let percentiles = percentiles(samples);
+        logging::info!(
             target: "canvas::perf",
             gesture_kind = gesture,
-            hit_tests = hit_tests,
-            hit_us = hit_us,
-            "canvas.perf_hit_test"
+            duration_ms = millis(duration),
+            frames = frames,
+            p50_us = percentiles.p50,
+            p95_us = percentiles.p95,
+            max_us = percentiles.max,
+            over_16 = percentiles.over_16,
+            over_33 = percentiles.over_33,
+            nodes = nodes as u64,
+            zoom_start_milli = milli(zoom_start),
+            zoom_end_milli = milli(zoom_end),
+            "canvas.perf_gesture"
         );
+        if self.state.hit_test_sampler.allow(SAMPLE_OPERATIONS) {
+            logging::debug!(
+                target: "canvas::perf",
+                gesture_kind = gesture,
+                hit_tests = hit_tests,
+                hit_us = hit_us,
+                "canvas.perf_hit_test"
+            );
+        }
     }
 }
 
@@ -964,12 +1130,66 @@ fn state_code(state: &MediaState) -> u64 {
     }
 }
 
+macro_rules! log_frame_detail {
+    ($level:ident, $sample:expr, $present_interval:expr) => {{
+        logging::$level!(
+            target: "canvas::perf",
+            duration_us = $sample.total_us(),
+            layout_us = $sample.layout_us(),
+            prepaint_us = $sample.prepaint_us(),
+            paint_us = $sample.paint_us(),
+            render_us = $sample.render_us(),
+            render_backend = backend_code($sample.render_backend()),
+            rtree_queries = u64::from($sample.rtree_queries()),
+            rtree_us = $sample.rtree_us(),
+            nodes = $sample.nodes() as u64,
+            visible_nodes = $sample.visible_nodes() as u64,
+            culled_nodes = ($sample.nodes() as u64)
+                .saturating_sub($sample.visible_nodes() as u64),
+            measures = u64::from($sample.measures()),
+            "canvas.perf_frame_detail"
+        );
+        logging::$level!(
+            target: "canvas::perf",
+            offscreen_us = $sample.offscreen_us(),
+            readback_wait_us = $sample.readback_wait_us(),
+            readback_copy_us = $sample.readback_copy_us(),
+            texture_update_us = $sample.texture_update_us(),
+            present_interval_us = $present_interval.unwrap_or_default(),
+            "canvas.perf_frame_offscreen"
+        );
+    }};
+}
+
+macro_rules! log_frame_content {
+    ($level:ident, $window:expr) => {
+        logging::$level!(
+            target: "canvas::perf",
+            cards_full = $window.counters.cards_full,
+            cards_compact = $window.counters.cards_compact,
+            cards_minimal = $window.counters.cards_minimal,
+            cards_glyph = $window.counters.cards_glyph,
+            prepaint_us = $window.prepaint_us,
+            paint_us = $window.paint_us,
+            render_us = $window.render_us,
+            rtree_us = $window.rtree_us,
+            thumbnails = $window.counters.thumbnails,
+            tier_changes = $window.counters.tier_changes,
+            text_hits = $window.counters.text_hits,
+            text_misses = $window.counters.text_misses,
+            "canvas.perf_frame_content"
+        )
+    };
+}
+
 impl GraphPerfSink for CanvasPerf {
     fn detailed(&self) -> bool {
         detailed()
     }
 
     fn frame(&self, sample: FrameSample) {
+        let now = Instant::now();
+        let present_interval = present_interval_us(self.state.last_frame_at.replace(Some(now)), now);
         let counters = std::mem::take(&mut *self.state.counters.borrow_mut());
         if let Some(run) = self.state.gesture.borrow_mut().as_mut() {
             run.record(&sample);
@@ -977,7 +1197,14 @@ impl GraphPerfSink for CanvasPerf {
         if let Some(run) = self.state.viewport.borrow_mut().as_mut() {
             run.record(&sample);
         }
-        self.warn_frame(&sample, &counters);
+        let slow_frames = self
+            .state
+            .slow_frames
+            .borrow_mut()
+            .record(&sample, &counters, now);
+        if let Some(summary) = slow_frames {
+            summary.log();
+        }
         let frame_count = self.state.frame_count.get().saturating_add(1);
         self.state.frame_count.set(frame_count);
         if let Some(started) = self.state.open_started.take() {
@@ -991,29 +1218,23 @@ impl GraphPerfSink for CanvasPerf {
         self.state
             .frame_window
             .borrow_mut()
-            .record(&sample, &counters);
+            .record(&sample, &counters, present_interval);
+        let summary_due = frame_count.is_multiple_of(SAMPLE_FRAMES);
         if detailed {
-            logging::trace!(
-                target: "canvas::perf",
-                duration_us = sample.prepaint_us().saturating_add(sample.paint_us()),
-                layout_us = sample.layout_us(),
-                prepaint_us = sample.prepaint_us(),
-                paint_us = sample.paint_us(),
-                render_us = sample.render_us(),
-                render_backend = backend_code(sample.render_backend()),
-                rtree_queries = u64::from(sample.rtree_queries()),
-                rtree_us = sample.rtree_us(),
-                nodes = sample.nodes() as u64,
-                visible_nodes = sample.visible_nodes() as u64,
-                culled_nodes = (sample.nodes() as u64)
-                    .saturating_sub(sample.visible_nodes() as u64),
-                measures = sample.measures() as u64,
-                "canvas.perf_frame_detail"
-            );
+            log_frame_detail!(trace, sample, present_interval);
+        } else if summary_due {
+            log_frame_detail!(debug, sample, present_interval);
         }
-        if frame_count.is_multiple_of(SAMPLE_FRAMES) {
+        if summary_due {
             let window = std::mem::take(&mut *self.state.frame_window.borrow_mut());
             let frames = percentiles(&window.frame_us);
+            let offscreen = percentiles(&window.phases.offscreen_us);
+            let readback_wait = percentiles(&window.phases.readback_wait_us);
+            let readback_copy = percentiles(&window.phases.readback_copy_us);
+            let texture_update = percentiles(&window.phases.texture_update_us);
+            let layout = percentiles(&window.phases.layout_us);
+            let paint = percentiles(&window.phases.paint_us);
+            let present = percentiles(&window.phases.present_interval_us);
             logging::info!(
                 target: "canvas::perf",
                 frame_p50_us = frames.p50,
@@ -1030,24 +1251,32 @@ impl GraphPerfSink for CanvasPerf {
                 measures = window.measures,
                 "canvas.perf_frame"
             );
+            logging::info!(
+                target: "canvas::perf",
+                offscreen_p50_us = offscreen.p50,
+                offscreen_p95_us = offscreen.p95,
+                readback_wait_p50_us = readback_wait.p50,
+                readback_wait_p95_us = readback_wait.p95,
+                readback_copy_p50_us = readback_copy.p50,
+                readback_copy_p95_us = readback_copy.p95,
+                texture_update_p50_us = texture_update.p50,
+                texture_update_p95_us = texture_update.p95,
+                layout_p50_us = layout.p50,
+                layout_p95_us = layout.p95,
+                paint_p50_us = paint.p50,
+                paint_p95_us = paint.p95,
+                "canvas.perf_frame_phases"
+            );
+            logging::info!(
+                target: "canvas::perf",
+                present_interval_p50_us = present.p50,
+                present_interval_p95_us = present.p95,
+                "canvas.perf_frame_pacing"
+            );
             if detailed {
-                let tier_mix = TierMix::from_counters(&window.counters);
-                logging::trace!(
-                    target: "canvas::perf",
-                    cards_full = tier_mix.full,
-                    cards_compact = tier_mix.compact,
-                    cards_minimal = tier_mix.minimal,
-                    cards_glyph = tier_mix.glyph,
-                    prepaint_us = window.prepaint_us,
-                    paint_us = window.paint_us,
-                    render_us = window.render_us,
-                    rtree_us = window.rtree_us,
-                    thumbnails = window.counters.thumbnails,
-                    tier_changes = window.counters.tier_changes,
-                    text_hits = window.counters.text_hits,
-                    text_misses = window.counters.text_misses,
-                    "canvas.perf_frame_content"
-                );
+                log_frame_content!(trace, window);
+            } else {
+                log_frame_content!(debug, window);
             }
         }
     }
@@ -1055,7 +1284,7 @@ impl GraphPerfSink for CanvasPerf {
     fn gesture_started(&self, gesture: GraphGesture, zoom: f32, nodes: usize) {
         self.flush_viewport();
         if let Some(run) = self.state.gesture.borrow_mut().take() {
-            log_gesture(
+            self.log_gesture(
                 gesture_code(run.gesture),
                 run.started.elapsed(),
                 run.zoom_start,
@@ -1098,7 +1327,7 @@ impl GraphPerfSink for CanvasPerf {
         } else {
             Duration::ZERO
         };
-        log_gesture(
+        self.log_gesture(
             gesture_code(gesture),
             duration,
             zoom_start,
@@ -1112,7 +1341,7 @@ impl GraphPerfSink for CanvasPerf {
     }
 
     fn minimap(&self, sample: MinimapSample) {
-        if !detailed() {
+        if !self.state.minimap_sampler.allow(SAMPLE_FRAMES) {
             return;
         }
         logging::debug!(
@@ -1143,7 +1372,7 @@ mod tests {
 
     use super::{
         CanvasPerf, FrameCounters, FrameWindow, Percentiles, PerfOperation, RateLimiter,
-        decode_latency, percentiles,
+        SlowFrames, decode_latency, percentiles, present_interval_us,
     };
     use crate::design::media::cache::ThumbnailPresentation;
     use crate::design::media::frame::{MediaItem, MediaSource, MediaState};
@@ -1259,8 +1488,8 @@ mod tests {
             cards_full: 3,
             ..Default::default()
         };
-        window.record(&frame_sample(100, 2_000, 3_000, 10, 20, 6, 8), &counters);
-        window.record(&frame_sample(200, 1_000, 4_000, 12, 22, 7, 9), &counters);
+        window.record(&frame_sample(100, 2_000, 3_000, 10, 20, 6, 8), &counters, None);
+        window.record(&frame_sample(200, 1_000, 4_000, 12, 22, 7, 9), &counters, None);
         assert_eq!(window.layout_us, 200);
         assert_eq!(window.prepaint_us, 2_000);
         assert_eq!(window.paint_us, 4_000);
@@ -1294,6 +1523,7 @@ mod tests {
                 None,
             ),
             &counters,
+            None,
         );
         window.record(
             &node_graph::FrameSample::new(
@@ -1315,12 +1545,78 @@ mod tests {
                 None,
             ),
             &counters,
+            None,
         );
         assert_eq!(window.render_us, 2_500);
         assert_eq!(window.rtree_queries, 4);
         assert_eq!(window.rtree_us, 300);
         assert_eq!(window.frames_software, 1);
         assert_eq!(window.frames_cached, 1);
+    }
+
+    #[test]
+    fn slow_frames_between_warnings_keep_their_tail_and_worst_frame() {
+        let mut slow = SlowFrames::default();
+        let counters = FrameCounters::default();
+        let start = Instant::now();
+        let sample = |offscreen_us: u64| {
+            frame_sample(100, 2_000, 3_000, 10, 20, 6, 8).with_offscreen_timings(
+                offscreen_us,
+                offscreen_us / 2,
+                0,
+                0,
+            )
+        };
+        let first = slow
+            .record(&sample(60_000), &counters, start)
+            .expect("first slow frame is reported at once");
+        assert_eq!(first.count, 1);
+
+        for (delay_ms, offscreen_us) in [(100, 70_000), (200, 245_000), (300, 1_000), (400, 80_000)]
+        {
+            let now = start + Duration::from_millis(delay_ms);
+            assert!(
+                slow.record(&sample(offscreen_us), &counters, now)
+                    .is_none()
+            );
+        }
+        let summary = slow
+            .record(
+                &sample(1_000),
+                &counters,
+                start + Duration::from_millis(1_100),
+            )
+            .expect("a later frame reports the accumulated slow frames");
+        assert_eq!(summary.count, 3);
+        assert_eq!(summary.percentiles.p50, 85_000);
+        assert_eq!(summary.percentiles.p95, 250_000);
+        assert_eq!(summary.percentiles.max, 250_000);
+        assert_eq!(summary.worst.readback_wait_us(), 122_500);
+        assert!(slow.take().is_none());
+    }
+
+    #[test]
+    fn present_intervals_ignore_the_first_frame_and_idle_gaps() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        assert_eq!(present_interval_us(None, start), None);
+        assert_eq!(present_interval_us(Some(start), after(16)), Some(16_000));
+        assert_eq!(present_interval_us(Some(start), after(500)), Some(500_000));
+        assert_eq!(present_interval_us(Some(start), after(501)), None);
+    }
+
+    #[test]
+    fn frame_window_adds_offscreen_time_to_the_frame_total() {
+        let mut window = FrameWindow::default();
+        let sample = frame_sample(500, 2_000, 3_000, 10, 20, 6, 8)
+            .with_offscreen_timings(40_000, 30_000, 4_000, 5_000);
+        window.record(&sample, &FrameCounters::default(), Some(16_000));
+        assert_eq!(window.frame_us, vec![45_000]);
+        assert_eq!(window.phases.offscreen_us, vec![40_000]);
+        assert_eq!(window.phases.readback_wait_us, vec![30_000]);
+        assert_eq!(window.phases.readback_copy_us, vec![4_000]);
+        assert_eq!(window.phases.texture_update_us, vec![5_000]);
+        assert_eq!(window.phases.present_interval_us, vec![16_000]);
     }
 
     #[test]
@@ -1343,6 +1639,7 @@ mod tests {
                     200, 1_000, 500, 0, backend, 2, 300, 10, 20, 6, 8, 0, 0, 0, 1.0, None,
                 ),
                 &counters,
+                None,
             );
         }
         assert_eq!(window.frames, 4);

@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,8 +12,10 @@ use gpui_kit::test::TestWindowExt;
 use node_graph::EdgeId;
 use node_graph::EdgePresentation;
 use node_graph::EdgeStyle;
+use node_graph::FrameSample;
 use node_graph::GraphEdge;
 use node_graph::GraphNode;
+use node_graph::GraphPerfSink;
 use node_graph::NodeId;
 use node_graph::Point;
 use node_graph::PortSide;
@@ -462,4 +466,39 @@ fn run_dot_is_consumed_by_pause_and_glow_stays_static(cx: &mut TestAppContext) {
     let (_, events) = capture(|| frame(cx));
     assert_eq!(count(&events, "run dot frame requested"), 0);
     assert!(count(&events, "run glow painted") >= 1);
+}
+
+#[derive(Default)]
+struct SampleSink {
+    samples: RefCell<Vec<FrameSample>>,
+}
+
+impl GraphPerfSink for SampleSink {
+    fn frame(&self, sample: FrameSample) {
+        self.samples.borrow_mut().push(sample);
+    }
+}
+
+#[gpui_kit::test]
+fn frame_phases_are_measured_without_detailed_logging(cx: &mut TestAppContext) {
+    let (nodes, edges) = edge_fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let sink = Rc::new(SampleSink::default());
+    assert!(!sink.detailed());
+    host.update(cx, |host, cx| {
+        host.perf_sink = Some(sink.clone());
+        host.viewport = make_viewport(Point::new(12.0, 8.0), 1.0);
+        cx.notify();
+    });
+    frame(cx);
+
+    let samples = sink.samples.borrow();
+    assert!(samples.iter().any(|sample| sample.offscreen_us() > 0));
+    for sample in samples.iter() {
+        assert_eq!(
+            sample.total_us(),
+            sample.prepaint_us() + sample.offscreen_us() + sample.paint_us()
+        );
+        assert!(sample.offscreen_us() >= sample.render_us());
+    }
 }

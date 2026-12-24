@@ -340,8 +340,7 @@ impl Element for MiniMapCanvas {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let measure = self.perf.as_ref().is_some_and(|perf| perf.detailed());
-        let mut prepaint_timer = PhaseTimer::start(measure);
+        let mut prepaint_timer = PhaseTimer::start(self.perf.is_some());
         let state = match id {
             Some(global_id) => window.with_element_state(global_id, |state, _window| {
                 let state: Rc<RefCell<MiniMapState>> = state.unwrap_or_default();
@@ -408,8 +407,7 @@ impl Element for MiniMapCanvas {
         let Some(frame) = frame else {
             return;
         };
-        let mut paint_timer =
-            PhaseTimer::start(self.perf.as_ref().is_some_and(|perf| perf.detailed()));
+        let mut paint_timer = PhaseTimer::start(self.perf.is_some());
         register_listeners(
             frame.geometry.clone(),
             frame.state.clone(),

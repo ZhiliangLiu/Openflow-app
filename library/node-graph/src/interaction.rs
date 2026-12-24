@@ -128,10 +128,7 @@ impl FrameInputs {
     }
 
     pub(crate) fn begin_hit_test(&self) -> Option<Instant> {
-        if !self.perf.as_ref().is_some_and(|perf| perf.detailed()) {
-            return None;
-        }
-        Some(Instant::now())
+        self.perf.as_ref().map(|_| Instant::now())
     }
 
     pub(crate) fn finish_hit_test(&self, started: Option<Instant>) {

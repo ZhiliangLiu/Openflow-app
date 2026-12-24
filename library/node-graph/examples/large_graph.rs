@@ -142,8 +142,8 @@ impl GraphPerfSink for FrameSink {
 
     fn frame(&self, sample: FrameSample) {
         self.frames.set(self.frames.get().saturating_add(1));
-        let total = sample.prepaint_us().saturating_add(sample.paint_us());
-        self.total_us.set(self.total_us.get().saturating_add(total));
+        self.total_us
+            .set(self.total_us.get().saturating_add(sample.total_us()));
     }
 }
 

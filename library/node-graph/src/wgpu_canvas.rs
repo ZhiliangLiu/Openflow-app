@@ -2,6 +2,9 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::time::Duration;
+use std::time::Instant;
 
 use bytemuck::Pod;
 use bytemuck::Zeroable;
@@ -18,10 +21,17 @@ use gpui_kit::Window;
 use image::Frame;
 use image::RgbaImage;
 use tracing::debug;
+use tracing::warn;
+
+use crate::perf::PhaseTimer;
 
 const SHADER_SOURCE: &str = include_str!("canvas_shaders.wgsl");
 const BACKEND_ENV_VAR: &str = "OPENFLOW_CANVAS_BACKEND";
 pub(crate) const MAX_OFFSCREEN_DIMENSION: u32 = 4096;
+const READBACK_TIMEOUT: Duration = Duration::from_millis(250);
+const READBACK_POLL_INTERVAL: Duration = Duration::from_micros(75);
+const READBACK_WARN_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_REJECTED_TEXTURE_UPDATES: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CanvasBackendKind {
@@ -161,6 +171,132 @@ struct OffscreenTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     staging: wgpu::Buffer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HardwareRenderTimings {
+    pub(crate) readback_wait_us: u64,
+    pub(crate) readback_copy_us: u64,
+    pub(crate) texture_update_us: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadbackError {
+    TimedOut,
+    Failed,
+}
+
+fn staging_map_outcome(
+    receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+) -> Option<Result<(), ReadbackError>> {
+    match receiver.try_recv() {
+        Ok(Ok(())) => Some(Ok(())),
+        Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => Some(Err(ReadbackError::Failed)),
+        Err(mpsc::TryRecvError::Empty) => None,
+    }
+}
+
+fn wait_for_staging_map<PollFailure>(
+    receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    timeout: Duration,
+    mut poll: impl FnMut() -> Result<(), PollFailure>,
+) -> Result<(), ReadbackError> {
+    if let Some(outcome) = staging_map_outcome(receiver) {
+        return outcome;
+    }
+    let started = Instant::now();
+    loop {
+        poll().map_err(|_| ReadbackError::Failed)?;
+        if let Some(outcome) = staging_map_outcome(receiver) {
+            return outcome;
+        }
+        if started.elapsed() >= timeout {
+            return Err(ReadbackError::TimedOut);
+        }
+        std::thread::sleep(READBACK_POLL_INTERVAL);
+    }
+}
+
+fn copy_visible_rows(source: &[u8], source_stride: usize, row_bytes: usize, pixels: &mut [u8]) {
+    for (source_row, row) in source
+        .chunks(source_stride)
+        .zip(pixels.chunks_exact_mut(row_bytes))
+    {
+        if let Some(visible) = source_row.get(..row_bytes) {
+            row.copy_from_slice(visible);
+        }
+    }
+}
+
+enum TextureUpload {
+    Current(DynamicTexture),
+    Stale(DynamicTexture),
+}
+
+#[derive(Default)]
+struct PersistentTexture {
+    current: Option<(DynamicTexture, GpuiSize<DevicePixels>)>,
+    rejected_updates: u32,
+}
+
+impl PersistentTexture {
+    fn upload(
+        &mut self,
+        window: &mut Window,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        bytes_per_row: u32,
+    ) -> Option<TextureUpload> {
+        let size = GpuiSize::new(
+            DevicePixels(i32::try_from(width).ok()?),
+            DevicePixels(i32::try_from(height).ok()?),
+        );
+        if let Some((texture, current_size)) = self.current
+            && current_size == size
+        {
+            let full_bounds = Bounds::new(GpuiPoint::default(), size);
+            match window.update_dynamic_texture(texture, full_bounds, pixels, bytes_per_row) {
+                Ok(()) => {
+                    self.rejected_updates = 0;
+                    return Some(TextureUpload::Current(texture));
+                }
+                Err(error) => {
+                    self.rejected_updates = self.rejected_updates.saturating_add(1);
+                    debug!(
+                        ?error,
+                        count = self.rejected_updates,
+                        "canvas texture update rejected"
+                    );
+                    if self.rejected_updates < MAX_REJECTED_TEXTURE_UPDATES {
+                        return Some(TextureUpload::Stale(texture));
+                    }
+                }
+            }
+        }
+        if let Some((previous, _)) = self.current.take() {
+            window.remove_dynamic_texture(previous);
+        }
+        self.rejected_updates = 0;
+        match window.create_dynamic_texture(size, pixels, bytes_per_row) {
+            Ok(texture) => {
+                self.current = Some((texture, size));
+                Some(TextureUpload::Current(texture))
+            }
+            Err(error) => {
+                debug!(?error, "canvas texture creation unavailable, falling back");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for PersistentTexture {
+    fn drop(&mut self) {
+        if let Some((texture, _)) = self.current.take() {
+            texture.remove();
+        }
+    }
 }
 
 struct ReusableInstanceBuffer {
@@ -642,6 +778,10 @@ pub(crate) struct WgpuCanvasRenderer {
     uploaded_dynamic_circle_count: u32,
     upload_count: u64,
     target: Option<OffscreenTarget>,
+    pixels: Vec<u8>,
+    texture: PersistentTexture,
+    needs_texture_retry: bool,
+    last_readback_warning: Option<Instant>,
 }
 
 impl WgpuCanvasRenderer {
@@ -709,6 +849,10 @@ impl WgpuCanvasRenderer {
             uploaded_dynamic_circle_count: 0,
             upload_count: 0,
             target: None,
+            pixels: Vec::new(),
+            texture: PersistentTexture::default(),
+            needs_texture_retry: false,
+            last_readback_warning: None,
         }
     }
 
@@ -717,11 +861,153 @@ impl WgpuCanvasRenderer {
         self.render_with_overlay(input, &DynamicCanvasOverlay::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn render_with_overlay(
         &mut self,
         input: &WgpuCanvasFrameInput<'_>,
         overlay: &DynamicCanvasOverlay<'_>,
     ) -> Option<Arc<RenderImage>> {
+        let mapped = self.read_back_frame(input, overlay, &mut HardwareRenderTimings::default())?;
+        let target = self.target.as_ref()?;
+        let row_bytes = target.width as usize * 4;
+        let mut pixels = vec![0; row_bytes * target.height as usize];
+        copy_visible_rows(
+            &mapped,
+            target.padded_bytes_per_row as usize,
+            row_bytes,
+            &mut pixels,
+        );
+        drop(mapped);
+        target.staging.unmap();
+        let image_buffer = RgbaImage::from_raw(target.width, target.height, pixels)?;
+        let frame = Frame::new(image_buffer);
+        Some(Arc::new(RenderImage::new(vec![frame])))
+    }
+
+    pub(crate) fn needs_texture_retry(&self) -> bool {
+        self.needs_texture_retry
+    }
+
+    pub(crate) fn render_to_dynamic_texture(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+        window: &mut Window,
+    ) -> Result<(DynamicTexture, HardwareRenderTimings), HardwareRenderTimings> {
+        self.needs_texture_retry = false;
+        let mut timings = HardwareRenderTimings::default();
+        let Some(mapped) = self.read_back_frame(input, overlay, &mut timings) else {
+            return Err(timings);
+        };
+        let upload = self.upload_frame(&mapped, window, &mut timings);
+        drop(mapped);
+        if let Some(target) = &self.target {
+            target.staging.unmap();
+        }
+        match upload {
+            Some(TextureUpload::Current(texture)) => Ok((texture, timings)),
+            Some(TextureUpload::Stale(texture)) => {
+                self.needs_texture_retry = true;
+                Ok((texture, timings))
+            }
+            None => Err(timings),
+        }
+    }
+
+    fn upload_frame(
+        &mut self,
+        mapped: &[u8],
+        window: &mut Window,
+        timings: &mut HardwareRenderTimings,
+    ) -> Option<TextureUpload> {
+        let target = self.target.as_ref()?;
+        let bytes_per_row = target.width * 4;
+        let mut copy_timer = PhaseTimer::start(true);
+        let pixels = if target.padded_bytes_per_row == bytes_per_row {
+            mapped
+        } else {
+            let row_bytes = bytes_per_row as usize;
+            self.pixels.resize(row_bytes * target.height as usize, 0);
+            copy_visible_rows(
+                mapped,
+                target.padded_bytes_per_row as usize,
+                row_bytes,
+                &mut self.pixels,
+            );
+            self.pixels.as_slice()
+        };
+        timings.readback_copy_us = copy_timer.elapsed_us();
+        let mut update_timer = PhaseTimer::start(true);
+        let upload =
+            self.texture
+                .upload(window, target.width, target.height, pixels, bytes_per_row);
+        timings.texture_update_us = update_timer.elapsed_us();
+        upload
+    }
+
+    fn read_back_frame(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+        timings: &mut HardwareRenderTimings,
+    ) -> Option<wgpu::BufferView> {
+        self.submit_frame(input, overlay)?;
+        let mut wait_timer = PhaseTimer::start(true);
+        let mapped = self.map_staging();
+        timings.readback_wait_us = wait_timer.elapsed_us();
+        match mapped {
+            Ok(mapped) => Some(mapped),
+            Err(error) => {
+                self.discard_target(error);
+                None
+            }
+        }
+    }
+
+    fn map_staging(&self) -> Result<wgpu::BufferView, ReadbackError> {
+        let target = self.target.as_ref().ok_or(ReadbackError::Failed)?;
+        let slice = target.staging.slice(..);
+        let (sender, receiver) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            if let Err(error) = sender.send(result) {
+                debug!(?error, "canvas staging receiver dropped");
+            }
+        });
+        wait_for_staging_map(&receiver, READBACK_TIMEOUT, || {
+            self.shared
+                .device
+                .poll(wgpu::PollType::Poll)
+                .map(|_status| ())
+        })?;
+        slice
+            .get_mapped_range()
+            .map_err(|_error| ReadbackError::Failed)
+    }
+
+    fn discard_target(&mut self, error: ReadbackError) {
+        if let Some(target) = self.target.take() {
+            target.staging.unmap();
+        }
+        let now = Instant::now();
+        if self.last_readback_warning.is_some_and(|last| {
+            now.saturating_duration_since(last) < READBACK_WARN_INTERVAL
+        }) {
+            return;
+        }
+        self.last_readback_warning = Some(now);
+        match error {
+            ReadbackError::TimedOut => {
+                warn!("canvas hardware readback timed out, falling back");
+            }
+            ReadbackError::Failed => warn!("canvas hardware readback failed, falling back"),
+        }
+    }
+
+    fn submit_frame(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+    ) -> Option<()> {
         let width = input.width.clamp(1, MAX_OFFSCREEN_DIMENSION);
         let height = input.height.clamp(1, MAX_OFFSCREEN_DIMENSION);
         self.ensure_target(width, height);
@@ -902,55 +1188,7 @@ impl WgpuCanvasRenderer {
         );
 
         self.shared.queue.submit(std::iter::once(encoder.finish()));
-
-        let slice = target.staging.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            if let Err(error) = sender.send(result) {
-                debug!(?error, "canvas staging receiver dropped");
-            }
-        });
-        if self
-            .shared
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .is_err()
-        {
-            target.staging.unmap();
-            return None;
-        }
-        let Ok(map_result) = receiver.recv() else {
-            target.staging.unmap();
-            return None;
-        };
-        if map_result.is_err() {
-            target.staging.unmap();
-            return None;
-        }
-
-        let Ok(mapped) = slice.get_mapped_range() else {
-            target.staging.unmap();
-            return None;
-        };
-        let unpadded_bytes_per_row = (target.width * 4) as usize;
-        let padded_bytes_per_row = target.padded_bytes_per_row as usize;
-        let mut pixels = vec![0u8; unpadded_bytes_per_row * target.height as usize];
-        for row in 0..target.height as usize {
-            let src_start = row * padded_bytes_per_row;
-            let dst_start = row * unpadded_bytes_per_row;
-            if let (Some(src), Some(dst)) = (
-                mapped.get(src_start..src_start + unpadded_bytes_per_row),
-                pixels.get_mut(dst_start..dst_start + unpadded_bytes_per_row),
-            ) {
-                dst.copy_from_slice(src);
-            }
-        }
-        drop(mapped);
-        target.staging.unmap();
-
-        let image_buffer = RgbaImage::from_raw(target.width, target.height, pixels)?;
-        let frame = Frame::new(image_buffer);
-        Some(Arc::new(RenderImage::new(vec![frame])))
+        Some(())
     }
 
     fn ensure_target(&mut self, width: u32, height: u32) {
@@ -1070,6 +1308,7 @@ pub(crate) struct SoftwareCanvasRenderer {
     last_uniforms: Option<CanvasUniforms>,
     dynamic_texture: Option<DynamicTexture>,
     dynamic_texture_size: Option<(u32, u32)>,
+    texture_update_us: u64,
     scroll_blit_count: u64,
     full_redraw_count: u64,
 }
@@ -1098,6 +1337,7 @@ impl SoftwareCanvasRenderer {
         overlay: &DynamicCanvasOverlay<'_>,
         window: &mut Window,
     ) -> Result<DynamicTexture, ()> {
+        self.texture_update_us = 0;
         let changed = self
             .rasterize_frame_with_overlay(input, overlay)
             .ok_or(())?;
@@ -1105,13 +1345,32 @@ impl SoftwareCanvasRenderer {
         let texture_width = i32::try_from(input.width).map_err(|_| ())?;
         let texture_height = i32::try_from(input.height).map_err(|_| ())?;
         let texture_size = GpuiSize::new(DevicePixels(texture_width), DevicePixels(texture_height));
-
-        if let Some(texture) = self.dynamic_texture
+        if !changed
+            && let Some(texture) = self.dynamic_texture
             && self.dynamic_texture_size == Some((input.width, input.height))
         {
-            if !changed {
-                return Ok(texture);
-            }
+            return Ok(texture);
+        }
+        let mut update_timer = PhaseTimer::start(true);
+        let uploaded = self.upload_pixels(texture_size, bytes_per_row, window);
+        self.texture_update_us = update_timer.elapsed_us();
+        uploaded
+    }
+
+    pub(crate) fn texture_update_us(&self) -> u64 {
+        self.texture_update_us
+    }
+
+    fn upload_pixels(
+        &mut self,
+        texture_size: GpuiSize<DevicePixels>,
+        bytes_per_row: u32,
+        window: &mut Window,
+    ) -> Result<DynamicTexture, ()> {
+        let pixel_size = (self.width, self.height);
+        if let Some(texture) = self.dynamic_texture
+            && self.dynamic_texture_size == Some(pixel_size)
+        {
             let full_bounds = Bounds::new(GpuiPoint::default(), texture_size);
             if window
                 .update_dynamic_texture(texture, full_bounds, &self.pixels, bytes_per_row)
@@ -1130,7 +1389,7 @@ impl SoftwareCanvasRenderer {
         match window.create_dynamic_texture(texture_size, &self.pixels, bytes_per_row) {
             Ok(texture) => {
                 self.dynamic_texture = Some(texture);
-                self.dynamic_texture_size = Some((input.width, input.height));
+                self.dynamic_texture_size = Some(pixel_size);
                 Ok(texture)
             }
             Err(error) => {
@@ -1258,6 +1517,14 @@ impl SoftwareCanvasRenderer {
             return None;
         }
         Some((dx, dy))
+    }
+}
+
+impl Drop for SoftwareCanvasRenderer {
+    fn drop(&mut self) {
+        if let Some(texture) = self.dynamic_texture.take() {
+            texture.remove();
+        }
     }
 }
 
@@ -1907,10 +2174,15 @@ fn draw_software_circle(
 #[cfg(test)]
 mod tests {
     use std::panic::panic_any;
+    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc;
     use std::thread;
+
+    use gpui_kit::DynamicTextureId;
+    use gpui_kit::DynamicTexturePlatform;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::set_dynamic_texture_platform;
 
     use super::*;
 
@@ -2787,5 +3059,150 @@ mod tests {
         };
         let dynamic_key = sw.last_dynamic_key.expect("dynamic key recorded");
         assert_eq!(sw.detect_integer_pan(&input, dynamic_key), None);
+    }
+
+    #[test]
+    fn staging_wait_is_bounded_and_reports_map_and_device_failures() {
+        let (_pending, receiver) = mpsc::channel();
+        assert_eq!(
+            wait_for_staging_map(&receiver, Duration::from_millis(2), || Ok::<(), ()>(())),
+            Err(ReadbackError::TimedOut)
+        );
+        assert_eq!(
+            wait_for_staging_map(&receiver, READBACK_TIMEOUT, || Err::<(), ()>(())),
+            Err(ReadbackError::Failed)
+        );
+
+        let (sender, receiver) = mpsc::channel();
+        let mut polls = 0;
+        let mapped = wait_for_staging_map(&receiver, READBACK_TIMEOUT, || {
+            polls += 1;
+            if polls == 3 {
+                sender.send(Ok(())).expect("signal mapped buffer");
+            }
+            Ok::<(), ()>(())
+        });
+        assert_eq!(mapped, Ok(()));
+        assert_eq!(polls, 3);
+
+        sender
+            .send(Err(wgpu::BufferAsyncError))
+            .expect("signal failed mapping");
+        let mut polls = 0;
+        let rejected = wait_for_staging_map(&receiver, READBACK_TIMEOUT, || {
+            polls += 1;
+            Ok::<(), ()>(())
+        });
+        assert_eq!(rejected, Err(ReadbackError::Failed));
+        assert_eq!(polls, 0, "a rejected mapping must not poll a lost device");
+        drop(sender);
+        assert_eq!(
+            wait_for_staging_map(&receiver, READBACK_TIMEOUT, || Ok::<(), ()>(())),
+            Err(ReadbackError::Failed)
+        );
+    }
+
+    #[test]
+    fn staging_rows_drop_alignment_padding() {
+        let source = [1, 1, 1, 1, 9, 9, 2, 2, 2, 2, 9, 9];
+        let mut pixels = [0; 8];
+        copy_visible_rows(&source, 6, 4, &mut pixels);
+        assert_eq!(pixels, [1, 1, 1, 1, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn wgpu_canvas_renders_again_after_an_abandoned_readback() {
+        let Some(mut renderer) = WgpuCanvasRenderer::try_new(None, true) else {
+            return;
+        };
+        let input = WgpuCanvasFrameInput {
+            width: 60,
+            height: 32,
+            scene_key: 5,
+            uniforms: test_uniforms(60.0, 32.0, 1.0, 1.0),
+            edges: &[],
+            cards: &[],
+            circles: &[],
+        };
+        renderer
+            .submit_frame(&input, &DynamicCanvasOverlay::default())
+            .expect("submitted frame");
+        let target = renderer.target.as_ref().expect("offscreen target");
+        target
+            .staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |_| {});
+        renderer.discard_target(ReadbackError::TimedOut);
+        assert!(renderer.target.is_none());
+        assert!(renderer.last_readback_warning.is_some());
+
+        assert!(renderer.render(&input).is_some());
+        assert!(renderer.render(&input).is_some());
+    }
+
+    static REJECT_TEXTURE_UPDATES: AtomicBool = AtomicBool::new(false);
+
+    struct RejectingTexturePlatform;
+
+    impl DynamicTexturePlatform for RejectingTexturePlatform {
+        fn create_texture(
+            &self,
+            _id: DynamicTextureId,
+            _size: GpuiSize<DevicePixels>,
+            _bytes: &[u8],
+        ) -> gpui_kit::Result<()> {
+            Ok(())
+        }
+
+        fn update_texture(
+            &self,
+            _id: DynamicTextureId,
+            _bounds: Bounds<DevicePixels>,
+            _bytes: &[u8],
+        ) -> gpui_kit::Result<()> {
+            if REJECT_TEXTURE_UPDATES.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("staging queue is full").into());
+            }
+            Ok(())
+        }
+
+        fn remove_texture(&self, _id: DynamicTextureId) {}
+    }
+
+    #[gpui_kit::test]
+    fn rejected_texture_update_keeps_the_texture_until_failures_persist(cx: &mut TestAppContext) {
+        set_dynamic_texture_platform(Arc::new(RejectingTexturePlatform));
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let pixels = [0; 2 * 2 * 4];
+            let mut slot = PersistentTexture::default();
+            let Some(TextureUpload::Current(first)) = slot.upload(window, 2, 2, &pixels, 8) else {
+                panic!("texture creation");
+            };
+            assert!(matches!(
+                slot.upload(window, 2, 2, &pixels, 8),
+                Some(TextureUpload::Current(texture)) if texture == first
+            ));
+
+            REJECT_TEXTURE_UPDATES.store(true, Ordering::SeqCst);
+            for _ in 1..MAX_REJECTED_TEXTURE_UPDATES {
+                assert!(matches!(
+                    slot.upload(window, 2, 2, &pixels, 8),
+                    Some(TextureUpload::Stale(texture)) if texture == first
+                ));
+            }
+            let Some(TextureUpload::Current(recreated)) = slot.upload(window, 2, 2, &pixels, 8)
+            else {
+                panic!("texture recreation");
+            };
+            assert_ne!(recreated, first);
+            REJECT_TEXTURE_UPDATES.store(false, Ordering::SeqCst);
+
+            let Some(TextureUpload::Current(resized)) = slot.upload(window, 1, 2, &pixels, 4)
+            else {
+                panic!("texture resize");
+            };
+            assert_ne!(resized, recreated);
+        });
     }
 }
