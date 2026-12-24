@@ -368,7 +368,7 @@ The preview body is selectable and scrolls inside the panel with a scrollbar; wi
 
 | Template Name | Kind | Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s face, body, default outfit and personality for an entity description |
+| `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s face, body and personality for an entity description |
 | `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
 | `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured 11-column shot breakdown table for `docs/*.md`, with a scene header and each shot's clip and input mode, join, viewing task, camera, and opening and ending state |

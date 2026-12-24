@@ -1,7 +1,7 @@
 ---
 name: Character profile
 kind: drafting
-description: 'Structured realistic character face, body, default outfit and personality skeleton for entity <desc>.'
+description: 'Structured realistic character face, body and personality skeleton for entity <desc>.'
 ---
 写实摄影，实拍电影质感。一位{年龄}岁左右、{地域外貌，如东亚面孔}的{男／女}性人物，五官比例自然，气质{气质}。
 
@@ -18,9 +18,6 @@ description: 'Structured realistic character face, body, default outfit and pers
 体型：{胖瘦}，骨架{宽／中等／窄}，肌肉{明显／适中／不明显}。
 轮廓：肩{宽／中等／窄}，腰{腰部特征}，{整体轮廓}。
 体态：{习惯站姿}。
-默认服装：{上装款式、颜色与材质}，{下装款式、颜色与材质}，{鞋款式、颜色与材质}。
 手部：{职业或年龄特征，无则整行删掉}。
-固定印记：{疤／痣／纹身的形状，位于角色自身左侧或右侧的具体部位，无则整行删掉}。
-标志物：{一件随身物，无则整行删掉}。
 
 性格：{性格}

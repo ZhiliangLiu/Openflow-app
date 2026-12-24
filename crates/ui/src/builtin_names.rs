@@ -180,7 +180,7 @@ mod tests {
         (
             "character/profile",
             "Character profile",
-            "Describe a character’s face, body, default outfit and personality for an entity description.",
+            "Describe a character’s face, body and personality for an entity description.",
         ),
         (
             "character/variant-state",
