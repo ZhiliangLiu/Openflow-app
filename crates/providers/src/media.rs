@@ -2073,11 +2073,9 @@ async fn cancel_accepted_task(
     let context = PluginContext::new(Some(task_id.clone()), cancel);
     match tokio::time::timeout(ACCEPTED_CANCEL_TIMEOUT, adapter.cancel(data, context)).await {
         Ok(Ok(MediaCancel::Confirmed)) => cancelled(task_id, started),
-        Ok(Ok(MediaCancel::NotCancellable)) | Ok(Err(_)) | Err(_) => result_unknown(
-            task_id,
-            started,
-            ProviderError::ResultUnknown { remote_id },
-        ),
+        Ok(Ok(MediaCancel::NotCancellable)) | Ok(Err(_)) | Err(_) => {
+            result_unknown(task_id, started, ProviderError::ResultUnknown { remote_id })
+        }
     }
 }
 

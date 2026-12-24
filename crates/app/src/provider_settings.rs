@@ -1995,9 +1995,7 @@ mod app_tests {
             .expect("selected provider");
         assert!(entry.is_plugin_sourced());
         match entry.source() {
-            MediaProviderSource::Plugin {
-                plugin, digest, ..
-            } => {
+            MediaProviderSource::Plugin { plugin, digest, .. } => {
                 assert_eq!(plugin, installed.plugin());
                 assert_eq!(digest, &installed.digest().to_hex());
             }
@@ -2160,9 +2158,7 @@ mod app_tests {
             .expect("rebound provider");
         assert!(entry.is_plugin_sourced());
         match entry.source() {
-            MediaProviderSource::Plugin {
-                plugin, digest, ..
-            } => {
+            MediaProviderSource::Plugin { plugin, digest, .. } => {
                 assert_eq!(plugin, replacement.plugin());
                 assert_eq!(digest, &replacement.digest().to_hex());
             }
@@ -2175,7 +2171,10 @@ mod app_tests {
         .expect("settings json");
         let config = &stored["settings"]["mediaProviderConfigs"]["example-media"];
         assert_eq!(config["source"]["plugin"], json!("example.media-b"));
-        assert_eq!(config["source"]["digest"], json!(replacement.digest().to_hex()));
+        assert_eq!(
+            config["source"]["digest"],
+            json!(replacement.digest().to_hex())
+        );
         assert_eq!(config["region"], json!("global"));
         assert!(config.get("apiKeyRef").is_some());
         assert_eq!(
@@ -2240,9 +2239,7 @@ mod app_tests {
             .expect("rebound provider");
         assert!(entry.is_plugin_sourced());
         match entry.source() {
-            MediaProviderSource::Plugin {
-                plugin, digest, ..
-            } => {
+            MediaProviderSource::Plugin { plugin, digest, .. } => {
                 assert_eq!(plugin, second.plugin());
                 assert_eq!(digest, &second.digest().to_hex());
             }
@@ -2308,9 +2305,8 @@ mod app_tests {
             harness.credentials().value("media-provider:example-media"),
             None
         );
-        let stored =
-            std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
-                .expect("settings file");
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
         assert!(!stored.contains("example-media"));
         assert!(!stored.contains("sk-clear-plugin"));
     }

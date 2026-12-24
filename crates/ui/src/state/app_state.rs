@@ -490,11 +490,12 @@ impl AppState {
                 kinds,
                 ..
             } => {
-                self.contribution_confirms.enqueue(ContributionConfirmRequest {
-                    request_id,
-                    plugin_name,
-                    kinds,
-                });
+                self.contribution_confirms
+                    .enqueue(ContributionConfirmRequest {
+                        request_id,
+                        plugin_name,
+                        kinds,
+                    });
                 self.schedule_contribution_confirmation(cx);
                 false
             }
@@ -714,10 +715,7 @@ impl AppState {
     }
 
     pub(crate) fn node_key(&self, symbol: &app::SymbolId) -> app::NodeKey {
-        let active_scope = self
-            .active_canvas
-            .as_ref()
-            .and_then(canvas_scope_for_path);
+        let active_scope = self.active_canvas.as_ref().and_then(canvas_scope_for_path);
         if let Some(snapshot) = &self.semantic_snapshot {
             let mut matching = snapshot
                 .symbols()
@@ -872,12 +870,7 @@ impl AppState {
         let missing = self
             .active_generation_tasks
             .values()
-            .filter(|task_id| {
-                !self
-                    .tasks
-                    .iter()
-                    .any(|snapshot| snapshot.id() == *task_id)
-            })
+            .filter(|task_id| !self.tasks.iter().any(|snapshot| snapshot.id() == *task_id))
             .cloned()
             .collect::<Vec<_>>();
         let mut restored = false;
@@ -1225,9 +1218,7 @@ impl AppState {
                     break;
                 };
                 let ready = cx
-                    .update_window(window_handle, |_, window, cx| {
-                        !window.has_active_dialog(cx)
-                    })
+                    .update_window(window_handle, |_, window, cx| !window.has_active_dialog(cx))
                     .unwrap_or(true);
                 if !ready {
                     continue;

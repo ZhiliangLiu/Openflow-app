@@ -4,12 +4,12 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Weak;
 
+use agent::plugin_audit::{PluginAuditEvent, PluginAuditStore};
 use agent::{
     AgentMention, FrozenProjectContext, MentionSource, MessagePart, ModelResolveRequest,
     ModelResolver, ProjectAgentContext, SessionHandle, SessionMessageRole, SkillCatalog,
     SkillEntry, UserMessage, WorkspaceId,
 };
-use agent::plugin_audit::{PluginAuditEvent, PluginAuditStore};
 use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
 use project_model::{
     Consumer, Diagnostic, ModelSchema, SearchForms, SearchMatcher, SearchQuery, SymbolId,
@@ -241,18 +241,12 @@ impl AppHandle {
                 _ => {}
             }
         }
-        summary.extra_input_tokens = summary
-            .retries
-            .iter()
-            .fold(0u64, |total, retry| {
-                total.saturating_add(retry.extra_input_tokens)
-            });
-        summary.extra_output_tokens = summary
-            .retries
-            .iter()
-            .fold(0u64, |total, retry| {
-                total.saturating_add(retry.extra_output_tokens)
-            });
+        summary.extra_input_tokens = summary.retries.iter().fold(0u64, |total, retry| {
+            total.saturating_add(retry.extra_input_tokens)
+        });
+        summary.extra_output_tokens = summary.retries.iter().fold(0u64, |total, retry| {
+            total.saturating_add(retry.extra_output_tokens)
+        });
         summary
     }
 
@@ -641,35 +635,35 @@ impl AppHandle {
         let end = offset.saturating_add(2000).min(total);
         for index in offset.min(end)..end {
             scanned += 1;
-            let (node_id, label, type_name, data_type, available, thumbnail) =
-                if let Some(node) = document.nodes().get(index) {
-                    let label = semantic_node_label(&snapshot, node);
-                    let (data_type, available, thumbnail) =
-                        semantic_node_candidate(&snapshot, node);
-                    (
-                        node.id().clone(),
-                        label,
-                        semantic_node_type_name(node).to_owned(),
-                        data_type.to_owned(),
-                        available,
-                        thumbnail,
-                    )
-                } else {
-                    let row_index = index.saturating_sub(document.nodes().len());
-                    let Some(row) = generation_rows.get(row_index).copied() else {
-                        continue;
-                    };
-                    let node_id = NodeId::parse(row.root().as_str())
-                        .map_err(|_| app_error("agent.mention_invalid"))?;
-                    (
-                        node_id,
-                        row.display_name().chars().take(255).collect::<String>(),
-                        "generation".to_owned(),
-                        "REFERENCE".to_owned(),
-                        true,
-                        None,
-                    )
+            let (node_id, label, type_name, data_type, available, thumbnail) = if let Some(node) =
+                document.nodes().get(index)
+            {
+                let label = semantic_node_label(&snapshot, node);
+                let (data_type, available, thumbnail) = semantic_node_candidate(&snapshot, node);
+                (
+                    node.id().clone(),
+                    label,
+                    semantic_node_type_name(node).to_owned(),
+                    data_type.to_owned(),
+                    available,
+                    thumbnail,
+                )
+            } else {
+                let row_index = index.saturating_sub(document.nodes().len());
+                let Some(row) = generation_rows.get(row_index).copied() else {
+                    continue;
                 };
+                let node_id = NodeId::parse(row.root().as_str())
+                    .map_err(|_| app_error("agent.mention_invalid"))?;
+                (
+                    node_id,
+                    row.display_name().chars().take(255).collect::<String>(),
+                    "generation".to_owned(),
+                    "REFERENCE".to_owned(),
+                    true,
+                    None,
+                )
+            };
             if !search_query.is_empty() {
                 let node_id_text = node_id.as_str().to_owned();
                 let forms = SearchForms::for_candidate(&label, &[node_id_text], "", None);
@@ -1071,11 +1065,7 @@ impl ProjectAgentContext for AppProjectAgentContext {
             }
             if let Some(node_id) = session.file().prompt_help_node() {
                 return crate::prompt_help::freeze_prompt_help_context(
-                    &handle,
-                    &session,
-                    node_id,
-                    message,
-                    cancel,
+                    &handle, &session, node_id, message, cancel,
                 )
                 .await;
             }
@@ -1197,7 +1187,6 @@ impl AppHandle {
         })
         .await
     }
-
 }
 
 fn message_text(message: &SessionMessage) -> String {
@@ -1809,7 +1798,9 @@ mod tests {
         assert_eq!(summary.extra_output_tokens, 4);
         assert!(!summary.truncated);
         assert_eq!(
-            handle.session_plugin_audit_blob(&rewritten.sha256).as_deref(),
+            handle
+                .session_plugin_audit_blob(&rewritten.sha256)
+                .as_deref(),
             Some("rewritten tool output")
         );
         assert!(handle.session_plugin_audit_blob("invalid").is_none());

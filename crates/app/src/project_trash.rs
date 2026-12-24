@@ -249,18 +249,9 @@ impl TrashReport {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum TrashRestoreOutcome {
-    ToCandidates {
-        entry: TrashId,
-        node: NodeKey,
-    },
-    ToPath {
-        entry: TrashId,
-        path: WorkspacePath,
-    },
-    Failed {
-        entry: TrashId,
-        error: AppError,
-    },
+    ToCandidates { entry: TrashId, node: NodeKey },
+    ToPath { entry: TrashId, path: WorkspacePath },
+    Failed { entry: TrashId, error: AppError },
 }
 
 #[derive(Clone, Debug)]
@@ -1067,10 +1058,7 @@ impl AppHandle {
         let mut affected_nodes = BTreeSet::new();
         let mut succeeded = false;
         for id in entries {
-            let Some(position) = remaining
-                .iter()
-                .position(|stored| stored.entry.id() == id)
-            else {
+            let Some(position) = remaining.iter().position(|stored| stored.entry.id() == id) else {
                 outcomes.push(TrashRestoreOutcome::Failed {
                     entry: id.clone(),
                     error: app_error("project_model.media_purged"),
@@ -1175,14 +1163,13 @@ impl AppHandle {
         });
         if let Some(location) = location {
             if node_exists {
-                let update =
-                    crate::media_generation::restored_semantic_candidate_for_trash_entry(
-                        workspace,
-                        project.as_str(),
-                        &stored.entry,
-                    )
-                    .await?
-                    .ok_or_else(|| app_error("project_model.media_purged"))?;
+                let update = crate::media_generation::restored_semantic_candidate_for_trash_entry(
+                    workspace,
+                    project.as_str(),
+                    &stored.entry,
+                )
+                .await?
+                .ok_or_else(|| app_error("project_model.media_purged"))?;
                 let node = update.node.clone();
                 let entry_bytes = stored
                     .entry
@@ -1242,10 +1229,7 @@ impl AppHandle {
         let destination = unique_output_path(workspace, file_name, cancel).await?;
         let mut patches = vec![
             ProjectPatch::move_file(source, destination.clone(), revision),
-            ProjectPatch::delete(
-                stored.entry_path.clone(),
-                stored.entry_revision.clone(),
-            ),
+            ProjectPatch::delete(stored.entry_path.clone(), stored.entry_revision.clone()),
         ];
         match crate::media_generation::removed_semantic_candidate_for_trash_entry(
             workspace,
@@ -1268,8 +1252,7 @@ impl AppHandle {
                 );
             }
         }
-        let transaction =
-            ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
+        let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
         let receipt = self.commit_locked(transaction, cancel.clone()).await?;
         let entry_id = stored.entry.id().clone();
         remove_trash_entry_directory(workspace, &entry_id).await;
@@ -1417,7 +1400,8 @@ impl AppHandle {
             );
             self.emit_trash_changed(semantic);
         }
-        self.emit_candidate_events_for_nodes(workspace, semantic, &project, &affected_nodes).await;
+        self.emit_candidate_events_for_nodes(workspace, semantic, &project, &affected_nodes)
+            .await;
         Ok(TrashReport {
             purged,
             retained,
@@ -1553,7 +1537,8 @@ impl AppHandle {
             );
             self.emit_trash_changed(semantic);
         }
-        self.emit_candidate_events_for_nodes(workspace, semantic, &project, &affected_nodes).await;
+        self.emit_candidate_events_for_nodes(workspace, semantic, &project, &affected_nodes)
+            .await;
         Ok(TrashReport {
             purged,
             retained,
@@ -1931,8 +1916,7 @@ mod tests {
     fn candidate_discarded_reason_uses_camel_case_serde_tag() {
         let encoded = serde_json::to_string(&TrashReason::CandidateDiscarded).expect("encode");
         assert_eq!(encoded, "\"candidateDiscarded\"");
-        let decoded: TrashReason =
-            serde_json::from_str("\"candidateDiscarded\"").expect("decode");
+        let decoded: TrashReason = serde_json::from_str("\"candidateDiscarded\"").expect("decode");
         assert_eq!(decoded, TrashReason::CandidateDiscarded);
         assert_eq!(
             serde_json::from_str::<TrashReason>("\"unexpected\"").expect("unknown reason"),
@@ -1944,10 +1928,8 @@ mod tests {
     fn trash_entry_candidate_index_parses_task_and_index() {
         let entry = TrashEntry {
             id: TrashId::new(),
-            original_path: WorkspacePath::parse(
-                ".openflow/tasks/candidates/hero-task-2.png",
-            )
-            .expect("path"),
+            original_path: WorkspacePath::parse(".openflow/tasks/candidates/hero-task-2.png")
+                .expect("path"),
             blake3: "0".repeat(64),
             size: 1,
             reason: TrashReason::CandidateNotAdopted,

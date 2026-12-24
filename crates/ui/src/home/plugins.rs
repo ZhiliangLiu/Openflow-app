@@ -697,8 +697,7 @@ impl PluginsView {
                             ),
                     )
                     .child(
-                        StatusBadge::new(StatusTone::Warning, type_label.into_owned())
-                            .id(badge_id),
+                        StatusBadge::new(StatusTone::Warning, type_label.into_owned()).id(badge_id),
                     )
                     .when_some(installed, |row, installed| {
                         row.child(

@@ -19,6 +19,7 @@ use crate::codex_tools::{
     ApplyPatchTool, ExecCommandTool, UpdatePlanTool, ViewImageTool, WriteStdinTool,
 };
 use crate::compaction;
+use crate::context::BuiltRequest;
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
     AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, CommandStream,
@@ -31,20 +32,19 @@ use crate::contracts::{
     ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope,
     ToolStatus, ToolTiming, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
 };
-use crate::context::BuiltRequest;
 use crate::extensions::{
     AssistantReply, DeliveryKind, PluginRef, PluginRewrite, RebuildReasonV15, ReplyOutcome,
     RequestTriggerV15, RetryDirectiveV15, RetryErrorFallbackV15, TurnInput, TurnOutcome,
 };
+use crate::memory::{
+    MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
+};
+use crate::modes;
 use crate::plugin_audit::{
     PLUGIN_VIEW_ESTIMATE_METADATA_KEY, PluginReplayMeta, PluginViewEstimateRecord,
 };
 use crate::stream_gate_v1_5::{AttemptGateBuffer, RetryBudgetTracker};
 use crate::tool_results_v1_5::ToolResultRewriteCache;
-use crate::memory::{
-    MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
-};
-use crate::modes;
 use crate::turn::{RETRY_DELAYS_MS, Turn, TurnCall, provider_retry_after, retry_delay};
 
 use crate::session::{
@@ -194,7 +194,6 @@ impl SessionApprovalPolicies {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(session);
     }
-
 }
 
 pub(crate) struct LoadedSession {
@@ -1150,9 +1149,12 @@ impl AgentRuntime {
                 }
                 ForkPoint::Through => None,
             };
-            let fork = loaded
-                .document
-                .fork_document(entry_id, point, new_id.clone(), timestamp.clone())?;
+            let fork = loaded.document.fork_document(
+                entry_id,
+                point,
+                new_id.clone(),
+                timestamp.clone(),
+            )?;
             let retained = fork.retained_plugin_audit_request_ids();
             (fork.encode()?, draft, retained)
         };
@@ -1170,15 +1172,14 @@ impl AgentRuntime {
             )
             .await?;
         if let Some(root) = self.inner.dependencies.audit_root()
-            && let Err(error) = crate::plugin_audit::PluginAuditStore::new(
-                root.as_path().to_path_buf(),
-            )
-            .fork_session(
-                &source_session_id,
-                &new_id,
-                &target_file_stem,
-                Some(&retained_audit_requests),
-            )
+            && let Err(error) =
+                crate::plugin_audit::PluginAuditStore::new(root.as_path().to_path_buf())
+                    .fork_session(
+                        &source_session_id,
+                        &new_id,
+                        &target_file_stem,
+                        Some(&retained_audit_requests),
+                    )
         {
             logging::warn!(reason = %error, "agent.plugin_audit_unavailable");
         }
@@ -3201,7 +3202,10 @@ impl RuntimeInner {
             match persisted {
                 Ok(()) => state.publish(AgentEvent::PluginContextsChanged),
                 Err(error) => {
-                    logging::warn!(error.code = error.code(), "agent.plugin_context_not_recorded");
+                    logging::warn!(
+                        error.code = error.code(),
+                        "agent.plugin_context_not_recorded"
+                    );
                 }
             }
         });
@@ -3632,10 +3636,8 @@ impl RuntimeInner {
                 .dependencies
                 .extensions()
                 .has_v1_5_assistant_contributions(scope);
-        let mut logical = LogicalRequestContext::new(
-            turn_index.min(u32::MAX as usize) as u32,
-            v1_5_active,
-        );
+        let mut logical =
+            LogicalRequestContext::new(turn_index.min(u32::MAX as usize) as u32, v1_5_active);
         let trigger = if turn_index == 0 {
             RequestTriggerV15::Initial
         } else {
@@ -3686,7 +3688,9 @@ impl RuntimeInner {
                 self.publish_request_stats(
                     state,
                     selection,
-                    v1_5_active.then(|| RequestUsage::new(&built, measured)).as_ref(),
+                    v1_5_active
+                        .then(|| RequestUsage::new(&built, measured))
+                        .as_ref(),
                 );
             }
             let estimated = built.base_estimated.max(measured);
@@ -3694,7 +3698,10 @@ impl RuntimeInner {
                 && !compaction_paused(state, selection)
                 && !run.compaction_cooling(turn_index, estimated)
             {
-                match self.compact_run(state, selection, None, None, cancel).await? {
+                match self
+                    .compact_run(state, selection, None, None, cancel)
+                    .await?
+                {
                     Compaction::Compacted => {
                         record_compaction_result(state, selection, true);
                         logical.build = logical.build.saturating_add(1);
@@ -3718,7 +3725,9 @@ impl RuntimeInner {
                         self.publish_request_stats(
                             state,
                             selection,
-                            v1_5_active.then(|| RequestUsage::new(&built, measured)).as_ref(),
+                            v1_5_active
+                                .then(|| RequestUsage::new(&built, measured))
+                                .as_ref(),
                         );
                     }
                     Compaction::NothingToCompact | Compaction::Failed => {
@@ -3829,9 +3838,7 @@ impl RuntimeInner {
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
             let persist_result = self
-                .persist_assistant(
-                    state, selection, &turn, &timestamp, false, cancel, persist,
-                )
+                .persist_assistant(state, selection, &turn, &timestamp, false, cancel, persist)
                 .await;
             state
                 .streaming
@@ -3861,8 +3868,7 @@ impl RuntimeInner {
                     }
                     providers::FinishReason::Length => {
                         for call in &turn.calls {
-                            let output =
-                                ToolOutput::failure(
+                            let output = ToolOutput::failure(
                                 "模型输出因长度限制被截断，工具调用未执行。请减少单次输出的内容后重试。",
                             );
                             if let Err(error) = self
@@ -4034,10 +4040,8 @@ impl RuntimeInner {
                         rewind.selection.thinking_level,
                         &rewind.timestamp,
                     )?;
-                    document.append_reasoning(
-                        rewind.selection.thinking_level,
-                        &rewind.timestamp,
-                    )?;
+                    document
+                        .append_reasoning(rewind.selection.thinking_level, &rewind.timestamp)?;
                 }
                 let first_user_message = !document
                     .branch()
@@ -5505,10 +5509,8 @@ impl RuntimeInner {
         request: providers::TextRequest,
         usage: &mut providers::TokenUsage,
         cancel: &types::CancellationToken,
-    ) -> Result<
-        (String, Option<providers::FinishReason>),
-        (&'static str, providers::ProviderError),
-    > {
+    ) -> Result<(String, Option<providers::FinishReason>), (&'static str, providers::ProviderError)>
+    {
         let mut stream = self
             .dependencies
             .model
@@ -5737,11 +5739,7 @@ impl RuntimeInner {
                     .then(|| retry_delay(attempt, provider_retry_after(&error)))
                     .flatten();
                 let Some(delay) = delay else {
-                    logging::warn!(
-                        reason,
-                        error.code = error.code(),
-                        "agent.compaction_failed"
-                    );
+                    logging::warn!(reason, error.code = error.code(), "agent.compaction_failed");
                     return Ok(Compaction::Failed);
                 };
                 logging::debug!(
@@ -5846,7 +5844,8 @@ impl RuntimeInner {
         );
         let context = budget.is_enabled().then(|| {
             let tokens = usage.threshold_estimate;
-            let percent = ((tokens as f64 / budget.context_window as f64) * 100.0).clamp(0.0, 100.0);
+            let percent =
+                ((tokens as f64 / budget.context_window as f64) * 100.0).clamp(0.0, 100.0);
             ContextUsage {
                 tokens,
                 base_estimated: usage.base_estimated,
@@ -6199,16 +6198,10 @@ fn measured_active_tokens(
             base: measured_base,
         };
     }
-    MeasuredActiveTokens {
-        total: 0,
-        base: 0,
-    }
+    MeasuredActiveTokens { total: 0, base: 0 }
 }
 
-pub(crate) fn measured_base_tokens(
-    state: &SessionState,
-    selection: &ModelSelection,
-) -> u64 {
+pub(crate) fn measured_base_tokens(state: &SessionState, selection: &ModelSelection) -> u64 {
     let loaded = state
         .document
         .lock()
@@ -7930,9 +7923,9 @@ mod session_lifecycle_tests {
         AutomationSnapshot, AutomationStore, Clock, HostEnvironment, ImageInput, ImageReference,
         InternalRun, MentionMedia, ModelEvents, ModelResolveRequest, ModelResolver, ModelStream,
         PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RunAdmission,
-        RunCompletion, SessionFile,
-        SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
-        TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, WorkspaceId,
+        RunCompletion, SessionFile, SessionListing, SessionRevision, SessionStore, SkillCatalog,
+        StoredSession, TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest,
+        WorkspaceId,
     };
 
     type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;

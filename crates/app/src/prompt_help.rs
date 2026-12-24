@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime};
 use agent::{
     AgentCommand, AgentError, AgentMention, AttachmentStore, CommandOutcome, FrozenProjectContext,
     ImageInput, ImageReference, MentionMedia, MentionSource, MessagePart, PromptDecision,
-    PromptDecisionView, SessionFile, SessionHandle, SessionMessageRole, SessionSnapshot, ToolStatus,
-    UserMessage, WorkspaceId,
+    PromptDecisionView, SessionFile, SessionHandle, SessionMessageRole, SessionSnapshot,
+    ToolStatus, UserMessage, WorkspaceId,
 };
 use project_model::{
     CompilePlan, CompileResult, Diagnostic, EntityKind, GenerationKind, GenerationParams,
@@ -18,9 +18,7 @@ use project_model::{
 use providers::{ModelParameterSchema, PromptSlotSyntax};
 use serde_json::Value;
 use types::CancellationToken;
-use workspace::{
-    Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
-};
+use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
 
 use crate::adapters::attachment_store::WorkspaceAttachmentStore;
 use crate::adapters::run_admission::AgentManager;
@@ -1150,7 +1148,11 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
             .map(|shot| {
                 (
                     render_neighbor_shot_item(shot),
-                    format!("<omitted {}=\"{}\" reason=\"budget\"/>", shot.tag, escape_attr(&shot.id)),
+                    format!(
+                        "<omitted {}=\"{}\" reason=\"budget\"/>",
+                        shot.tag,
+                        escape_attr(&shot.id)
+                    ),
                 )
             })
             .collect(),
@@ -2388,8 +2390,7 @@ async fn snapshot_video_frame(
     let (workspace, root): (Workspace, WorkspaceRoot) = handle.current_project()?;
     let path = WorkspacePath::parse(path)?;
     let digest = workspace.digest_file(&path, cancel).await?;
-    let facts =
-        probe_reference_video_facts(handle, &root, &path, digest.blake3(), cancel).await?;
+    let facts = probe_reference_video_facts(handle, &root, &path, digest.blake3(), cancel).await?;
     let location = select_reference_video_frame(Some(selector), &facts)?;
     let bytes =
         extract_reference_video_frame(handle, &root, &path, digest.blake3(), location, cancel)
@@ -3086,10 +3087,7 @@ impl CompiledPromptFacts {
                 .into_iter()
                 .map(|slot| slot.role())
                 .collect(),
-            has_references: plan
-                .slots()
-                .iter()
-                .any(|slot| !is_frame_role(slot.role())),
+            has_references: plan.slots().iter().any(|slot| !is_frame_role(slot.role())),
         }
     }
 }
@@ -3211,11 +3209,9 @@ fn unquoted_prose(text: &str) -> String {
             let spans_lines = prose
                 .get(body..end)
                 .is_some_and(|quoted| quoted.contains('\n'));
-            let follows_digit = prose
-                .get(..start)
-                .is_some_and(|before| {
-                    before.ends_with(|character: char| character.is_ascii_digit())
-                });
+            let follows_digit = prose.get(..start).is_some_and(|before| {
+                before.ends_with(|character: char| character.is_ascii_digit())
+            });
             if open == close && (spans_lines || follows_digit) {
                 cursor = body;
                 continue;
@@ -3437,9 +3433,7 @@ fn reference_order_diagnostics(
     for (index, ordinal) in ORDINALS.iter().enumerate() {
         let Some(range) = ["image", "picture"].iter().find_map(|noun| {
             let phrase = format!("{ordinal} reference {noun}");
-            prose
-                .find(&phrase)
-                .map(|start| start..start + phrase.len())
+            prose.find(&phrase).map(|start| start..start + phrase.len())
         }) else {
             continue;
         };
@@ -3636,11 +3630,7 @@ pub(crate) async fn validate_proposed_prompt(
     }
     let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
     let compile_result = handle
-        .preview_compilation_for_prompt_inner(
-            node_key,
-            prompt.to_owned(),
-            CancellationToken::new(),
-        )
+        .preview_compilation_for_prompt_inner(node_key, prompt.to_owned(), CancellationToken::new())
         .await;
     let mut warnings = Vec::new();
     let mut compiled = None;
@@ -3872,7 +3862,10 @@ impl AppHandle {
                 return Ok(None);
             };
             let mut seen = BTreeSet::from([node.id()]);
-            for root in core.file_reference_targets(row.file()).filter_map(Target::root) {
+            for root in core
+                .file_reference_targets(row.file())
+                .filter_map(Target::root)
+            {
                 if !seen.insert(root) {
                     continue;
                 }
@@ -3994,10 +3987,7 @@ impl AppHandle {
             if saved_prompt != proposed_prompt {
                 let source = semantic_snapshot.text(row.file()).unwrap_or_default();
                 let expected_revision = workspace::FileRevision::from_bytes(source.as_bytes());
-                let node_key = project_model::NodeKey::new(
-                    row.scope().clone(),
-                    node.clone(),
-                );
+                let node_key = project_model::NodeKey::new(row.scope().clone(), node.clone());
                 update_semantic_generation_recipe_in_runtime(
                     &handle,
                     node_key,
@@ -4180,10 +4170,8 @@ impl AppHandle {
             .await?;
         remove_workspace_file(&workspace, &from_path).await?;
         if let Some(session_id) = &session_id {
-            let _ = agent::plugin_audit::PluginAuditStore::new(
-                self.0.data_directory.clone(),
-            )
-            .update_file_stem(session_id, fallback_file.as_str());
+            let _ = agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
+                .update_file_stem(session_id, fallback_file.as_str());
         }
         logging::warn!("app.prompt_help_session_rename_target_exists");
         Ok(())
@@ -4238,10 +4226,8 @@ impl AppHandle {
             .await?;
         remove_workspace_file(&workspace, &from_path).await?;
         if let Some(session_id) = &session_id {
-            let _ = agent::plugin_audit::PluginAuditStore::new(
-                self.0.data_directory.clone(),
-            )
-            .update_file_stem(session_id, regular_file.as_str());
+            let _ = agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
+                .update_file_stem(session_id, regular_file.as_str());
         }
         logging::info!("app.prompt_help_session_detached");
         Ok(())
@@ -4682,7 +4668,11 @@ mod tests {
     fn image_candidates_keep_different_frames_of_one_video() {
         let mut candidates = Vec::new();
         let mut order = 0usize;
-        for frame in [SelectorValue::Last, SelectorValue::First, SelectorValue::Last] {
+        for frame in [
+            SelectorValue::Last,
+            SelectorValue::First,
+            SelectorValue::Last,
+        ] {
             let media = StructuredInputMedia {
                 path: "media/outputs/shot01.mp4".to_owned(),
                 media_type: MediaType::Video,
@@ -4771,7 +4761,10 @@ mod tests {
         assert!(video_line.contains("lookup=\"view_reference\""));
         assert!(video_line.contains("frame_selectors=\"#first #last #f=0 #t=2.5s #at=50%\""));
 
-        image_ids.insert("media/outputs/shot07.mp4#last".to_owned(), "frame-hash".to_owned());
+        image_ids.insert(
+            "media/outputs/shot07.mp4#last".to_owned(),
+            "frame-hash".to_owned(),
+        );
         let video_frame = StructuredInputSection {
             role: "first-frame".to_owned(),
             target: "shot07#last".to_owned(),
@@ -5207,8 +5200,17 @@ mod tests {
             let range = diagnostics[0].range().expect("marker range").clone();
             assert_eq!(&prompt[range], marker);
         }
-        for allowed in ["<Subject 1> walks", "Picture 1", "<Picture frame>", "{{ref}}"] {
-            assert_eq!(found_codes(allowed, &rules, None), no_findings(), "{allowed}");
+        for allowed in [
+            "<Subject 1> walks",
+            "Picture 1",
+            "<Picture frame>",
+            "{{ref}}",
+        ] {
+            assert_eq!(
+                found_codes(allowed, &rules, None),
+                no_findings(),
+                "{allowed}"
+            );
         }
     }
 
@@ -5216,7 +5218,10 @@ mod tests {
     fn bound_frames_allow_their_own_picture_tags_only() {
         let prompt = format!(
             "{FIRST_FRAME_SENTENCE}\n\n{}",
-            PLAIN_BODY.replace("[Shot 1] Rain.", "[Shot 1] The woman in <Picture 1> stands.")
+            PLAIN_BODY.replace(
+                "[Shot 1] Rain.",
+                "[Shot 1] The woman in <Picture 1> stands."
+            )
         );
         let rules = prompt_rules("MiniMax-H3", true, false);
         assert_eq!(found_codes(&prompt, &rules, None), no_findings());
@@ -5224,7 +5229,11 @@ mod tests {
         custom_syntax.syntax = PromptSlotSyntax::ref_brace();
         assert_eq!(found_codes(&prompt, &custom_syntax, None), no_findings());
         assert_eq!(
-            found_codes(&prompt.replace("in <Picture 1>", "in <Picture 2>"), &rules, None),
+            found_codes(
+                &prompt.replace("in <Picture 1>", "in <Picture 2>"),
+                &rules,
+                None
+            ),
             [finding("native_marker", "error")]
         );
         assert_eq!(
@@ -5253,7 +5262,11 @@ mod tests {
             let sentence = filled_frame_sentence(sentence);
             let rules = prompt_rules("MiniMax-H3", first_frame, last_frame);
             let prompt = format!("{sentence}\n\n{PLAIN_BODY}");
-            assert_eq!(found_codes(&prompt, &rules, None), no_findings(), "{sentence}");
+            assert_eq!(
+                found_codes(&prompt, &rules, None),
+                no_findings(),
+                "{sentence}"
+            );
             for broken in [
                 PLAIN_BODY.to_owned(),
                 format!("{sentence}\n{PLAIN_BODY}"),
@@ -5354,13 +5367,18 @@ mod tests {
 
     #[test]
     fn minimax_keys_that_do_not_match_the_inputs_only_warn() {
-        let six = REFERENCE_KEYS.map(|key| format!("{key}:\nRain.")).join("\n\n");
+        let six = REFERENCE_KEYS
+            .map(|key| format!("{key}:\nRain."))
+            .join("\n\n");
         let h3 = prompt_rules("MiniMax-H3", false, false);
         let warning = [finding("key_order", "warning")];
         let referenced = compiled_facts("Rain.", &[InputRole::ReferenceImage]);
         let text_only = compiled_facts("Rain.", &[]);
         assert_eq!(found_codes(&six, &h3, Some(&referenced)), no_findings());
-        assert_eq!(found_codes(PLAIN_BODY, &h3, Some(&text_only)), no_findings());
+        assert_eq!(
+            found_codes(PLAIN_BODY, &h3, Some(&text_only)),
+            no_findings()
+        );
         assert_eq!(found_codes(&six, &h3, Some(&text_only)), warning);
         assert_eq!(found_codes(PLAIN_BODY, &h3, Some(&referenced)), warning);
         let swapped = six
@@ -5410,7 +5428,11 @@ mod tests {
     fn storyboard_viewing_tasks_must_not_leak_into_the_prompt() {
         let mut rules = prompt_rules("Seedance-2.0", false, false);
         for (task, prompt, expected) in [
-            ("看懂她在等人", "雨夜，看懂她在等人，她抬头。", Some("error")),
+            (
+                "看懂她在等人",
+                "雨夜，看懂她在等人，她抬头。",
+                Some("error"),
+            ),
             ("看懂她在等人", "雨夜，她抬头。", None),
             ("末班车走了", "她说：“末班车走了。”", None),
             ("等人", "她在等人。", Some("warning")),

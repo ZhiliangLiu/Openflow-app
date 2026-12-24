@@ -36,10 +36,10 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::split::{PanelFit, fit_panels};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SelectTrigger,
-    SelectTriggerVariant, SplitPanel, StatusDot, StatusTone, TabItem, Tabs, TabsVariant,
-    CountBadge, TaskCenterPopover, TextStateSwap, action_button, scaled, selected_control,
+    AppMenu, AppMenuItem, AppSplit, ArtTone, CountBadge, EmptyState, EmptyStateVariant,
+    GenerativeArt, IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem,
+    SelectTrigger, SelectTriggerVariant, SplitPanel, StatusDot, StatusTone, TabItem, Tabs,
+    TabsVariant, TaskCenterPopover, TextStateSwap, action_button, scaled, selected_control,
     typography,
 };
 use crate::document::panel::{
@@ -1250,8 +1250,9 @@ impl WorkspaceShell {
         self.canvas_media_observation = Some(canvas_observation);
         self.canvas_subscription = Some(subscription);
         self.canvas_path = Some(path.clone());
-        self.app_state
-            .update(cx, |state, cx| state.set_active_canvas(Some(path.clone()), cx));
+        self.app_state.update(cx, |state, cx| {
+            state.set_active_canvas(Some(path.clone()), cx)
+        });
         if persist_last_canvas {
             self.set_last_canvas(Some(path.as_str()), cx);
         } else {
@@ -1924,9 +1925,8 @@ impl WorkspaceShell {
                     .map_err(|error| format!("invalid snapshot canvas path: {error:?}"))?;
                 self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
                 self.reset_columns(cx);
-                self.agent.update(cx, |agent, cx| {
-                    agent.snapshot_seed_references(window, cx)
-                });
+                self.agent
+                    .update(cx, |agent, cx| agent.snapshot_seed_references(window, cx));
                 cx.notify();
                 Ok(true)
             }
@@ -2255,11 +2255,7 @@ impl WorkspaceShell {
                         if let Some(node) = node {
                             self.pending_canvas_focus = Some((canvas_path.clone(), node));
                         }
-                        self.open_target(
-                            WorkspaceTabTarget::Canvas(canvas_path),
-                            window,
-                            cx,
-                        );
+                        self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
                     } else {
                         self.reveal_definition(&resolved, window, cx);
                     }
@@ -2432,10 +2428,9 @@ impl WorkspaceShell {
             self.open_inspector(address, window, cx);
             return;
         };
-        let Ok(path) = app::WorkspacePath::parse(&format!(
-            "canvases/{}/canvas.json",
-            canvas.as_str()
-        )) else {
+        let Ok(path) =
+            app::WorkspacePath::parse(&format!("canvases/{}/canvas.json", canvas.as_str()))
+        else {
             return;
         };
         let Ok(node_id) = app::NodeId::parse(node.id().as_str()) else {
@@ -3252,14 +3247,11 @@ impl WorkspaceShell {
         };
         let address = row.address().to_owned();
         let canvas_path = match row.scope() {
-            app::SymbolScope::Canvas(canvas) => app::WorkspacePath::parse(&format!(
-                "canvases/{}/canvas.json",
-                canvas.as_str()
-            ))
-            .ok(),
+            app::SymbolScope::Canvas(canvas) => {
+                app::WorkspacePath::parse(&format!("canvases/{}/canvas.json", canvas.as_str())).ok()
+            }
             app::SymbolScope::Scratch(session) => {
-                app::WorkspacePath::parse(&format!(".openflow/scratch/{session}/canvas.json"))
-                    .ok()
+                app::WorkspacePath::parse(&format!(".openflow/scratch/{session}/canvas.json")).ok()
             }
             _ => None,
         };
@@ -4052,7 +4044,10 @@ impl WorkspaceShell {
                     },
                 ))
                 .separator()
-                .item(move_item(t!("workspace.tab.move_left"), index.checked_sub(1)))
+                .item(move_item(
+                    t!("workspace.tab.move_left"),
+                    index.checked_sub(1),
+                ))
                 .item(move_item(t!("workspace.tab.move_right"), next))
                 .separator()
                 .item(
@@ -4637,9 +4632,7 @@ impl WorkspaceShell {
         let expected_project = self.active_project_key.clone();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = handle
-                .export_assembled_film_srt(&timeline, &document)
-                .await;
+            let result = handle.export_assembled_film_srt(&timeline, &document).await;
             if let Err(error) = this.update_in(cx, |workspace, window, cx| {
                 if workspace.active_project_key != expected_project {
                     return;
@@ -4877,8 +4870,7 @@ impl WorkspaceShell {
                 .push(window, cx);
             return;
         };
-        let Some(clip_scope) = crate::state::app_state::canvas_scope_for_path(&canvas_path)
-        else {
+        let Some(clip_scope) = crate::state::app_state::canvas_scope_for_path(&canvas_path) else {
             Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
                 .push(window, cx);
             return;
@@ -4914,11 +4906,7 @@ impl WorkspaceShell {
             }
             successors.push((key, old_target));
         }
-        let placement = title_card_placement(
-            (position.x(), position.y()),
-            clip_size,
-            &obstacles,
-        );
+        let placement = title_card_placement((position.x(), position.y()), clip_size, &obstacles);
         let Ok(epoch) = self.app_state.read(cx).handle().project_epoch() else {
             Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
                 .push(window, cx);
@@ -4938,16 +4926,13 @@ impl WorkspaceShell {
                 }
                 return;
             };
-            let request = app::SemanticGenerationNodeRequest::new(
-                epoch,
-                name,
-                app::GenerationKind::Video,
-            )
-            .with_model(app::SemanticGenerationModel::explicit(
-                "openflow-local",
-                "title-card",
-            ))
-            .with_input(app::InputBinding::new("sequence", clip_address.clone()));
+            let request =
+                app::SemanticGenerationNodeRequest::new(epoch, name, app::GenerationKind::Video)
+                    .with_model(app::SemanticGenerationModel::explicit(
+                        "openflow-local",
+                        "title-card",
+                    ))
+                    .with_input(app::InputBinding::new("sequence", clip_address.clone()));
             let receipt = match handle
                 .create_generation_node(
                     request,
@@ -4964,8 +4949,7 @@ impl WorkspaceShell {
                         "assemble film insert title card failed"
                     );
                     if let Err(report) = cx.update(|window, cx| {
-                        Toast::error(crate::i18n::localize_error(&error).message)
-                            .push(window, cx);
+                        Toast::error(crate::i18n::localize_error(&error).message).push(window, cx);
                     }) {
                         logging::warn!(reason = ?report, "assemble film insert toast dropped");
                     }
@@ -5009,8 +4993,7 @@ impl WorkspaceShell {
                     inspector.request_prompt_focus(new_address.clone(), window, cx);
                 });
                 if let Some(error) = relink_error {
-                    Toast::error(crate::i18n::localize_error(&error).message)
-                        .push(window, cx);
+                    Toast::error(crate::i18n::localize_error(&error).message).push(window, cx);
                 }
                 cx.notify();
             }) {
@@ -5374,10 +5357,7 @@ fn generation_target_card(card: &SemanticCard) -> bool {
             .is_some_and(|address| app::SymbolId::parse(address).is_ok())
 }
 
-fn resolve_run_scope(
-    has_selected_generation: bool,
-    has_any_generation: bool,
-) -> WorkspaceRunScope {
+fn resolve_run_scope(has_selected_generation: bool, has_any_generation: bool) -> WorkspaceRunScope {
     if !has_any_generation {
         WorkspaceRunScope::None
     } else if has_selected_generation {
@@ -5993,10 +5973,7 @@ impl Render for WorkspaceShell {
             );
         let tab_menu_min_width = theme.style.layout.workspace_tab_strip_padding_x * 2.
             + scaled(
-                theme
-                    .style
-                    .size_metrics(ControlSize::Small)
-                    .button_height,
+                theme.style.size_metrics(ControlSize::Small).button_height,
                 cx,
             )
             + theme.style.layout.workspace_tab_strip_gap;
@@ -6009,7 +5986,10 @@ impl Render for WorkspaceShell {
             cx,
         );
         let tab_strip_min_width = tab_menu_min_width
-            + scaled(theme.style.size_metrics(ControlSize::Small).button_height, cx)
+            + scaled(
+                theme.style.size_metrics(ControlSize::Small).button_height,
+                cx,
+            )
             + scaled(theme.style.size_metrics(theme.style.default_size).icon, cx)
             + theme.style.space.field_gap * 2.
             + theme.style.space.control_gap * 2.
@@ -6041,9 +6021,9 @@ impl Render for WorkspaceShell {
                                     concept(Concept::Home),
                                     t!("workspace.titlebar.home"),
                                 )
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(Navigate(Route::Home))
-                                })),
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Home))),
+                                ),
                             )
                             .child(
                                 IconButton::new(
@@ -6052,9 +6032,7 @@ impl Render for WorkspaceShell {
                                     t!(left_label).into_owned(),
                                 )
                                 .shortcut(&ToggleLeftPanel)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_left_panel(cx)
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(cx))),
                             ),
                     )
                     .child(project_switcher),
@@ -6657,7 +6635,10 @@ mod tests {
 
     #[test]
     fn compact_more_menu_overflows_share_only_when_the_header_hides_it() {
-        assert_eq!(workspace_more_actions(false), WORKSPACE_MORE_ACTIONS.as_slice());
+        assert_eq!(
+            workspace_more_actions(false),
+            WORKSPACE_MORE_ACTIONS.as_slice()
+        );
         assert_eq!(
             workspace_more_actions(true),
             &[
@@ -6671,10 +6652,7 @@ mod tests {
 
     #[test]
     fn run_scope_resolves_selected_over_all_and_ignores_empty_canvases() {
-        assert_eq!(
-            resolve_run_scope(false, false),
-            WorkspaceRunScope::None
-        );
+        assert_eq!(resolve_run_scope(false, false), WorkspaceRunScope::None);
         assert_eq!(resolve_run_scope(false, true), WorkspaceRunScope::All);
         assert_eq!(resolve_run_scope(true, true), WorkspaceRunScope::Selected);
     }
@@ -8005,9 +7983,7 @@ mod tests {
         });
         let search = window.update(|_, cx| shell.read(cx).search.clone());
         window.update(|_, cx| {
-            search.update(cx, |_, cx| {
-                cx.emit(crate::workspace::search::CloseSearch)
-            });
+            search.update(cx, |_, cx| cx.emit(crate::workspace::search::CloseSearch));
         });
         window.update(|window, cx| {
             assert!(!shell.read(cx).show_search);
@@ -8023,9 +7999,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         window.update(|_, cx| {
-            search.update(cx, |_, cx| {
-                cx.emit(crate::workspace::search::CloseSearch)
-            });
+            search.update(cx, |_, cx| cx.emit(crate::workspace::search::CloseSearch));
         });
         window.update(|window, cx| {
             assert!(!shell.read(cx).show_search);
@@ -8040,9 +8014,7 @@ mod tests {
             window.focus(&status_focus, cx);
         });
         window.update(|_, cx| {
-            search.update(cx, |_, cx| {
-                cx.emit(crate::workspace::search::CloseSearch)
-            });
+            search.update(cx, |_, cx| cx.emit(crate::workspace::search::CloseSearch));
         });
         window.update(|window, cx| {
             assert!(!shell.read(cx).show_search);

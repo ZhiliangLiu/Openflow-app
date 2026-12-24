@@ -12,7 +12,6 @@ use gpui_kit::App;
 use gpui_kit::Background;
 use gpui_kit::BoxShadow;
 use gpui_kit::Global;
-use std::sync::Arc;
 use gpui_kit::Hsla;
 use gpui_kit::Pixels;
 use gpui_kit::Rgba;
@@ -21,6 +20,7 @@ use gpui_kit::hsla;
 use gpui_kit::linear_color_stop;
 use gpui_kit::linear_gradient;
 use gpui_kit::px;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -302,7 +302,10 @@ impl AppTheme {
     }
 
     pub fn install_global(theme: AppTheme, cx: &mut App) {
-        let mut revisions = cx.try_global::<ThemeRevisions>().copied().unwrap_or_default();
+        let mut revisions = cx
+            .try_global::<ThemeRevisions>()
+            .copied()
+            .unwrap_or_default();
         if let Some(previous) = cx.try_global::<SharedAppTheme>() {
             if previous.0.colors != theme.colors
                 || previous.0.mode != theme.mode
@@ -843,11 +846,7 @@ mod tests {
             let palette = palette_by_id(id);
             for (mode, expected) in [(ResolvedMode::Light, light), (ResolvedMode::Dark, dark)] {
                 let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
-                assert_eq!(
-                    hex_string(theme.border_control()),
-                    expected,
-                    "{id} {mode}"
-                );
+                assert_eq!(hex_string(theme.border_control()), expected, "{id} {mode}");
                 for surface in [
                     theme.colors.surface.sunken,
                     theme.colors.surface.panel,

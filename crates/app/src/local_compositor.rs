@@ -11,11 +11,10 @@ use media::probe::{
 };
 use providers::{
     CreativeField, GeneratedMedia, InputRoleSpec, MediaCancel, MediaInput, MediaInputSource,
-    MediaPoll, MediaProviderPlugin, MediaRequest, MediaSource, MediaSubmission,
-    MediaTimeouts, MediaType, ModelParameterSchema, ParameterSpec, ParameterValueType,
-    PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor, ProviderError,
-    ProviderModel, ProviderModelType, ProviderPrice, ProviderTaskData, ReferenceRole,
-    VideoRequest,
+    MediaPoll, MediaProviderPlugin, MediaRequest, MediaSource, MediaSubmission, MediaTimeouts,
+    MediaType, ModelParameterSchema, ParameterSpec, ParameterValueType, PluginContext,
+    PriceRequest, ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel,
+    ProviderModelType, ProviderPrice, ProviderTaskData, ReferenceRole, VideoRequest,
 };
 use serde_json::{Map, Value};
 use types::CancellationToken;
@@ -87,18 +86,18 @@ impl TitleCardError {
 
     fn into_provider(self) -> ProviderError {
         match self {
-            Self::CapabilityUnavailable => ProviderError::invalid_config(
-                "FFmpeg is required for local title cards",
-            )
-            .with_detail_key("media.capability_unavailable"),
+            Self::CapabilityUnavailable => {
+                ProviderError::invalid_config("FFmpeg is required for local title cards")
+                    .with_detail_key("media.capability_unavailable")
+            }
             Self::FontUnavailable => ProviderError::invalid_config(
                 "no title card font is available; set one in Settings -> FFmpeg",
             )
             .with_detail_key("media.font_unavailable"),
-            Self::DrawtextUnavailable => ProviderError::invalid_config(
-                "FFmpeg is missing the drawtext filter",
-            )
-            .with_detail_key("media.drawtext_unavailable"),
+            Self::DrawtextUnavailable => {
+                ProviderError::invalid_config("FFmpeg is missing the drawtext filter")
+                    .with_detail_key("media.drawtext_unavailable")
+            }
             Self::InvalidInput(message) | Self::RenderFailed(message) => {
                 ProviderError::invalid_config(message).with_detail_key("media.render_failed")
             }
@@ -186,12 +185,9 @@ fn title_card_schema() -> ModelParameterSchema {
             .with_default(Value::String(TITLE_CARD_RATIO_DEFAULT.to_owned())),
         )
         .with_parameter(
-            ParameterSpec::new(
-                "resolution",
-                string_enumeration(&["720p", "1080p", "4k"]),
-            )
-            .with_default(Value::String(TITLE_CARD_RESOLUTION_DEFAULT.to_owned()))
-            .with_creative(CreativeField::Resolution),
+            ParameterSpec::new("resolution", string_enumeration(&["720p", "1080p", "4k"]))
+                .with_default(Value::String(TITLE_CARD_RESOLUTION_DEFAULT.to_owned()))
+                .with_creative(CreativeField::Resolution),
         )
         .with_parameter(
             ParameterSpec::new("fps", number_enumeration(&[24, 25, 30]))
@@ -222,8 +218,11 @@ fn title_card_schema() -> ModelParameterSchema {
             .with_default(Value::String("#FFFFFF".to_owned())),
         )
         .with_parameter(
-            ParameterSpec::new("text_style", string_enumeration(&["plain", "shadow", "box"]))
-                .with_default(Value::String("shadow".to_owned())),
+            ParameterSpec::new(
+                "text_style",
+                string_enumeration(&["plain", "shadow", "box"]),
+            )
+            .with_default(Value::String("shadow".to_owned())),
         )
         .with_parameter(
             ParameterSpec::new(
@@ -246,8 +245,11 @@ fn title_card_schema() -> ModelParameterSchema {
             .with_default(Value::String("static".to_owned())),
         )
         .with_parameter(
-            ParameterSpec::new("look", string_enumeration(&["none", "dim", "mono", "sepia", "blur"]))
-                .with_default(Value::String("none".to_owned())),
+            ParameterSpec::new(
+                "look",
+                string_enumeration(&["none", "dim", "mono", "sepia", "blur"]),
+            )
+            .with_default(Value::String("none".to_owned())),
         )
         .with_parameter(
             ParameterSpec::new(
@@ -347,10 +349,7 @@ fn fc_match_font_family(family: &str) -> Option<PathBuf> {
 }
 
 fn macos_font_paths() -> Vec<PathBuf> {
-    MACOS_FONT_CANDIDATES
-        .iter()
-        .map(PathBuf::from)
-        .collect()
+    MACOS_FONT_CANDIDATES.iter().map(PathBuf::from).collect()
 }
 
 fn windows_font_paths(windows_directory: Option<&Path>) -> Vec<PathBuf> {
@@ -393,7 +392,9 @@ fn resolve_font_with(
     exists: &impl Fn(&Path) -> bool,
     lookup_family: &impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if let Some(value) = settings_font.map(str::trim).filter(|value| !value.is_empty())
+    if let Some(value) = settings_font
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         && let Some(path) = resolve_font_candidate(value, exists, lookup_family)
     {
         return Some(path);
@@ -428,10 +429,7 @@ fn resolve_font_cached(
     exists: &impl Fn(&Path) -> bool,
     lookup_family: &impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    let key = (
-        settings_font.map(str::to_owned),
-        family.map(str::to_owned),
-    );
+    let key = (settings_font.map(str::to_owned), family.map(str::to_owned));
     if let Some(path) = cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -489,10 +487,7 @@ fn ensure_drawtext_support(ffmpeg: &Path) -> Result<(), TitleCardError> {
     let supported = match renderer.supports_drawtext() {
         Ok(supported) => supported,
         Err(_) => {
-            logging::debug!(
-                state = "degraded",
-                "app.title_card_drawtext_probe_failed"
-            );
+            logging::debug!(state = "degraded", "app.title_card_drawtext_probe_failed");
             return Err(TitleCardError::CapabilityUnavailable);
         }
     };
@@ -625,9 +620,7 @@ fn title_card_spec_from_request(
 ) -> Result<TitleCardSpec, TitleCardError> {
     let other = &video.selection.other;
     let duration = clamp_number(
-        video
-            .duration
-            .or_else(|| other_number(other, "duration")),
+        video.duration.or_else(|| other_number(other, "duration")),
         TITLE_CARD_DURATION_DEFAULT,
         TITLE_CARD_DURATION_MIN,
         TITLE_CARD_DURATION_MAX,
@@ -645,11 +638,7 @@ fn title_card_spec_from_request(
         .or_else(|| other_string(other, "resolution"))
         .unwrap_or_else(|| TITLE_CARD_RESOLUTION_DEFAULT.to_owned());
     let resolution = normalize_resolution(&resolution_value);
-    let fps = normalize_fps(
-        video
-            .frame_rate
-            .or_else(|| other_number(other, "fps")),
-    );
+    let fps = normalize_fps(video.frame_rate.or_else(|| other_number(other, "fps")));
     let (width, height) = title_card_dimensions(ratio, resolution);
     let layout = other_string(other, "layout")
         .and_then(|value| TitleCardLayout::parse(&value))
@@ -751,8 +740,8 @@ fn bytes_fingerprint(bytes: &[u8]) -> String {
 }
 
 fn file_fingerprint(path: &Path) -> Result<String, TitleCardError> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| TitleCardError::InvalidInput(error.to_string()))?;
+    let metadata =
+        std::fs::metadata(path).map_err(|error| TitleCardError::InvalidInput(error.to_string()))?;
     if !metadata.is_file() {
         return Err(TitleCardError::InvalidInput(
             "title card background image must be a file".to_owned(),
@@ -836,9 +825,7 @@ fn decode_background_image(
                 ));
             }
             let path = url.to_file_path().map_err(|_| {
-                TitleCardError::InvalidInput(
-                    "title card background file url is invalid".to_owned(),
-                )
+                TitleCardError::InvalidInput("title card background file url is invalid".to_owned())
             })?;
             let fingerprint = file_fingerprint(&path)?;
             Ok(Some(PreparedBackgroundImage {
@@ -889,9 +876,8 @@ async fn stage_text_file(
     text: &str,
 ) -> Result<(PathBuf, WorkspacePath), TitleCardError> {
     let name = format!(".title-card-text-{}.txt", Uuid::new_v4().simple());
-    let relative = WorkspacePath::parse(&name).map_err(|_| {
-        TitleCardError::RenderFailed("title card text path is invalid".to_owned())
-    })?;
+    let relative = WorkspacePath::parse(&name)
+        .map_err(|_| TitleCardError::RenderFailed("title card text path is invalid".to_owned()))?;
     workspace
         .write(&relative, text.as_bytes(), WriteMode::CreateNew)
         .await
@@ -1165,9 +1151,10 @@ async fn render_title_card_submission(
     })?;
     let workspace = Workspace::new(temporary_root);
     if let Some(background) = background.as_ref() {
-        let (path, _cleanup) = stage_background_image(&workspace, &temporary_path, &background.input)
-            .await
-            .map_err(TitleCardError::into_provider)?;
+        let (path, _cleanup) =
+            stage_background_image(&workspace, &temporary_path, &background.input)
+                .await
+                .map_err(TitleCardError::into_provider)?;
         spec.background_image = Some(path);
     }
     let draw_text = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
@@ -1261,22 +1248,15 @@ impl MediaProviderPlugin for LocalCompositorProvider {
                     "title card accepts only one first-frame image",
                 ));
             }
-            let ffmpeg = ffmpeg
-                .ok_or_else(|| TitleCardError::CapabilityUnavailable.into_provider())?;
+            let ffmpeg =
+                ffmpeg.ok_or_else(|| TitleCardError::CapabilityUnavailable.into_provider())?;
             let background = decode_background_image(video.first_frame.as_ref())
                 .map_err(TitleCardError::into_provider)?;
-            let spec = title_card_spec_from_request(
-                &video,
-                None,
-                font_setting.as_deref(),
-                &ffmpeg,
-            )
-            .map_err(TitleCardError::into_provider)?;
+            let spec = title_card_spec_from_request(&video, None, font_setting.as_deref(), &ffmpeg)
+                .map_err(TitleCardError::into_provider)?;
             let data_root = WorkspaceRoot::open(&data_directory).await.map_err(|_| {
-                TitleCardError::RenderFailed(
-                    "title card data directory is unavailable".to_owned(),
-                )
-                .into_provider()
+                TitleCardError::RenderFailed("title card data directory is unavailable".to_owned())
+                    .into_provider()
             })?;
             let temporary_root = PrivateTemporaryRoot::open(&data_root).await.map_err(|_| {
                 TitleCardError::RenderFailed(
@@ -1295,14 +1275,9 @@ impl MediaProviderPlugin for LocalCompositorProvider {
                 })?;
             let temporary_path = temporary.path().to_path_buf();
             let cancel = context.cancel.clone();
-            let result = render_title_card_submission(
-                spec,
-                background,
-                temporary_path,
-                ffmpeg,
-                cancel,
-            )
-            .await;
+            let result =
+                render_title_card_submission(spec, background, temporary_path, ffmpeg, cancel)
+                    .await;
             if let Err(error) = temporary.remove().await {
                 logging::debug!(
                     state = "degraded",
@@ -1412,19 +1387,18 @@ impl AppHandle {
         {
             return Err(app_error("project_model.model_unavailable"));
         }
-        let settings = self.settings().await.map(|settings| settings.values().clone())?;
+        let settings = self
+            .settings()
+            .await
+            .map(|settings| settings.values().clone())?;
         let ffmpeg = crate::media_generation::resolve_ffmpeg(Some(&settings))
             .ok_or_else(|| TitleCardError::CapabilityUnavailable.into_app())?;
         let settings_font = title_card_font_setting(&settings);
         let background = decode_background_image(video.first_frame.as_ref())
             .map_err(TitleCardError::into_app)?;
-        let mut spec = title_card_spec_from_request(
-            &video,
-            None,
-            settings_font.as_deref(),
-            &ffmpeg,
-        )
-        .map_err(TitleCardError::into_app)?;
+        let mut spec =
+            title_card_spec_from_request(&video, None, settings_font.as_deref(), &ffmpeg)
+                .map_err(TitleCardError::into_app)?;
         let clamp_time = clamped_preview_time(at_seconds, &spec);
         let first_source = prepared.render_inputs().media_sources().first();
         let (_, project_root) = self.current_project()?;
@@ -1435,11 +1409,8 @@ impl AppHandle {
             first_source.and_then(|source| source.digest()),
             source_path.as_deref(),
         );
-        let cache_key = title_card_preview_cache_key(
-            &spec,
-            image_fingerprint.as_deref(),
-            clamp_time,
-        );
+        let cache_key =
+            title_card_preview_cache_key(&spec, image_fingerprint.as_deref(), clamp_time);
         let playback_cache = self.playback_cache_directory()?;
         let cache_root = WorkspaceRoot::open_or_create(&playback_cache)
             .await
@@ -1458,8 +1429,8 @@ impl AppHandle {
         let directory = preview_root.path().to_path_buf();
         let preview_workspace = Workspace::new(preview_root);
         let cache_name = format!("{cache_key}.png");
-        let cache_relative = WorkspacePath::parse(&cache_name)
-            .map_err(|_| app_error("media.render_failed"))?;
+        let cache_relative =
+            WorkspacePath::parse(&cache_name).map_err(|_| app_error("media.render_failed"))?;
         let cache_path = directory.join(&cache_name);
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
@@ -1473,13 +1444,10 @@ impl AppHandle {
         }
         let mut staged_paths = Vec::new();
         if let Some(background) = background.as_ref() {
-            let (path, cleanup) = stage_background_image(
-                &preview_workspace,
-                &directory,
-                &background.input,
-            )
-            .await
-            .map_err(TitleCardError::into_app)?;
+            let (path, cleanup) =
+                stage_background_image(&preview_workspace, &directory, &background.input)
+                    .await
+                    .map_err(TitleCardError::into_app)?;
             spec.background_image = Some(path);
             if let Some(cleanup) = cleanup {
                 staged_paths.push(cleanup);
@@ -1487,16 +1455,15 @@ impl AppHandle {
         }
         let draw_text = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
         if draw_text {
-            let (path, cleanup) =
-                stage_text_file(&preview_workspace, &directory, &spec.text)
-                    .await
-                    .map_err(TitleCardError::into_app)?;
+            let (path, cleanup) = stage_text_file(&preview_workspace, &directory, &spec.text)
+                .await
+                .map_err(TitleCardError::into_app)?;
             spec.text_file = Some(path);
             staged_paths.push(cleanup);
         }
         let temp_name = format!(".tmp-{}.png", Uuid::new_v4().simple());
-        let temp_relative = WorkspacePath::parse(&temp_name)
-            .map_err(|_| app_error("media.render_failed"))?;
+        let temp_relative =
+            WorkspacePath::parse(&temp_name).map_err(|_| app_error("media.render_failed"))?;
         let temp_path = directory.join(&temp_name);
         let render_spec = spec.clone();
         let render_ffmpeg = ffmpeg.clone();
@@ -1504,12 +1471,7 @@ impl AppHandle {
         let render_path = temp_path.clone();
         let rendered = tokio::task::spawn_blocking(move || {
             let renderer = FfmpegRenderer::new(render_ffmpeg, PathBuf::new());
-            renderer.render_title_card_frame(
-                &render_spec,
-                clamp_time,
-                &render_path,
-                &render_cancel,
-            )
+            renderer.render_title_card_frame(&render_spec, clamp_time, &render_path, &render_cancel)
         })
         .await;
         for relative in &staged_paths {
@@ -1701,7 +1663,10 @@ mod tests {
             assert_eq!(error.into_app().code().as_str(), app_code);
         }
         let tool = TitleCardError::from(MediaProbeError::ToolUnavailable("ffmpeg".to_owned()));
-        assert_eq!(tool.into_app().code().as_str(), "media.capability_unavailable");
+        assert_eq!(
+            tool.into_app().code().as_str(),
+            "media.capability_unavailable"
+        );
     }
 
     #[tokio::test]
@@ -1718,9 +1683,7 @@ mod tests {
             .expect("price value");
         assert_eq!(price.price, "0");
         assert_eq!(price.total_amount, Some(0.0));
-        let balance = provider
-            .balance(PluginContext::new(None, cancel))
-            .await;
+        let balance = provider.balance(PluginContext::new(None, cancel)).await;
         assert_eq!(
             balance.err().map(|error| error.code()),
             Some("providers.unsupported")
@@ -1852,22 +1815,24 @@ mod tests {
         std::fs::write(&first, b"same-bytes").expect("first image");
         std::fs::write(&second, b"same-bytes").expect("second image");
         let first_background = PreparedBackgroundImage {
-            input: BackgroundImageInput::File { path: first.clone() },
+            input: BackgroundImageInput::File {
+                path: first.clone(),
+            },
             fingerprint: file_fingerprint(&first).expect("first fingerprint"),
         };
         let second_background = PreparedBackgroundImage {
-            input: BackgroundImageInput::File { path: second.clone() },
+            input: BackgroundImageInput::File {
+                path: second.clone(),
+            },
             fingerprint: file_fingerprint(&second).expect("second fingerprint"),
         };
         assert_ne!(
             preview_image_fingerprint(Some(&first_background), None, None),
             preview_image_fingerprint(Some(&second_background), None, None)
         );
-        let before =
-            preview_image_fingerprint(Some(&first_background), None, Some(&first));
+        let before = preview_image_fingerprint(Some(&first_background), None, Some(&first));
         std::fs::write(&first, b"same-bytes-with-a-different-size").expect("changed image");
-        let after =
-            preview_image_fingerprint(Some(&first_background), None, Some(&first));
+        let after = preview_image_fingerprint(Some(&first_background), None, Some(&first));
         assert_ne!(before, after);
     }
 
@@ -1955,7 +1920,10 @@ mod tests {
         };
         let lookups = Mutex::new(Vec::new());
         let lookup = |family: &str| {
-            lookups.lock().unwrap_or_else(|error| error.into_inner()).push(family.to_owned());
+            lookups
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(family.to_owned());
             match family {
                 "Setting Family" => Some(PathBuf::from("/setting-family.ttf")),
                 "Family" => Some(PathBuf::from("/family.ttf")),
@@ -1972,7 +1940,12 @@ mod tests {
             &lookup,
         );
         assert_eq!(resolved, Some(PathBuf::from("/system/setting.ttf")));
-        assert!(lookups.lock().unwrap_or_else(|error| error.into_inner()).is_empty());
+        assert!(
+            lookups
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_empty()
+        );
 
         let resolved = resolve_font_cached(
             &cache,
@@ -1996,7 +1969,10 @@ mod tests {
         );
         assert_eq!(resolved, None);
 
-        let calls_before = lookups.lock().unwrap_or_else(|error| error.into_inner()).len();
+        let calls_before = lookups
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len();
         let resolved = resolve_font_cached(
             &cache,
             Some("/system/setting.ttf"),
@@ -2008,7 +1984,10 @@ mod tests {
         );
         assert_eq!(resolved, Some(PathBuf::from("/system/setting.ttf")));
         assert_eq!(
-            lookups.lock().unwrap_or_else(|error| error.into_inner()).len(),
+            lookups
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .len(),
             calls_before
         );
 
@@ -2032,7 +2011,9 @@ mod tests {
         );
         assert_eq!(
             linux_fallback,
-            Some(PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"))
+            Some(PathBuf::from(
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
+            ))
         );
 
         let mac_default = resolve_font_with(
@@ -2066,14 +2047,17 @@ mod tests {
 #[cfg(all(test, feature = "test-support"))]
 mod app_tests {
     use super::*;
-    use crate::test_support::TestAppHarness;
     use crate::MediaProviderSource;
+    use crate::test_support::TestAppHarness;
 
     #[tokio::test]
     async fn local_title_card_provider_is_registered_without_settings() {
         let harness = TestAppHarness::start().await.expect("harness");
         let handle = harness.handle();
-        let settings = handle.media_provider_settings().await.expect("media settings");
+        let settings = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
         let entry = settings
             .providers()
             .iter()

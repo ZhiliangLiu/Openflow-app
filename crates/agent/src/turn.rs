@@ -4,17 +4,13 @@ use std::time::{Duration, Instant};
 use futures::stream::StreamExt;
 use serde_json::{Map, Value, json};
 
-use crate::contracts::{
-    AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView,
-    ToolStatus, usage_to_value,
-};
 use crate::context::{request_scope_for_state, sha256_hex};
-use crate::extensions::{
-    PluginStreamHookMeta, RebuildReasonV15, RequestTriggerV15,
+use crate::contracts::{
+    AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView, ToolStatus, usage_to_value,
 };
+use crate::extensions::{PluginStreamHookMeta, RebuildReasonV15, RequestTriggerV15};
 use crate::plugin_audit::{
-    AuditTokenUsage, PluginAuditEvent, PluginAuditStore, PluginReplayMeta,
-    PluginViewEstimateRecord,
+    AuditTokenUsage, PluginAuditEvent, PluginAuditStore, PluginReplayMeta, PluginViewEstimateRecord,
 };
 use crate::runtime::{
     AssistantPersist, Compaction, LogicalRequestContext, RunState, RuntimeInner, SessionState,
@@ -112,7 +108,9 @@ impl StreamProgress {
 
 enum GateStep {
     Hold,
-    Released { events: Vec<crate::stream_gate_v1_5::HeldStreamEvent> },
+    Released {
+        events: Vec<crate::stream_gate_v1_5::HeldStreamEvent>,
+    },
     Retry,
     Failed(AgentError),
 }
@@ -867,8 +865,7 @@ impl RuntimeInner {
                 buffer.mark_evaluated();
                 GateStep::Hold
             }
-            GateOutcome::Allow { .. } => match self.append_retried_message(state, logical).await
-            {
+            GateOutcome::Allow { .. } => match self.append_retried_message(state, logical).await {
                 Ok(()) => {
                     let events = buffer.drain_for_release();
                     GateStep::Released { events }
@@ -892,8 +889,7 @@ impl RuntimeInner {
                 let discarded_text = buffer.held_text_snapshot();
                 let discarded_sha256 = sha256_hex(discarded_text.as_bytes());
                 self.store_plugin_audit_blob(state, audit_store, discarded_text.as_bytes());
-                let parameters = serde_json::to_value(&directive.parameters)
-                    .unwrap_or(Value::Null);
+                let parameters = serde_json::to_value(&directive.parameters).unwrap_or(Value::Null);
                 let contexts_sha256 = if directive.contexts.is_empty() {
                     None
                 } else {
@@ -944,8 +940,7 @@ impl RuntimeInner {
                     },
                 ];
                 self.append_plugin_audit_events(state, audit_store, &events, false);
-                logical.last_discarded_buffer =
-                    Some((plugin.clone(), attempt, buffer.clone()));
+                logical.last_discarded_buffer = Some((plugin.clone(), attempt, buffer.clone()));
                 logical.retry_fallback_mode = Some(directive.fallback_on_error);
                 logical.pending_retry_directive = Some((plugin.clone(), directive));
                 logical.attempt = logical.attempt.saturating_add(1);
@@ -1442,9 +1437,9 @@ fn check_tool_block_owner(turn: &Turn, block_id: &str, call_id: &str) -> Result<
             && block.call_id != call_id
     });
     if reused {
-        return Err(AgentError::Provider(providers::ProviderError::bad_response(
-            "tool call block is reused by another call",
-        )));
+        return Err(AgentError::Provider(
+            providers::ProviderError::bad_response("tool call block is reused by another call"),
+        ));
     }
     Ok(())
 }

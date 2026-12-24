@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::contracts::{
     AgentApprovalPolicy, AgentError, ApprovalDecision, ApprovalRequest, CommandApproval,
-    ExecutionHost, ExecutionRequest, Tool, ToolAccess, ToolContext, ToolDefinition,
-    ToolError, ToolInvocation, ToolOutput, ToolScope,
+    ExecutionHost, ExecutionRequest, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError,
+    ToolInvocation, ToolOutput, ToolScope,
 };
 use crate::execution::SandboxedFiles;
 use crate::patch;
@@ -29,7 +29,8 @@ const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
 const CAPTURE_GRACE: Duration = Duration::from_millis(500);
 const CAPTURE_TIMEOUT_NOTICE: &str =
     "\n[output capture timed out; trailing output may be incomplete]";
-const UPDATE_PLAN_GUIDELINE: &str = "Use update_plan for work with several dependent stages, not for simple or repetitive tasks.";
+const UPDATE_PLAN_GUIDELINE: &str =
+    "Use update_plan for work with several dependent stages, not for simple or repetitive tasks.";
 
 #[derive(Default)]
 pub(crate) struct BoundedOutput {
@@ -1609,9 +1610,11 @@ mod tests {
 
         let mut output = command_output(Some(0), None, "partial", "", false, false, true);
         append_capture_timeout_notice(&mut output);
-        assert!(output.text_content().ends_with(
-            "partial\n[output capture timed out; trailing output may be incomplete]"
-        ));
+        assert!(
+            output.text_content().ends_with(
+                "partial\n[output capture timed out; trailing output may be incomplete]"
+            )
+        );
     }
 
     #[test]

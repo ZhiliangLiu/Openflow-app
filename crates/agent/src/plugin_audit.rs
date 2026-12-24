@@ -355,7 +355,9 @@ impl PluginAuditEvent {
                     blobs.push(sha256.as_str());
                 }
             }
-            Self::PluginRetryFallback { replayed_sha256, .. } => {
+            Self::PluginRetryFallback {
+                replayed_sha256, ..
+            } => {
                 if let Some(sha256) = replayed_sha256 {
                     blobs.push(sha256.as_str());
                 }
@@ -503,13 +505,8 @@ impl PluginAuditStore {
         }
         let state_arc = self.state_for(session_id);
         let mut state = lock_session_state(&state_arc);
-        match self.append_event_locked(
-            session_id,
-            file_stem,
-            parent_session_id,
-            event,
-            &mut state,
-        ) {
+        match self.append_event_locked(session_id, file_stem, parent_session_id, event, &mut state)
+        {
             Ok(audit_id) => Some(audit_id),
             Err(error) => {
                 state.pending_gap = Some(format!("append failed: {error}"));
@@ -797,10 +794,7 @@ impl PluginAuditStore {
         let events_path = session_dir.join(EVENTS_FILE);
         let index_path = session_dir.join(INDEX_FILE);
         let existing_index = read_index(&index_path);
-        if existing_index
-            .as_ref()
-            .is_some_and(|index| index.truncated)
-        {
+        if existing_index.as_ref().is_some_and(|index| index.truncated) {
             state.truncated = true;
         }
         let gap_detail = state.pending_gap.clone();
@@ -908,9 +902,7 @@ impl PluginAuditStore {
             Err(error) => return Err(error),
         };
         let source_index = read_index(&source_dir.join(INDEX_FILE));
-        let source_truncated = source_index
-            .as_ref()
-            .is_some_and(|index| index.truncated);
+        let source_truncated = source_index.as_ref().is_some_and(|index| index.truncated);
         let copied: Vec<PluginAuditRecord> = parse_records(&source_events)
             .into_iter()
             .filter(|record| match retained_request_ids {
@@ -1074,10 +1066,7 @@ impl PluginAuditStoreInner {
     fn create_temporary_file(&self, directory: &Path, prefix: &str) -> io::Result<(File, PathBuf)> {
         for _ in 0..1024 {
             let sequence = self.temporary_sequence.fetch_add(1, Ordering::Relaxed);
-            let path = directory.join(format!(
-                "{prefix}.tmp.{}.{sequence}",
-                std::process::id()
-            ));
+            let path = directory.join(format!("{prefix}.tmp.{}.{sequence}", std::process::id()));
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => return Ok((file, path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1324,12 +1313,7 @@ mod tests {
             confirmed_at_ms: 10,
         };
         let second = stream_decision("req-1", None);
-        store.append_event(
-            session_id,
-            Some("chat_1.jsonl"),
-            Some("parent-1"),
-            &first,
-        );
+        store.append_event(session_id, Some("chat_1.jsonl"), Some("parent-1"), &first);
         store.append_event(session_id, None, None, &second);
         let events_dir = root
             .path()
@@ -1488,11 +1472,7 @@ mod tests {
             assert!(store.delete_session(invalid).is_err());
         }
         for invalid_stem in ["", "a/b", "a\\b", "..", "x..y", "bad\0stem", "."] {
-            assert!(
-                store
-                    .update_file_stem("session-1", invalid_stem)
-                    .is_err()
-            );
+            assert!(store.update_file_stem("session-1", invalid_stem).is_err());
             assert!(
                 store
                     .fork_session("source", "target", invalid_stem, None)
@@ -1516,9 +1496,7 @@ mod tests {
         let store = PluginAuditStore::new(root.path());
         let payload = b"same plugin output";
         let first = store.store_blob("session-1", payload).expect("first blob");
-        let second = store
-            .store_blob("session-1", payload)
-            .expect("second blob");
+        let second = store.store_blob("session-1", payload).expect("second blob");
         assert_eq!(first.sha256, second.sha256);
         assert!(!first.truncated);
         assert!(!second.truncated);

@@ -48,10 +48,7 @@ pub(crate) fn read_workspace_text_checked(
     }
     let normalized = normalize_relative_path(path)?;
     if has_protected_segment(&normalized)
-        || crate::adapters::execution_host::is_protected_agent_path(
-            &normalized,
-            protected_canvases,
-        )
+        || crate::adapters::execution_host::is_protected_agent_path(&normalized, protected_canvases)
     {
         return Err(permission_denied());
     }
@@ -64,9 +61,7 @@ pub(crate) fn read_workspace_text_checked(
     }
     let mut bytes = Vec::new();
     let mut limited = file.take(MAX_WORKSPACE_FILE_BYTES + 1);
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(map_io_error)?;
+    limited.read_to_end(&mut bytes).map_err(map_io_error)?;
     if bytes.len() as u64 > MAX_WORKSPACE_FILE_BYTES {
         return Err(resource_limit());
     }
@@ -162,17 +157,16 @@ fn pattern_matches_path(pattern: &str, path_segments: &[&str]) -> bool {
             .iter()
             .any(|segment| glob_match(pattern_segments[0], segment));
     }
-    (0..path_segments.len())
-        .any(|start| match_segments(&pattern_segments, &path_segments[start..]))
+    (0..path_segments.len()).any(|start| match_segments(&pattern_segments, &path_segments[start..]))
 }
 
 fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
     match pattern.split_first() {
         None => path.is_empty(),
         Some((&"**", rest)) => (0..=path.len()).any(|skip| match_segments(rest, &path[skip..])),
-        Some((first, rest)) => path
-            .split_first()
-            .is_some_and(|(segment, tail)| glob_match(first, segment) && match_segments(rest, tail)),
+        Some((first, rest)) => path.split_first().is_some_and(|(segment, tail)| {
+            glob_match(first, segment) && match_segments(rest, tail)
+        }),
     }
 }
 
@@ -208,10 +202,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     pattern_index == pattern.len()
 }
 
-fn open_checked(
-    root: &Path,
-    normalized: &str,
-) -> Result<(File, Metadata), PluginError> {
+fn open_checked(root: &Path, normalized: &str) -> Result<(File, Metadata), PluginError> {
     let mut current = root.to_path_buf();
     let segments: Vec<&str> = normalized.split('/').collect();
     let mut target_metadata = None;
@@ -330,8 +321,14 @@ impl WorkspaceReadPort for AppWorkspaceReadPort {
                 agent::AgentError::Cancelled => PluginError::new(PluginErrorCode::Cancelled),
                 _ => PluginError::new(PluginErrorCode::CapabilityUnavailable),
             })?;
-            let chunk =
-                read_workspace_text_checked(&root, &protected_canvases, &[], &path, offset, max_bytes)?;
+            let chunk = read_workspace_text_checked(
+                &root,
+                &protected_canvases,
+                &[],
+                &path,
+                offset,
+                max_bytes,
+            )?;
             call.check()?;
             Ok(chunk)
         })
@@ -448,15 +445,8 @@ mod tests {
         let root = temp.path();
         write_file(root, "canvases/main/canvas.json", b"{}");
         let protected = HashSet::from(["canvases/main/canvas.json".to_owned()]);
-        let error = read(
-            root,
-            &protected,
-            &[],
-            "canvases/main/canvas.json",
-            0,
-            1024,
-        )
-        .expect_err("protected canvas");
+        let error = read(root, &protected, &[], "canvases/main/canvas.json", 0, 1024)
+            .expect_err("protected canvas");
         assert_eq!(error.code(), PluginErrorCode::PermissionDenied);
     }
 
@@ -471,7 +461,11 @@ mod tests {
                 read(root, &empty, &[], "notes.txt", 0, max_bytes).expect_err("chunk limit");
             assert_eq!(error.code(), PluginErrorCode::InvalidInput);
         }
-        write_file(root, "large.txt", &vec![b'a'; MAX_WORKSPACE_FILE_BYTES as usize + 1]);
+        write_file(
+            root,
+            "large.txt",
+            &vec![b'a'; MAX_WORKSPACE_FILE_BYTES as usize + 1],
+        );
         let error = read(root, &empty, &[], "large.txt", 0, 1024).expect_err("oversized");
         assert_eq!(error.code(), PluginErrorCode::ResourceLimit);
     }

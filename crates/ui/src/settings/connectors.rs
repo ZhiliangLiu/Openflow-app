@@ -20,8 +20,8 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, ColumnWidth, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, Field, FieldRow, FormActions, FormSection, InlineAlert, InputField,
-    SectionHeader, SelectField, SimpleTable, StatusBadge, StatusTone, Surface,
-    SwitchField, TableColumn, TableRow, TextareaField, action_button, typography,
+    SectionHeader, SelectField, SimpleTable, StatusBadge, StatusTone, Surface, SwitchField,
+    TableColumn, TableRow, TextareaField, action_button, typography,
 };
 use crate::format;
 use crate::i18n::{localize_count, localize_error};
@@ -187,9 +187,7 @@ fn import_entry_is_valid(object: &Map<String, Value>, outer_name: Option<&str>) 
             let name = outer_name.or_else(|| object.get("name").and_then(Value::as_str));
             name.is_some_and(|name| {
                 let name = name.trim();
-                !name.is_empty()
-                    && name.chars().count() <= MAX_NAME_LENGTH
-                    && !name.contains('\0')
+                !name.is_empty() && name.chars().count() <= MAX_NAME_LENGTH && !name.contains('\0')
             })
         }
         Some(ImportEntryTag::Missing) | None => false,
@@ -204,12 +202,10 @@ fn import_json_error(source: &str) -> Option<SharedString> {
     if trimmed.is_empty() {
         return Some(t!("connectors.mcp.empty_import").into_owned().into());
     }
-    let format_error = || -> SharedString {
-        t!("connectors.mcp.error_import_format").into_owned().into()
-    };
-    let count_error = || -> SharedString {
-        t!("connectors.mcp.error_import_count").into_owned().into()
-    };
+    let format_error =
+        || -> SharedString { t!("connectors.mcp.error_import_format").into_owned().into() };
+    let count_error =
+        || -> SharedString { t!("connectors.mcp.error_import_count").into_owned().into() };
     match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::Object(object)) => {
             if let Some(servers) = object.get("mcpServers") {
@@ -278,13 +274,11 @@ fn parse_fetch_max_chars(value: &str) -> Option<usize> {
 }
 
 fn search_max_results_error(value: &str) -> Option<SharedString> {
-    parse_search_max_results(value)
-        .is_none()
-        .then(|| {
-            t!("connectors.web_search.error_max_results")
-                .into_owned()
-                .into()
-        })
+    parse_search_max_results(value).is_none().then(|| {
+        t!("connectors.web_search.error_max_results")
+            .into_owned()
+            .into()
+    })
 }
 
 fn timeout_error(value: &str) -> Option<SharedString> {
@@ -294,13 +288,11 @@ fn timeout_error(value: &str) -> Option<SharedString> {
 }
 
 fn fetch_max_chars_error(value: &str) -> Option<SharedString> {
-    parse_fetch_max_chars(value)
-        .is_none()
-        .then(|| {
-            t!("connectors.web_fetch.error_max_chars")
-                .into_owned()
-                .into()
-        })
+    parse_fetch_max_chars(value).is_none().then(|| {
+        t!("connectors.web_fetch.error_max_chars")
+            .into_owned()
+            .into()
+    })
 }
 
 fn browser_path_error(path: &str) -> Option<SharedString> {
@@ -395,10 +387,7 @@ fn parsed_dirty<T: std::str::FromStr + PartialEq>(current: &str, saved: T) -> bo
         .is_none_or(|value| value != saved)
 }
 
-fn server_configuration_changed(
-    previous: &app::McpServerView,
-    next: &app::McpServerView,
-) -> bool {
+fn server_configuration_changed(previous: &app::McpServerView, next: &app::McpServerView) -> bool {
     previous.name != next.name
         || previous.enabled != next.enabled
         || previous.transport != next.transport
@@ -411,10 +400,7 @@ fn server_configuration_changed(
         || previous.headers != next.headers
 }
 
-fn stale_server_ids(
-    previous: &[app::McpServerView],
-    next: &[app::McpServerView],
-) -> Vec<String> {
+fn stale_server_ids(previous: &[app::McpServerView], next: &[app::McpServerView]) -> Vec<String> {
     let mut ids = Vec::new();
     for server in next {
         let Some(previous) = previous.iter().find(|previous| previous.id == server.id) else {
@@ -848,13 +834,13 @@ impl Render for AddConnectorDialog {
                                     .h(height),
                             )),
                         )
-                        .child(
-                            Field::new(t!("connectors.mcp.working_directory")).child(
-                                code_input(InputField::new(&self.cwd).aria_label(
+                        .child(Field::new(t!("connectors.mcp.working_directory")).child(
+                            code_input(
+                                InputField::new(&self.cwd).aria_label(
                                     t!("connectors.mcp.working_directory").into_owned(),
-                                )),
+                                ),
                             ),
-                        )
+                        ))
                         .child(
                             Field::new(t!("connectors.mcp.environment")).child(code_textarea(
                                 TextareaField::new(&self.env)
@@ -989,8 +975,7 @@ impl ConnectorsPage {
             cx.subscribe(&search_max, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if page.search_max_error.is_some() {
-                        page.search_max_error =
-                            search_max_results_error(&input.read(cx).value());
+                        page.search_max_error = search_max_results_error(&input.read(cx).value());
                     }
                     cx.notify();
                 }
@@ -1231,7 +1216,11 @@ impl ConnectorsPage {
             None => return,
         };
         for host_id in stale {
-            if self.test_error.as_ref().is_some_and(|(id, _)| id == &host_id) {
+            if self
+                .test_error
+                .as_ref()
+                .is_some_and(|(id, _)| id == &host_id)
+            {
                 self.test_error = None;
             }
             if self
@@ -1576,13 +1565,9 @@ impl ConnectorsPage {
                             .items_start()
                             .gap(theme.style.space.control_gap)
                             .when(!target.is_empty(), |row| {
-                                row.child(
-                                    div().flex_1().min_w_0().child(
-                                        read_only_value(target, cx)
-                                            .min_w_0()
-                                            .whitespace_normal(),
-                                    ),
-                                )
+                                row.child(div().flex_1().min_w_0().child(
+                                    read_only_value(target, cx).min_w_0().whitespace_normal(),
+                                ))
                             })
                             .when_some(test_success, |row, message| {
                                 row.child(
@@ -1840,9 +1825,7 @@ impl Render for ConnectorsPage {
                                     div().flex_1().min_w_0().child(
                                         InputField::new(&self.browser_path)
                                             .invalid(self.browser_error.is_some())
-                                            .aria_label(
-                                                t!("connectors.browser.path").into_owned(),
-                                            ),
+                                            .aria_label(t!("connectors.browser.path").into_owned()),
                                     ),
                                 )
                                 .child(
@@ -1882,12 +1865,13 @@ impl Render for ConnectorsPage {
                                     browser_changed && !busy,
                                     cx,
                                 )
-                                    .when_some(
-                                        save_action_tooltip(browser_changed, busy),
-                                        |button, tooltip| button.tooltip(tooltip),
-                                    )
-                                    .label(t!("doc.action.save"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                .when_some(
+                                    save_action_tooltip(browser_changed, busy),
+                                    |button, tooltip| button.tooltip(tooltip),
+                                )
+                                .label(t!("doc.action.save"))
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         let path =
                                             this.browser_path.read(cx).value().trim().to_owned();
                                         if let Some(error) = browser_path_error(&path) {
@@ -1911,7 +1895,8 @@ impl Render for ConnectorsPage {
                                             },
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             ),
                         ),
                 )
@@ -2057,9 +2042,8 @@ impl Render for ConnectorsPage {
                                         let max_results_problem = search_max_results_error(
                                             &this.search_max.read(cx).value(),
                                         );
-                                        let timeout_problem = timeout_error(
-                                            &this.search_timeout.read(cx).value(),
-                                        );
+                                        let timeout_problem =
+                                            timeout_error(&this.search_timeout.read(cx).value());
                                         if max_results_problem.is_some()
                                             || timeout_problem.is_some()
                                         {
@@ -2085,9 +2069,9 @@ impl Render for ConnectorsPage {
                                         ) else {
                                             return;
                                         };
-                                        let Some(timeout_ms) = parse_timeout_ms(
-                                            &this.search_timeout.read(cx).value(),
-                                        ) else {
+                                        let Some(timeout_ms) =
+                                            parse_timeout_ms(&this.search_timeout.read(cx).value())
+                                        else {
                                             return;
                                         };
                                         let provider = this.selected_search_provider(cx);
@@ -2207,11 +2191,9 @@ impl Render for ConnectorsPage {
                                         let max_chars_problem = fetch_max_chars_error(
                                             &this.fetch_chars.read(cx).value(),
                                         );
-                                        let timeout_problem = timeout_error(
-                                            &this.fetch_timeout.read(cx).value(),
-                                        );
-                                        if max_chars_problem.is_some()
-                                            || timeout_problem.is_some()
+                                        let timeout_problem =
+                                            timeout_error(&this.fetch_timeout.read(cx).value());
+                                        if max_chars_problem.is_some() || timeout_problem.is_some()
                                         {
                                             let focus_chars = max_chars_problem.is_some();
                                             this.fetch_chars_error = max_chars_problem;
@@ -2235,9 +2217,9 @@ impl Render for ConnectorsPage {
                                         ) else {
                                             return;
                                         };
-                                        let Some(timeout_ms) = parse_timeout_ms(
-                                            &this.fetch_timeout.read(cx).value(),
-                                        ) else {
+                                        let Some(timeout_ms) =
+                                            parse_timeout_ms(&this.fetch_timeout.read(cx).value())
+                                        else {
                                             return;
                                         };
                                         this.apply(
@@ -2508,33 +2490,29 @@ mod tests {
         assert!(import_json_error("[]").is_some());
         assert!(import_json_error(r#"{"command":"npx"}"#).is_some());
         assert!(import_json_error(r#"[{"command":"npx"}]"#).is_some());
+        assert!(import_json_error(r#"{"name":"Project tools","command":"npx"}"#).is_none());
         assert!(
-            import_json_error(r#"{"name":"Project tools","command":"npx"}"#).is_none()
+            import_json_error(r#"{"mcpServers":{"tools":{"command":"npx","args":["-y"]}}}"#)
+                .is_none()
         );
-        assert!(import_json_error(
-            r#"{"mcpServers":{"tools":{"command":"npx","args":["-y"]}}}"#
-        )
-        .is_none());
-        assert!(import_json_error(
-            r#"[{"name":"Project tools","url":"https://example.com/mcp"}]"#
-        )
-        .is_none());
-        assert!(import_json_error(
-            r#"{"type":"sse","url":"https://example.com/sse"}"#
-        )
-        .is_none());
-        assert!(import_json_error(
-            r#"[{"type":"sse","url":"https://example.com/sse"}]"#
-        )
-        .is_none());
-        assert!(import_json_error(
-            r#"{"mcpServers":{"legacy":{"transport":"sse","url":"https://example.com/sse"}}}"#
-        )
-        .is_none());
-        assert!(import_json_error(
-            r#"{"type":"sse","transport":"stdio","name":"tools","command":"npx"}"#
-        )
-        .is_some());
+        assert!(
+            import_json_error(r#"[{"name":"Project tools","url":"https://example.com/mcp"}]"#)
+                .is_none()
+        );
+        assert!(import_json_error(r#"{"type":"sse","url":"https://example.com/sse"}"#).is_none());
+        assert!(import_json_error(r#"[{"type":"sse","url":"https://example.com/sse"}]"#).is_none());
+        assert!(
+            import_json_error(
+                r#"{"mcpServers":{"legacy":{"transport":"sse","url":"https://example.com/sse"}}}"#
+            )
+            .is_none()
+        );
+        assert!(
+            import_json_error(
+                r#"{"type":"sse","transport":"stdio","name":"tools","command":"npx"}"#
+            )
+            .is_some()
+        );
         assert!(import_json_error(r#"{"name":"   ","command":"npx"}"#).is_some());
         assert!(import_json_error(r#"[{"name":"","command":"npx"}]"#).is_some());
         let long_name = format!(
@@ -2858,7 +2836,9 @@ mod tests {
         window.run_until_parked();
         let body = window.update(|window, cx| {
             window.render_frame(cx);
-            window.find((ElementId::from("connectors-add"), "body")).bounds()
+            window
+                .find((ElementId::from("connectors-add"), "body"))
+                .bounds()
         });
         let fields = window.update(|window, cx| {
             window.render_frame(cx);
@@ -2889,7 +2869,9 @@ mod tests {
         window.update(|window, cx| window.render_frame(cx));
         let (body, hint) = window.update(|window, cx| {
             window.render_frame(cx);
-            let body = window.find((ElementId::from("connectors-add"), "body")).bounds();
+            let body = window
+                .find((ElementId::from("connectors-add"), "body"))
+                .bounds();
             let hint = texts(window)
                 .into_iter()
                 .find(|text| text.text() == "Takes effect on the next Assistant turn.")
@@ -2917,7 +2899,9 @@ mod tests {
                 window.find("connectors-add-cancel").bounds().origin,
                 window.find("connectors-add-primary").bounds().origin,
             ];
-            let body = window.find((ElementId::from("connectors-add"), "body")).bounds();
+            let body = window
+                .find((ElementId::from("connectors-add"), "body"))
+                .bounds();
             let import = texts(window)
                 .into_iter()
                 .find(|text| text.text() == "Import MCP JSON")

@@ -35,9 +35,8 @@ const RESERVED_ROOT_SEGMENTS: [&str; 2] = ["legacy", "results"];
 
 pub(crate) fn is_reserved_agent_path(path: &WorkspacePath) -> bool {
     let segments = path.as_str().split('/').collect::<Vec<_>>();
-    let matches_any = |segment: &str, names: &[&str]| {
-        names.iter().any(|name| segment.eq_ignore_ascii_case(name))
-    };
+    let matches_any =
+        |segment: &str, names: &[&str]| names.iter().any(|name| segment.eq_ignore_ascii_case(name));
     path.as_str().is_empty()
         || path.as_str().eq_ignore_ascii_case(CONTINUITY_LEDGER_PATH)
         || matches_any(segments[0], &RESERVED_ROOT_SEGMENTS)

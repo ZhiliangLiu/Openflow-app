@@ -284,8 +284,8 @@ fn log_detail_key_width(style: &StyleTokens) -> Pixels {
 
 fn log_row_height(style: &StyleTokens, text_scale: f32) -> Pixels {
     let row = style.size_metrics(style.default_size).table_row_height * text_scale;
-    let copy_action = style.size_metrics(Size::Small).button_height * text_scale
-        + style.focus_ring_width() * 2.;
+    let copy_action =
+        style.size_metrics(Size::Small).button_height * text_scale + style.focus_ring_width() * 2.;
     row.max(copy_action)
 }
 
@@ -540,13 +540,7 @@ impl TableDelegate for LogsDelegate {
                         Arc::new(self.row_element_id(row_ix)),
                         format!("cell-{col_ix}").into(),
                     );
-                    render_record_cell(
-                        record,
-                        col_ix,
-                        self.expanded == record.id(),
-                        cell_id,
-                        cx,
-                    )
+                    render_record_cell(record, col_ix, self.expanded == record.id(), cell_id, cx)
                 }
                 None => div().into_any_element(),
             },
@@ -591,8 +585,7 @@ impl TableDelegate for LogsDelegate {
                 .and_then(|record| record.spans().get(span))
                 .map(|span| {
                     let key = format!("span.{}", span.name());
-                    let copy_label =
-                        t!("logs.action.copy_named", name = key.clone()).to_string();
+                    let copy_label = t!("logs.action.copy_named", name = key.clone()).to_string();
                     (key, format_span_fields(span.fields()), copy_label)
                 }),
             Some(LogRow::Field { record, field }) => self
@@ -600,8 +593,7 @@ impl TableDelegate for LogsDelegate {
                 .get(record)
                 .and_then(|record| record.fields().get(field))
                 .map(|(key, value)| {
-                    let copy_label =
-                        t!("logs.action.copy_named", name = key.clone()).to_string();
+                    let copy_label = t!("logs.action.copy_named", name = key.clone()).to_string();
                     (key.clone(), value.clone(), copy_label)
                 }),
             Some(LogRow::Record(_)) | None => None,
@@ -653,9 +645,7 @@ impl TableDelegate for LogsDelegate {
                         .confirming(concept(Concept::Copied))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                copy_value.clone(),
-                            ));
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_value.clone()));
                         }),
                     ),
                 )
@@ -888,8 +878,7 @@ fn level_tone(level: logging::Level) -> StatusTone {
 }
 
 fn level_badge(level: logging::Level) -> StatusBadge {
-    StatusBadge::new(level_tone(level), localize_level(level))
-        .variant(StatusBadgeVariant::Soft)
+    StatusBadge::new(level_tone(level), localize_level(level)).variant(StatusBadgeVariant::Soft)
 }
 
 fn format_log_time(time: SystemTime) -> String {
@@ -1538,8 +1527,7 @@ impl LogsDiagnosticsPage {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let search_text = self.search.read(cx).value().trim().to_owned();
-        let filters_active =
-            filters_are_active(self.scope, self.range, self.level, &search_text);
+        let filters_active = filters_are_active(self.scope, self.range, self.level, &search_text);
         let selectors = h_flex()
             .w_full()
             .min_w_0()
@@ -2007,12 +1995,7 @@ impl Render for LogsDiagnosticsPage {
                     {
                         return;
                     }
-                    if !this
-                        .table
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                    {
+                    if !this.table.read(cx).focus_handle(cx).is_focused(window) {
                         return;
                     }
                     let Some(row_ix) = this.table.read(cx).selected_row() else {
@@ -2260,9 +2243,7 @@ mod tests {
                 let row = log_row_height(&style, scale);
                 let action = style.size_metrics(Size::Small).button_height * scale
                     + style.focus_ring_width() * 2.;
-                assert!(
-                    row >= style.size_metrics(style.default_size).table_row_height * scale
-                );
+                assert!(row >= style.size_metrics(style.default_size).table_row_height * scale);
                 assert!(row >= action);
             }
             assert_eq!(
@@ -2274,10 +2255,16 @@ mod tests {
 
     #[test]
     fn empty_states_distinguish_no_data_recent_filtered_and_query_failure() {
-        assert_eq!(empty_state_kind(false, false, false), EmptyStateKind::NoData);
+        assert_eq!(
+            empty_state_kind(false, false, false),
+            EmptyStateKind::NoData
+        );
         assert_eq!(empty_state_kind(false, true, false), EmptyStateKind::NoData);
         assert_eq!(empty_state_kind(true, false, false), EmptyStateKind::Recent);
-        assert_eq!(empty_state_kind(true, true, false), EmptyStateKind::Filtered);
+        assert_eq!(
+            empty_state_kind(true, true, false),
+            EmptyStateKind::Filtered
+        );
         assert_eq!(
             empty_state_kind(false, false, true),
             EmptyStateKind::QueryFailed

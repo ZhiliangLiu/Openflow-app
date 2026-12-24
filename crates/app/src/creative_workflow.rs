@@ -15,9 +15,7 @@ use project_model::{
 };
 use types::CancellationToken;
 use uuid::Uuid;
-use workspace::{
-    Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
-};
+use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
 
 use crate::{AppError, AppHandle, ErrorCode, ProjectEpoch, app_error};
 
@@ -238,9 +236,8 @@ pub fn build_subtitles_with_timing_report<'a>(
                 }]
             });
         for (start, end, line) in timed_lines(&beats, source_duration) {
-            let in_film = |at: u64| {
-                clip_film_start.saturating_add(at.saturating_sub(clip.trim_start_ms))
-            };
+            let in_film =
+                |at: u64| clip_film_start.saturating_add(at.saturating_sub(clip.trim_start_ms));
             let start_ms = in_film(start).max(measured_until);
             let end_ms = in_film(end.min(window_end));
             if start_ms < end_ms {
@@ -291,9 +288,7 @@ pub fn standalone_dialogue_text(prompt: &str) -> Option<String> {
     let mut rest = prompt;
     while let Some((before, reference)) = rest.split_once("@{") {
         spoken.push_str(before);
-        rest = reference
-            .split_once('}')
-            .map_or("", |(_, after)| after);
+        rest = reference.split_once('}').map_or("", |(_, after)| after);
     }
     spoken.push_str(rest);
     subtitle_line(&spoken)
@@ -615,8 +610,10 @@ impl AppHandle {
 
     async fn film_renderer(&self) -> Option<FfmpegRenderer> {
         let settings = self.settings().await.ok();
-        crate::media_generation::resolve_ffmpeg_tools(settings.as_ref().map(crate::Settings::values))
-            .map(|tools| FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe))
+        crate::media_generation::resolve_ffmpeg_tools(
+            settings.as_ref().map(crate::Settings::values),
+        )
+        .map(|tools| FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe))
     }
 
     pub fn film_subtitles(
@@ -749,13 +746,12 @@ impl AppHandle {
         }
         let mut suffix = 1u32;
         loop {
-            let final_relative =
-                assemble_film_output_relative_path_with_suffix(
-                    &project_name,
-                    &timestamp,
-                    suffix,
-                    "mp4",
-                );
+            let final_relative = assemble_film_output_relative_path_with_suffix(
+                &project_name,
+                &timestamp,
+                suffix,
+                "mp4",
+            );
             let final_workspace_path = match WorkspacePath::parse(&final_relative) {
                 Ok(path) => path,
                 Err(error) => {
@@ -763,8 +759,7 @@ impl AppHandle {
                     return Err(error.into());
                 }
             };
-            if let Err(error) =
-                validate_project_output_path(&root_path, Path::new(&final_relative))
+            if let Err(error) = validate_project_output_path(&root_path, Path::new(&final_relative))
             {
                 discard_render_temp(&workspace, &temp_relative).await;
                 return Err(error);
@@ -912,8 +907,7 @@ impl AppHandle {
                         let probe = self
                             .on_runtime(async move {
                                 tokio::task::spawn_blocking(move || {
-                                    let renderer =
-                                        FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
+                                    let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
                                     resolve_segment_durations(
                                         Some(&renderer),
                                         segments,
@@ -1316,12 +1310,7 @@ fn film_preview_evictions(
     protected: Option<&str>,
 ) -> Vec<String> {
     let mut ordered = entries.to_vec();
-    ordered.sort_by(|left, right| {
-        right
-            .1
-            .cmp(&left.1)
-            .then_with(|| left.0.cmp(&right.0))
-    });
+    ordered.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     ordered
         .into_iter()
         .skip(keep)
@@ -1643,14 +1632,16 @@ mod tests {
             clips: clips
                 .iter()
                 .enumerate()
-                .map(|(order, (node, duration, trim_start_ms, trim_end_ms))| FilmClip {
-                    order,
-                    node_id: (*node).to_owned(),
-                    duration_ms: Some(*duration),
-                    trim_start_ms: *trim_start_ms,
-                    trim_end_ms: *trim_end_ms,
-                    ..Default::default()
-                })
+                .map(
+                    |(order, (node, duration, trim_start_ms, trim_end_ms))| FilmClip {
+                        order,
+                        node_id: (*node).to_owned(),
+                        duration_ms: Some(*duration),
+                        trim_start_ms: *trim_start_ms,
+                        trim_end_ms: *trim_end_ms,
+                        ..Default::default()
+                    },
+                )
                 .collect(),
             missing_video: Vec::new(),
             total_duration_ms: 0,
@@ -1692,7 +1683,10 @@ mod tests {
             ("台词：无；环境音：雨声", vec![]),
             ("Dialogue: none", vec![]),
             ("陈浩：别走了；林月：好。", vec!["别走了", "好。"]),
-            ("陈浩：“别走了；留下来。”；音乐：渐弱", vec!["别走了；留下来。"]),
+            (
+                "陈浩：“别走了；留下来。”；音乐：渐弱",
+                vec!["别走了；留下来。"],
+            ),
             ("陈浩：（低声；犹豫）别走；远处钟声", vec!["别走"]),
             ("列车远去声", vec![]),
         ] {
@@ -1716,9 +1710,7 @@ mod tests {
              2\n00:00:01,111 --> 00:00:05,000\nNot yet\n\n\
              3\n00:00:05,000 --> 00:00:07,000\nIs this all?\n"
         );
-        assert!(
-            build_srt_from_timeline_and_storyboard(&timeline, &[], |_| None).is_empty()
-        );
+        assert!(build_srt_from_timeline_and_storyboard(&timeline, &[], |_| None).is_empty());
     }
 
     fn dialogue_clip(
@@ -1760,10 +1752,7 @@ mod tests {
         let voice = dialogue_clip("voice.wav", 5000, Some(3000), "别走了");
         let measured =
             build_subtitles_with_timing_report(&timeline, &[voice], &[STORYBOARD], |_| None);
-        assert_eq!(
-            measured.srt,
-            "1\n00:00:05,000 --> 00:00:06,000\n别走了\n"
-        );
+        assert_eq!(measured.srt, "1\n00:00:05,000 --> 00:00:06,000\n别走了\n");
         assert_eq!(measured.timing_source, SubtitleTimingSource::MeasuredAudio);
         let unmeasured = dialogue_clip("voice.wav", 0, None, "别走了");
         let estimated =
@@ -1779,7 +1768,10 @@ mod tests {
     #[test]
     fn standalone_dialogue_text_keeps_only_what_is_spoken() {
         for (prompt, expected) in [
-            ("Low voice. <d>[Chinese] 走吧</d> <d>别回头</d>", Some("走吧 别回头")),
+            (
+                "Low voice. <d>[Chinese] 走吧</d> <d>别回头</d>",
+                Some("走吧 别回头"),
+            ),
             ("@{linyue} 站台已经\n空了。", Some("站台已经 空了。")),
             ("  @{linyue} ", None),
         ] {
@@ -1873,13 +1865,9 @@ mod tests {
     fn unknown_audio_duration_requires_a_probe() {
         let mut tracks = FilmAudioTracks::default();
         tracks.dialogue = vec![dialogue_clip("voice.wav", 0, None, "")];
-        let error = resolve_audio_durations(
-            None,
-            Path::new("."),
-            &mut tracks,
-            &CancellationToken::new(),
-        )
-        .expect_err("missing renderer");
+        let error =
+            resolve_audio_durations(None, Path::new("."), &mut tracks, &CancellationToken::new())
+                .expect_err("missing renderer");
         assert_eq!(error.code().as_str(), "media.capability_unavailable");
         tracks.dialogue[0].duration_ms = Some(900);
         assert!(
@@ -1985,12 +1973,7 @@ mod tests {
         );
         assert_ne!(
             base,
-            film_preview_cache_key(
-                1280,
-                720,
-                24,
-                &[first.clone(), second.clone()]
-            )
+            film_preview_cache_key(1280, 720, 24, &[first.clone(), second.clone()])
         );
         assert_ne!(
             base,
@@ -2104,9 +2087,7 @@ mod tests {
         assert_eq!(preview.clip_starts_ms, vec![0, 1200, 2000]);
         assert_eq!(preview.total_ms, 2040);
         assert_eq!(
-            *reported
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
+            *reported.lock().unwrap_or_else(|error| error.into_inner()),
             vec![1.0]
         );
     }
@@ -2141,17 +2122,12 @@ mod tests {
                 .unwrap_or_else(|error| error.into_inner())
                 .push(fraction);
         });
-        let preview = cached_film_preview_without_markers(
-            PathBuf::from("cached.mp4"),
-            4_200,
-            &progress,
-        );
+        let preview =
+            cached_film_preview_without_markers(PathBuf::from("cached.mp4"), 4_200, &progress);
         assert!(preview.clip_starts_ms.is_empty());
         assert_eq!(preview.total_ms, 4_200);
         assert_eq!(
-            *reported
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
+            *reported.lock().unwrap_or_else(|error| error.into_inner()),
             vec![1.0]
         );
     }

@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use app::{
-    ApprovalRequest, SemanticSnapshot, TaskSnapshot, TaskState, TaskType,
-};
+use app::{ApprovalRequest, SemanticSnapshot, TaskSnapshot, TaskState, TaskType};
 use chrono::Timelike;
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::assets::IconName;
@@ -29,7 +27,7 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::task_center::{
     SOURCE_SEPARATOR, generation_task_action, task_failure_reason, task_generation_title,
-    task_identity_title, task_phase_label, task_project_directory, task_progress_percent,
+    task_identity_title, task_phase_label, task_progress_percent, task_project_directory,
     task_result_unknown_accepted, task_result_unknown_detail, task_source_detail,
     task_source_label, task_state_label, task_type_label_for_name,
 };
@@ -147,10 +145,7 @@ enum StartBlock {
 enum ActivityAction {
     Retry(app::TaskId),
     Open(Option<PathBuf>),
-    GenerationTask {
-        id: app::TaskId,
-        accepted: bool,
-    },
+    GenerationTask { id: app::TaskId, accepted: bool },
 }
 
 #[derive(Clone)]
@@ -2369,8 +2364,8 @@ impl HomeView {
                             let tone = task_tone(task.state());
                             let state_label = task_state_label(task.state(), queue_position);
                             let phase = task_phase_label(&task, &title, &state_label);
-                            let source =
-                                task_source_detail(&task, &title).filter(|source| !source.is_empty());
+                            let source = task_source_detail(&task, &title)
+                                .filter(|source| !source.is_empty());
                             let percent = task_progress_percent(task.state(), task.progress());
                             let mut status_parts = vec![state_label.clone()];
                             if let Some(phase) = phase.as_ref() {
@@ -2397,17 +2392,17 @@ impl HomeView {
                                 .hide_label()
                                 .trailing(
                                     IconButton::new(
-                                        ElementId::Name(
-                                            format!("home-task-cancel-{id}").into(),
-                                        ),
+                                        ElementId::Name(format!("home-task-cancel-{id}").into()),
                                         concept(Concept::Close),
                                         cancel_label,
                                     )
                                     .with_size(Size::Small)
                                     .disabled(requesting_cancel)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cancel_task(cancel_id.clone(), cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.cancel_task(cancel_id.clone(), cx);
+                                        },
+                                    )),
                                 )
                                 .child(
                                     v_flex()
@@ -2529,7 +2524,7 @@ impl HomeView {
                                                         .flex_shrink_0()
                                                         .text_color(theme.colors.text.muted)
                                                         .child(format::percentage(
-                                                            percent.round() as u32,
+                                                            percent.round() as u32
                                                         )),
                                                     ),
                                             )
@@ -2773,11 +2768,7 @@ impl HomeView {
                             let target = target.clone();
                             let target_node = target_node.clone();
                             move |this, _, _, cx| {
-                                this.open_activity_target(
-                                    target.clone(),
-                                    target_node.clone(),
-                                    cx,
-                                );
+                                this.open_activity_target(target.clone(), target_node.clone(), cx);
                             }
                         }));
                     }
@@ -2816,7 +2807,10 @@ impl HomeView {
                                 )),
                             );
                         }
-                        Some(ActivityAction::GenerationTask { id: task_id, accepted }) => {
+                        Some(ActivityAction::GenerationTask {
+                            id: task_id,
+                            accepted,
+                        }) => {
                             let resuming = resuming_tasks.contains(&task_id);
                             let dismissing = dismissing_tasks.contains(&task_id);
                             let check_label = if resuming {
@@ -2847,18 +2841,16 @@ impl HomeView {
                                             )
                                             .ghost()
                                             .label(check_label)
-                                            .tooltip(
-                                                t!("tasks.tooltip.check_again").into_owned(),
-                                            )
-                                            .on_click(cx.listener(
-                                                move |this, _, window, cx| {
+                                            .tooltip(t!("tasks.tooltip.check_again").into_owned())
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
                                                     this.resume_generation_task(
                                                         check_id.clone(),
                                                         window,
                                                         cx,
                                                     );
-                                                },
-                                            )),
+                                                }),
+                                            ),
                                         )
                                     })
                                     .child(
@@ -2873,13 +2865,15 @@ impl HomeView {
                                         .ghost()
                                         .label(dismiss_label)
                                         .tooltip(t!("tasks.tooltip.dismiss").into_owned())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.dismiss_generation_task(
-                                                dismiss_id.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.dismiss_generation_task(
+                                                    dismiss_id.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
                                     ),
                             );
                         }
@@ -2924,11 +2918,7 @@ fn compact_recent_item_width(
         .unwrap_or(fallback)
 }
 
-fn recent_grid_columns(
-    available: Option<Pixels>,
-    gutter: Pixels,
-    min_card_width: Pixels,
-) -> u16 {
+fn recent_grid_columns(available: Option<Pixels>, gutter: Pixels, min_card_width: Pixels) -> u16 {
     let Some(width) = available else {
         return 2;
     };
@@ -3157,12 +3147,10 @@ fn task_activity(task: &TaskSnapshot, project_directory: Option<PathBuf>) -> Opt
         TaskState::Failed(_) | TaskState::Interrupted if task.retryable() => {
             Some(ActivityAction::Retry(task.id().clone()))
         }
-        TaskState::ResultUnknown(_) if generation_action => {
-            Some(ActivityAction::GenerationTask {
-                id: task.id().clone(),
-                accepted: task_result_unknown_accepted(task.state()),
-            })
-        }
+        TaskState::ResultUnknown(_) if generation_action => Some(ActivityAction::GenerationTask {
+            id: task.id().clone(),
+            accepted: task_result_unknown_accepted(task.state()),
+        }),
         TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_) => {
             Some(ActivityAction::Open(project_directory.clone()))
         }
@@ -3438,10 +3426,7 @@ mod tests {
             recent_grid_columns(Some(px(4000.)), gutter, min_card_width),
             4
         );
-        assert_eq!(
-            recent_grid_columns(Some(px(1.)), gutter, min_card_width),
-            1
-        );
+        assert_eq!(recent_grid_columns(Some(px(1.)), gutter, min_card_width), 1);
     }
 
     #[test]
@@ -3772,8 +3757,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn home_activity_populated_and_filtered_empty_states(cx: &mut TestAppContext) {
-        let _locale_guard =
-            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3915,8 +3899,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn home_generation_task_row_requests_opening_the_node(cx: &mut TestAppContext) {
-        let _locale_guard =
-            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3968,11 +3951,7 @@ mod tests {
                     .try_find(format!("home-activity-dismiss-{}", unaccepted.id()))
                     .is_some()
             );
-            window.click_at(
-                accepted_id.clone(),
-                gpui_kit::point(px(6.), px(6.)),
-                cx,
-            );
+            window.click_at(accepted_id.clone(), gpui_kit::point(px(6.), px(6.)), cx);
             window.render_frame(cx);
             let state = view.read(cx).app_state.read(cx);
             let pending = state
@@ -4199,9 +4178,12 @@ mod tests {
             HomeView::new(app_state, prefs, window, cx)
         });
         window.simulate_resize(size(px(1280.), px(800.)));
-        wait_until(&runtime, &mut window, "home recent projects loaded", |window| {
-            window.update(|_, cx| view.read(cx).app_state.read(cx).projects().len() == 2)
-        });
+        wait_until(
+            &runtime,
+            &mut window,
+            "home recent projects loaded",
+            |window| window.update(|_, cx| view.read(cx).app_state.read(cx).projects().len() == 2),
+        );
         for _ in 0..4 {
             window.update(|window, cx| window.render_frame(cx));
             window.run_until_parked();
@@ -4221,8 +4203,16 @@ mod tests {
             cards.sort_by_key(|bounds| bounds.left());
             let layout = cx.global::<AppTheme>().style.layout;
             let min_card_width = layout.reading_width * (1. / 3.);
-            assert_close(cards[0].size.width, cards[1].size.width, "regular card width");
-            assert_close(cards[0].size.height, cards[1].size.height, "regular card height");
+            assert_close(
+                cards[0].size.width,
+                cards[1].size.width,
+                "regular card width",
+            );
+            assert_close(
+                cards[0].size.height,
+                cards[1].size.height,
+                "regular card height",
+            );
             assert_close(cards[0].top(), cards[1].top(), "regular card top");
             assert_close(cards[0].bottom(), cards[1].bottom(), "regular card bottom");
             assert!(cards[0].size.width >= min_card_width);
@@ -4250,8 +4240,16 @@ mod tests {
             cards.sort_by_key(|bounds| bounds.left());
             let style = cx.global::<AppTheme>().style.clone();
             let min_card_width = style.layout.reading_width * (1. / 3.);
-            assert_close(cards[0].size.width, cards[1].size.width, "compact card width");
-            assert_close(cards[0].size.height, cards[1].size.height, "compact card height");
+            assert_close(
+                cards[0].size.width,
+                cards[1].size.width,
+                "compact card width",
+            );
+            assert_close(
+                cards[0].size.height,
+                cards[1].size.height,
+                "compact card height",
+            );
             assert_close(cards[0].top(), cards[1].top(), "compact card top");
             assert_close(cards[0].bottom(), cards[1].bottom(), "compact card bottom");
             assert!(cards[0].size.width >= min_card_width);

@@ -7,10 +7,9 @@ use sha2::{Digest, Sha256};
 use crate::contracts::ContextBudget;
 use crate::extensions::{
     ContextPositionV15, InsertPositionV15, InsertRoleV15, MessageOriginV15,
-    ModelParameterDescriptorV15, ModelParameterKindV15, ModelParameterValueV15,
-    ParameterValueV15, PluginRequestHookMeta, RequestEditV15, RequestExtensionV15,
-    RequestMessageInfoV15, RequestOverlayV15, RequestRoleV15, RequestToolInfoV15,
-    RequestToolSetV15,
+    ModelParameterDescriptorV15, ModelParameterKindV15, ModelParameterValueV15, ParameterValueV15,
+    PluginRequestHookMeta, RequestEditV15, RequestExtensionV15, RequestMessageInfoV15,
+    RequestOverlayV15, RequestRoleV15, RequestToolInfoV15, RequestToolSetV15,
 };
 use crate::plugin_audit::{AuditInsertedMessage, AuditOverlayEdit};
 
@@ -378,10 +377,7 @@ fn default_block_origin(role: RequestRoleV15, block: &providers::MessageBlock) -
 }
 
 impl RequestView {
-    pub(crate) fn new(
-        messages: Vec<ViewMessage>,
-        tools: Vec<providers::ToolDefinition>,
-    ) -> Self {
+    pub(crate) fn new(messages: Vec<ViewMessage>, tools: Vec<providers::ToolDefinition>) -> Self {
         Self {
             messages,
             tools,
@@ -609,7 +605,6 @@ fn project_view_message(message: &ViewMessage) -> providers::Message {
     }
 }
 
-
 fn find_message_index(messages: &[ViewMessage], id: &str) -> Option<usize> {
     messages.iter().position(|message| message.id == id)
 }
@@ -723,7 +718,9 @@ fn apply_replace_text(
             message
                 .blocks
                 .retain(|block| !matches!(&block.origin, BlockOrigin::AssistantText));
-            let index = first.unwrap_or(message.blocks.len()).min(message.blocks.len());
+            let index = first
+                .unwrap_or(message.blocks.len())
+                .min(message.blocks.len());
             message.blocks.insert(
                 index,
                 ViewBlock {
@@ -735,9 +732,8 @@ fn apply_replace_text(
         }
         RequestRoleV15::Tool => {
             for block in &mut message.blocks {
-                if let providers::MessageBlock::ToolResult {
-                    text: existing, ..
-                } = &mut block.content
+                if let providers::MessageBlock::ToolResult { text: existing, .. } =
+                    &mut block.content
                 {
                     *existing = text.to_owned();
                 }
@@ -814,9 +810,8 @@ fn apply_append_text(
         }
         RequestRoleV15::Tool => {
             for block in &mut message.blocks {
-                if let providers::MessageBlock::ToolResult {
-                    text: existing, ..
-                } = &mut block.content
+                if let providers::MessageBlock::ToolResult { text: existing, .. } =
+                    &mut block.content
                 {
                     existing.push('\n');
                     existing.push_str(text);
@@ -1087,16 +1082,13 @@ fn execute_overlay(
                         return Err(OverlayError::invalid("unknown_tool_name"));
                     }
                 }
-                working
-                    .tools
-                    .retain(|tool| requested.contains(&tool.name));
+                working.tools.retain(|tool| requested.contains(&tool.name));
             }
         }
     }
 
     Ok((audit_edits, inserted_audit))
 }
-
 
 fn flush_missing_results(
     output: &mut Vec<ViewMessage>,
@@ -1257,9 +1249,7 @@ fn validate_tool_adjacency(messages: &[ViewMessage]) -> Result<(), OverlayError>
                                 }
                             }
                             _ => {
-                                return Err(OverlayError::invalid(
-                                    "invalid_tool_message_block",
-                                ));
+                                return Err(OverlayError::invalid("invalid_tool_message_block"));
                             }
                         }
                     }
@@ -1298,11 +1288,9 @@ fn validate_view_invariants(view: &RequestView) -> Result<(), OverlayError> {
         Some(_) => return Err(OverlayError::invalid("first_message_not_user")),
         None => return Err(OverlayError::invalid("no_user_message")),
     }
-    if !view
-        .messages
-        .iter()
-        .any(|message| message.role == RequestRoleV15::User && message_has_non_empty_user_content(message))
-    {
+    if !view.messages.iter().any(|message| {
+        message.role == RequestRoleV15::User && message_has_non_empty_user_content(message)
+    }) {
         return Err(OverlayError::invalid("no_user_message"));
     }
     validate_tool_adjacency(&view.messages)
@@ -1406,7 +1394,6 @@ pub(crate) fn repair_and_validate_request_view(
     Ok(repairs)
 }
 
-
 fn validate_and_apply_contexts(
     working: &mut RequestView,
     meta: &PluginRequestHookMeta,
@@ -1501,11 +1488,7 @@ fn validate_and_apply_contexts(
             }
             ContextPositionV15::PreMessages | ContextPositionV15::PostMessages => {
                 let view_id = format!("ctx:{}:{}:{}", meta.plugin.id, build, index);
-                let wrapped = render_plugin_context(
-                    &meta.plugin.id,
-                    &context.label,
-                    &context.text,
-                );
+                let wrapped = render_plugin_context(&meta.plugin.id, &context.label, &context.text);
                 let message = ViewMessage {
                     id: view_id,
                     role: RequestRoleV15::Context,
@@ -1594,19 +1577,15 @@ pub(crate) fn apply_plugin_extension(
             let mut repairs = Vec::new();
             let (edits, inserted_ids) =
                 execute_overlay(&mut working, meta, overlay, build, &mut repairs)?;
-            let structural_repairs =
-                repair_and_validate_request_view(view, &mut working, compat)?;
+            let structural_repairs = repair_and_validate_request_view(view, &mut working, compat)?;
             repairs.extend(structural_repairs);
             overlay_audit.applied = true;
             overlay_audit.edits = edits;
             overlay_audit.inserted_ids = inserted_ids;
             overlay_audit.drop_tool_messages = overlay.drop_tool_messages;
             overlay_audit.repairs = repairs;
-            overlay_audit.tools_after = working
-                .tools
-                .iter()
-                .map(|tool| tool.name.clone())
-                .collect();
+            overlay_audit.tools_after =
+                working.tools.iter().map(|tool| tool.name.clone()).collect();
             overlay_audit.effective_sha256 =
                 Some(serialize_request_snapshot(&working, system, &Value::Null).sha256);
         }
@@ -1620,7 +1599,6 @@ pub(crate) fn apply_plugin_extension(
         overlay_audit,
     })
 }
-
 
 pub(crate) fn parameter_value_to_json(value: &ParameterValueV15) -> Value {
     match value {
@@ -1716,9 +1694,7 @@ pub(crate) fn validate_plugin_parameters(
         let descriptor = descriptors
             .iter()
             .find(|descriptor| descriptor.id == parameter.id)
-            .ok_or_else(|| {
-                ParamError::invalid(format!("unknown_parameter:{}", parameter.id))
-            })?;
+            .ok_or_else(|| ParamError::invalid(format!("unknown_parameter:{}", parameter.id)))?;
         validate_parameter_value(descriptor, &parameter.value)?;
     }
     Ok(())
@@ -1730,9 +1706,7 @@ struct ParameterSubmission {
     requested_json: Value,
 }
 
-fn descriptor_default_value(
-    descriptor: &ModelParameterDescriptorV15,
-) -> Option<ParameterValueV15> {
+fn descriptor_default_value(descriptor: &ModelParameterDescriptorV15) -> Option<ParameterValueV15> {
     let value = descriptor.default.as_ref()?;
     validate_parameter_value(descriptor, value).ok()?;
     Some(value.clone())
@@ -1856,9 +1830,7 @@ pub(crate) fn apply_model_parameters(
                 .unwrap_or(Value::Null);
             (value, false, override_reason)
         } else if submission.id == PARAM_MAX_OUTPUT_TOKENS {
-            let value = effective_max_output
-                .map(Value::from)
-                .unwrap_or(Value::Null);
+            let value = effective_max_output.map(Value::from).unwrap_or(Value::Null);
             let clamped = applied && max_output_clamped;
             let reason = if applied {
                 if clamped {
@@ -1893,7 +1865,6 @@ pub(crate) fn apply_model_parameters(
         audits,
     })
 }
-
 
 fn media_reference(input: &providers::MediaInput) -> Value {
     let source = match &input.source {
@@ -2013,10 +1984,8 @@ pub(crate) fn serialize_request_snapshot<P: SnapshotParameters + ?Sized>(
     system: Option<&str>,
     parameters: &P,
 ) -> RequestSnapshot {
-    let effective_system = append_system_suffixes(
-        system.map(ToOwned::to_owned),
-        &view.system_suffixes,
-    );
+    let effective_system =
+        append_system_suffixes(system.map(ToOwned::to_owned), &view.system_suffixes);
     let messages = view
         .pre_messages
         .iter()
@@ -2268,10 +2237,7 @@ mod tests {
     fn metadata_uses_visible_text_and_tool_names_only() {
         let view = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 assistant_message(
                     "a1",
                     vec![
@@ -2398,15 +2364,9 @@ mod tests {
                 text: "new result".to_owned(),
             }),
         ])));
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("overlay applies");
+        let outcome =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+                .expect("overlay applies");
         assert!(outcome.overlay_audit.applied);
 
         let user_blocks = &view.messages[0].blocks;
@@ -2431,10 +2391,7 @@ mod tests {
             user_blocks[0].content,
             providers::MessageBlock::text("attachment")
         );
-        assert_eq!(
-            user_blocks[1].content,
-            providers::MessageBlock::text("new")
-        );
+        assert_eq!(user_blocks[1].content, providers::MessageBlock::text("new"));
         assert_eq!(
             user_blocks[2].content,
             providers::MessageBlock::text("mention")
@@ -2459,21 +2416,25 @@ mod tests {
             assistant_blocks[1].content,
             providers::MessageBlock::text("new answer")
         );
-        assert_eq!(assistant_blocks[2].content, providers::MessageBlock::image(image.clone()));
+        assert_eq!(
+            assistant_blocks[2].content,
+            providers::MessageBlock::image(image.clone())
+        );
         assert_eq!(assistant_blocks[3].origin, BlockOrigin::AssistantToolCall);
 
         let tool_block = &view.messages[2].blocks[0];
         assert_eq!(
             tool_block.content,
-            providers::MessageBlock::tool_result(
-                "c1",
-                "new result",
-                vec![image],
-                true,
-            )
+            providers::MessageBlock::tool_result("c1", "new result", vec![image], true,)
         );
         assert_eq!(outcome.overlay_audit.edits.len(), 3);
-        assert!(outcome.overlay_audit.edits.iter().all(|edit| !edit.truncated));
+        assert!(
+            outcome
+                .overlay_audit
+                .edits
+                .iter()
+                .all(|edit| !edit.truncated)
+        );
     }
 
     #[test]
@@ -2488,10 +2449,7 @@ mod tests {
                     plugin_context_sources: Vec::new(),
                     blocks: vec![text_block(BlockOrigin::HostNote, "summary")],
                 },
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "first")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "first")]),
                 assistant_message(
                     "a1",
                     vec![
@@ -2517,10 +2475,7 @@ mod tests {
                     plugin_context_sources: Vec::new(),
                     blocks: vec![text_block(BlockOrigin::InsertedText, "plugin text")],
                 },
-                user_message(
-                    "u2",
-                    vec![text_block(BlockOrigin::UserBody, "last")],
-                ),
+                user_message("u2", vec![text_block(BlockOrigin::UserBody, "last")]),
             ],
             Vec::new(),
         );
@@ -2539,15 +2494,8 @@ mod tests {
             }),
             RequestEditV15::AppendLastUser("!!".to_owned()),
         ])));
-        apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("append overlay applies");
+        apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+            .expect("append overlay applies");
         assert_eq!(
             view.messages[1].blocks[0].content,
             providers::MessageBlock::text("first one")
@@ -2611,10 +2559,7 @@ mod tests {
         };
         let mut view = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 own_other,
             ],
             Vec::new(),
@@ -2635,15 +2580,9 @@ mod tests {
                 },
             )])),
         };
-        let error = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .unwrap_err();
+        let error =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+                .unwrap_err();
         assert!(matches!(error, OverlayError::Invalid(_)));
         assert_eq!(view, before);
 
@@ -2678,10 +2617,7 @@ mod tests {
 
         let mut own = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 ViewMessage {
                     id: "own-message".to_owned(),
                     role: RequestRoleV15::User,
@@ -2712,10 +2648,7 @@ mod tests {
     fn insert_messages_relocates_out_of_tool_call_result_gap() {
         let mut view = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 assistant_message(
                     "a1",
                     vec![
@@ -2740,15 +2673,9 @@ mod tests {
                 }],
             },
         )])));
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            3,
-            None,
-            &compat(false),
-        )
-        .expect("relocated insert applies");
+        let outcome =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 3, None, &compat(false))
+                .expect("relocated insert applies");
         let ids: Vec<&str> = view.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["u1", "a1", "t1", "plugin:p:3:0"]);
         assert!(
@@ -2778,20 +2705,11 @@ mod tests {
                 }],
             },
         )])));
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            4,
-            None,
-            &compat(false),
-        )
-        .expect("after-assistant insert relocates");
+        let outcome =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 4, None, &compat(false))
+                .expect("after-assistant insert relocates");
         let ids: Vec<&str> = view.messages.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec!["u1", "a1", "t1", "plugin:p:4:0", "plugin:p:3:0"]
-        );
+        assert_eq!(ids, vec!["u1", "a1", "t1", "plugin:p:4:0", "plugin:p:3:0"]);
         assert!(
             outcome
                 .overlay_audit
@@ -2804,10 +2722,7 @@ mod tests {
     fn insert_message_ids_skip_existing_build_indices() {
         let mut view = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 ViewMessage {
                     id: "plugin:p:2:0".to_owned(),
                     role: RequestRoleV15::User,
@@ -2836,15 +2751,9 @@ mod tests {
                 }],
             },
         )])));
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            2,
-            None,
-            &compat(false),
-        )
-        .expect("insert applies");
+        let outcome =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 2, None, &compat(false))
+                .expect("insert applies");
         assert_eq!(outcome.overlay_audit.inserted_ids[0].id, "plugin:p:2:3");
         let ids: Vec<&str> = view.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
@@ -2857,10 +2766,7 @@ mod tests {
     fn drop_tool_messages_strips_tool_calls_and_removes_thinking_only_assistant() {
         let mut view = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 assistant_message(
                     "thinking-only",
                     vec![
@@ -2902,15 +2808,9 @@ mod tests {
             tools: None,
             drop_tool_messages: true,
         }));
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("drop tool messages applies");
+        let outcome =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+                .expect("drop tool messages applies");
         assert!(outcome.overlay_audit.drop_tool_messages);
         let ids: Vec<&str> = view.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["u1", "kept"]);
@@ -2918,19 +2818,17 @@ mod tests {
         assert_eq!(kept.blocks.len(), 2);
         assert_eq!(kept.blocks[0].origin, BlockOrigin::AssistantThinking);
         assert_eq!(kept.blocks[1].origin, BlockOrigin::AssistantText);
-        assert!(kept.blocks.iter().all(|block| !matches!(
-            &block.content,
-            providers::MessageBlock::ToolCall { .. }
-        )));
+        assert!(
+            kept.blocks
+                .iter()
+                .all(|block| !matches!(&block.content, providers::MessageBlock::ToolCall { .. }))
+        );
     }
 
     #[test]
     fn tool_pairing_repair_synthesizes_missing_results_and_removes_orphans() {
         let mut messages = vec![
-            user_message(
-                "u1",
-                vec![text_block(BlockOrigin::UserBody, "hello")],
-            ),
+            user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
             assistant_message(
                 "a1",
                 vec![
@@ -2948,10 +2846,7 @@ mod tests {
             ),
             tool_message("t1", "c1", "ok"),
             tool_message("orphan", "unknown-call", "orphan"),
-            user_message(
-                "u2",
-                vec![text_block(BlockOrigin::UserBody, "next")],
-            ),
+            user_message("u2", vec![text_block(BlockOrigin::UserBody, "next")]),
         ];
         let mut repairs = Vec::new();
         repair_tool_pairing(&mut messages, &mut repairs);
@@ -2964,20 +2859,12 @@ mod tests {
         assert_eq!(synthetic.origin, MessageOriginV15::HostGenerated);
         assert_eq!(
             synthetic.blocks[0].content,
-            providers::MessageBlock::tool_result(
-                "c2",
-                MISSING_TOOL_RESULT_TEXT,
-                Vec::new(),
-                true,
-            )
+            providers::MessageBlock::tool_result("c2", MISSING_TOOL_RESULT_TEXT, Vec::new(), true,)
         );
 
         let mut view = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 assistant_message(
                     "a1",
                     vec![
@@ -2985,11 +2872,7 @@ mod tests {
                         ViewBlock {
                             origin: BlockOrigin::AssistantToolCall,
                             merge_with_prev_text: false,
-                            content: providers::MessageBlock::tool_call(
-                                "c1",
-                                "read",
-                                json!({}),
-                            ),
+                            content: providers::MessageBlock::tool_call("c1", "read", json!({})),
                         },
                     ],
                 ),
@@ -3018,12 +2901,7 @@ mod tests {
         );
         assert_eq!(
             view.messages[2].blocks[0].content,
-            providers::MessageBlock::tool_result(
-                "c1",
-                MISSING_TOOL_RESULT_TEXT,
-                Vec::new(),
-                true,
-            )
+            providers::MessageBlock::tool_result("c1", MISSING_TOOL_RESULT_TEXT, Vec::new(), true,)
         );
     }
 
@@ -3048,15 +2926,9 @@ mod tests {
             ])),
             drop_tool_messages: false,
         }));
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("only tools applies");
+        let outcome =
+            apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+                .expect("only tools applies");
         assert_eq!(
             outcome.overlay_audit.tools_before,
             vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()]
@@ -3073,15 +2945,8 @@ mod tests {
             tools: Some(RequestToolSetV15::Keep),
             drop_tool_messages: false,
         }));
-        apply_plugin_extension(
-            &mut view,
-            &plugin_meta("q"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("keep tools applies");
+        apply_plugin_extension(&mut view, &plugin_meta("q"), &ext, 1, None, &compat(false))
+            .expect("keep tools applies");
         let names: Vec<&str> = view.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "gamma"]);
 
@@ -3095,15 +2960,9 @@ mod tests {
                 tools: Some(RequestToolSetV15::Only(names)),
                 drop_tool_messages: false,
             }));
-            let error = apply_plugin_extension(
-                &mut view,
-                &plugin_meta("p"),
-                &ext,
-                1,
-                None,
-                &compat(false),
-            )
-            .unwrap_err();
+            let error =
+                apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+                    .unwrap_err();
             assert!(matches!(error, OverlayError::Invalid(_)));
             assert_eq!(view, before);
         }
@@ -3113,15 +2972,8 @@ mod tests {
             tools: Some(RequestToolSetV15::None),
             drop_tool_messages: false,
         }));
-        apply_plugin_extension(
-            &mut view,
-            &plugin_meta("p"),
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("none tools applies");
+        apply_plugin_extension(&mut view, &plugin_meta("p"), &ext, 1, None, &compat(false))
+            .expect("none tools applies");
         assert!(view.tools.is_empty());
     }
 
@@ -3150,15 +3002,9 @@ mod tests {
         let mut meta = plugin_meta("p");
         meta.overlay_authorized = false;
         meta.params_authorized = false;
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &meta,
-            &make_extension(),
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("unauthorized parts are stripped");
+        let outcome =
+            apply_plugin_extension(&mut view, &meta, &make_extension(), 1, None, &compat(false))
+                .expect("unauthorized parts are stripped");
         assert!(outcome.overlay_audit.submitted);
         assert!(!outcome.overlay_audit.applied);
         assert_eq!(
@@ -3173,41 +3019,32 @@ mod tests {
         );
         assert!(outcome.authorized_parameters.is_empty());
         assert_eq!(outcome.contexts.len(), 1);
-        assert_eq!(view.messages[0].blocks[0].content, providers::MessageBlock::text("hello"));
+        assert_eq!(
+            view.messages[0].blocks[0].content,
+            providers::MessageBlock::text("hello")
+        );
 
         let mut view = base_view();
         let mut meta = plugin_meta("p");
         meta.overlay_enabled = false;
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &meta,
-            &make_extension(),
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("disabled overlay is stripped");
-        assert_eq!(
-            outcome.overlay_audit.reason.as_deref(),
-            Some("not_enabled")
-        );
+        let outcome =
+            apply_plugin_extension(&mut view, &meta, &make_extension(), 1, None, &compat(false))
+                .expect("disabled overlay is stripped");
+        assert_eq!(outcome.overlay_audit.reason.as_deref(), Some("not_enabled"));
         assert!(!outcome.overlay_audit.applied);
         assert_eq!(outcome.authorized_parameters.len(), 1);
         assert!(outcome.parameter_audit.applied);
-        assert_eq!(view.messages[0].blocks[0].content, providers::MessageBlock::text("hello"));
+        assert_eq!(
+            view.messages[0].blocks[0].content,
+            providers::MessageBlock::text("hello")
+        );
 
         let mut view = base_view();
         let mut meta = plugin_meta("p");
         meta.params_authorized = false;
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &meta,
-            &make_extension(),
-            1,
-            None,
-            &compat(false),
-        )
-        .expect("unauthorized params are stripped while overlay applies");
+        let outcome =
+            apply_plugin_extension(&mut view, &meta, &make_extension(), 1, None, &compat(false))
+                .expect("unauthorized params are stripped while overlay applies");
         assert!(outcome.overlay_audit.applied);
         assert_eq!(outcome.overlay_audit.reason, None);
         assert!(!outcome.parameter_audit.applied);
@@ -3216,7 +3053,10 @@ mod tests {
             Some("unauthorized")
         );
         assert!(outcome.authorized_parameters.is_empty());
-        assert_eq!(view.messages[0].blocks[0].content, providers::MessageBlock::text("changed"));
+        assert_eq!(
+            view.messages[0].blocks[0].content,
+            providers::MessageBlock::text("changed")
+        );
     }
 
     #[test]
@@ -3254,15 +3094,9 @@ mod tests {
             parameters: Vec::new(),
             overlay: None,
         };
-        let outcome = apply_plugin_extension(
-            &mut view,
-            &meta,
-            &ext,
-            7,
-            Some("base"),
-            &compat(false),
-        )
-        .expect("contexts apply");
+        let outcome =
+            apply_plugin_extension(&mut view, &meta, &ext, 7, Some("base"), &compat(false))
+                .expect("contexts apply");
         assert_eq!(outcome.contexts.len(), 3);
         assert_eq!(view.system_suffixes.len(), 1);
         assert_eq!(view.pre_messages.len(), 1);
@@ -3273,18 +3107,11 @@ mod tests {
         assert_eq!(view.pre_messages[0].origin, MessageOriginV15::PluginContext);
         assert_eq!(view.pre_messages[0].source_plugin.as_deref(), Some("p"));
 
-        let request = view.project_to_text_request(
-            "model",
-            Some("base".to_owned()),
-            None,
-            None,
-            None,
-        );
+        let request =
+            view.project_to_text_request("model", Some("base".to_owned()), None, None, None);
         assert_eq!(
             request.system.as_deref(),
-            Some(
-                "base\n\n<plugin_context plugin=\"p\" label=\"Sys\">\nsys\n</plugin_context>"
-            )
+            Some("base\n\n<plugin_context plugin=\"p\" label=\"Sys\">\nsys\n</plugin_context>")
         );
         assert_eq!(request.messages.len(), 3);
         assert_eq!(
@@ -3404,15 +3231,8 @@ mod tests {
                 parameters: Vec::new(),
                 overlay: None,
             };
-            apply_plugin_extension(
-                &mut total_view,
-                &meta,
-                &ext,
-                1,
-                None,
-                &compat(false),
-            )
-            .expect("within total context budget");
+            apply_plugin_extension(&mut total_view, &meta, &ext, 1, None, &compat(false))
+                .expect("within total context budget");
         }
         let before = total_view.clone();
         let mut meta = plugin_meta("plugin-5");
@@ -3427,15 +3247,8 @@ mod tests {
             parameters: Vec::new(),
             overlay: None,
         };
-        let error = apply_plugin_extension(
-            &mut total_view,
-            &meta,
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .unwrap_err();
+        let error = apply_plugin_extension(&mut total_view, &meta, &ext, 1, None, &compat(false))
+            .unwrap_err();
         assert!(matches!(error, OverlayError::Invalid(_)));
         assert_eq!(total_view, before);
     }
@@ -3465,15 +3278,8 @@ mod tests {
             parameters: Vec::new(),
             overlay: None,
         };
-        let error = apply_plugin_extension(
-            &mut view,
-            &meta,
-            &ext,
-            1,
-            None,
-            &compat(false),
-        )
-        .unwrap_err();
+        let error =
+            apply_plugin_extension(&mut view, &meta, &ext, 1, None, &compat(false)).unwrap_err();
         assert!(matches!(error, OverlayError::Invalid(_)));
         assert_eq!(view, before);
     }
@@ -3716,10 +3522,12 @@ mod tests {
         assert_eq!(result.thinking, Some(providers::ThinkingLevel::High));
         assert_eq!(result.max_output_tokens, Some(2500));
         assert!(result.audits.iter().all(|audit| !audit.applied));
-        assert!(result
-            .audits
-            .iter()
-            .all(|audit| audit.reason.as_deref() == Some("overridden_by_user")));
+        assert!(
+            result
+                .audits
+                .iter()
+                .all(|audit| audit.reason.as_deref() == Some("overridden_by_user"))
+        );
         let thinking_audit = result
             .audits
             .iter()
@@ -3773,10 +3581,7 @@ mod tests {
         assert!(result.audits[0].clamped);
         assert!(result.audits[0].applied);
         assert_eq!(result.audits[0].effective_value, json!(2976));
-        assert_eq!(
-            result.audits[0].reason.as_deref(),
-            Some("window_exhausted")
-        );
+        assert_eq!(result.audits[0].reason.as_deref(), Some("window_exhausted"));
 
         let defaults = apply_model_parameters(
             &descriptors,
@@ -3799,13 +3604,19 @@ mod tests {
         let descriptors = parameter_descriptors();
         let budget = ContextBudget::new(100_000, 8192);
         let cases = vec![
-            vec![parameter("unknown", ParameterValueV15::Text("x".to_owned()))],
+            vec![parameter(
+                "unknown",
+                ParameterValueV15::Text("x".to_owned()),
+            )],
             vec![parameter("thinking", ParameterValueV15::Boolean(true))],
             vec![parameter(
                 "thinking",
                 ParameterValueV15::Choice("max".to_owned()),
             )],
-            vec![parameter("max_output_tokens", ParameterValueV15::Integer(0))],
+            vec![parameter(
+                "max_output_tokens",
+                ParameterValueV15::Integer(0),
+            )],
             vec![parameter(
                 "max_output_tokens",
                 ParameterValueV15::Integer(40_000),
@@ -3829,14 +3640,16 @@ mod tests {
                 Err(ParamError::Invalid(_))
             ));
         }
-        assert!(validate_plugin_parameters(
-            &descriptors,
-            &[parameter(
-                "thinking",
-                ParameterValueV15::Choice("high".to_owned())
-            )]
-        )
-        .is_ok());
+        assert!(
+            validate_plugin_parameters(
+                &descriptors,
+                &[parameter(
+                    "thinking",
+                    ParameterValueV15::Choice("high".to_owned())
+                )]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -3848,10 +3661,7 @@ mod tests {
         );
         let base = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 assistant_message(
                     "a1",
                     vec![
@@ -3883,8 +3693,7 @@ mod tests {
             Err(OverlayError::Invalid(_))
         ));
         let mut lost_replay = base.clone();
-        lost_replay.messages[1].blocks[0].content =
-            providers::MessageBlock::thinking("plan", None);
+        lost_replay.messages[1].blocks[0].content = providers::MessageBlock::thinking("plan", None);
         assert!(matches!(
             validate_request_view(&base, &lost_replay, &compat(true)),
             Err(OverlayError::Invalid(_))
@@ -3912,14 +3721,8 @@ mod tests {
 
         let assistant_first = RequestView::new(
             vec![
-                assistant_message(
-                    "a1",
-                    vec![text_block(BlockOrigin::AssistantText, "hi")],
-                ),
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                assistant_message("a1", vec![text_block(BlockOrigin::AssistantText, "hi")]),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
             ],
             Vec::new(),
         );
@@ -3942,10 +3745,7 @@ mod tests {
 
         let missing_tool_result = RequestView::new(
             vec![
-                user_message(
-                    "u1",
-                    vec![text_block(BlockOrigin::UserBody, "hello")],
-                ),
+                user_message("u1", vec![text_block(BlockOrigin::UserBody, "hello")]),
                 assistant_message(
                     "a1",
                     vec![ViewBlock {
@@ -3974,22 +3774,18 @@ mod tests {
                         ViewBlock {
                             origin: BlockOrigin::HostAttachment,
                             merge_with_prev_text: false,
-                            content: providers::MessageBlock::image(
-                                providers::MediaInput::bytes(
-                                    "image/png",
-                                    b"raw-image-bytes".to_vec(),
-                                ),
-                            ),
+                            content: providers::MessageBlock::image(providers::MediaInput::bytes(
+                                "image/png",
+                                b"raw-image-bytes".to_vec(),
+                            )),
                         },
                         ViewBlock {
                             origin: BlockOrigin::HostAttachment,
                             merge_with_prev_text: false,
-                            content: providers::MessageBlock::image(
-                                providers::MediaInput::base64(
-                                    "image/jpeg",
-                                    "rawbase64secret",
-                                ),
-                            ),
+                            content: providers::MessageBlock::image(providers::MediaInput::base64(
+                                "image/jpeg",
+                                "rawbase64secret",
+                            )),
                         },
                     ],
                 ),
@@ -4041,7 +3837,12 @@ mod tests {
         assert_eq!(first.body, second.body);
         assert_eq!(first.sha256, second.sha256);
         assert_eq!(first.sha256.len(), 64);
-        assert!(first.sha256.chars().all(|character| character.is_ascii_hexdigit()));
+        assert!(
+            first
+                .sha256
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
+        );
         let encoded = serde_json::to_vec(&first.body).expect("snapshot encodes");
         assert_eq!(first.sha256, sha256_hex(&encoded));
         let encoded_text = String::from_utf8(encoded).expect("json utf8");
@@ -4053,7 +3854,9 @@ mod tests {
         assert_eq!(first.body["parameters"]["max_output_tokens"], json!(1024));
         assert_eq!(first.body["tools"][0]["name"], json!("read"));
         assert_eq!(
-            first.body["messages"].as_array().map(|messages| messages.len()),
+            first.body["messages"]
+                .as_array()
+                .map(|messages| messages.len()),
             Some(3)
         );
         assert!(matches!(

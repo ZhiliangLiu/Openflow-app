@@ -30,7 +30,9 @@ pub enum MediaProbeError {
 impl std::fmt::Display for MediaProbeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ToolUnavailable(tool) => write!(formatter, "required media tool unavailable: {tool}"),
+            Self::ToolUnavailable(tool) => {
+                write!(formatter, "required media tool unavailable: {tool}")
+            }
             Self::IoFailure(message) => write!(formatter, "media probe I/O error: {message}"),
             Self::CommandFailed { tool, stderr } => {
                 write!(formatter, "{tool} failed: {}", stderr.trim())
@@ -83,9 +85,7 @@ impl ConcatSegment {
     }
 
     fn frame_count(&self, fps: u32) -> u64 {
-        let scaled = self
-            .effective_duration_ms()
-            .saturating_mul(u64::from(fps));
+        let scaled = self.effective_duration_ms().saturating_mul(u64::from(fps));
         (scaled.saturating_add(500) / 1000).max(1)
     }
 }
@@ -159,8 +159,7 @@ pub struct AssembledFilmMixOptions {
     pub burn_subtitles_srt: Option<PathBuf>,
 }
 
-const MIX_AUDIO_FORMAT: &str =
-    "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+const MIX_AUDIO_FORMAT: &str = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
 const MIN_PICTURE_WINDOW_MS: u64 = 100;
 const TITLE_CARD_DURATION_MIN: f64 = 0.5;
 const TITLE_CARD_DURATION_MAX: f64 = 60.0;
@@ -712,9 +711,11 @@ impl FfmpegRenderer {
             });
         }
         let raw = String::from_utf8_lossy(&output.stdout);
-        let seconds = raw.trim().parse::<f64>().ok().filter(|value| {
-            value.is_finite() && *value > 0.0
-        });
+        let seconds = raw
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value > 0.0);
         let Some(seconds) = seconds else {
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffprobe".into(),
@@ -1171,14 +1172,9 @@ fn film_mix_filters(
             .enumerate()
             .map(|(index, clip)| clip.filter(first_input + index, index)),
     );
-    let has_dialogue = push_overlay_bus(
-        &mut filters,
-        overlays,
-        AudioMixTrackRole::Dialogue,
-        "adlg",
-    );
-    let has_effects =
-        push_overlay_bus(&mut filters, overlays, AudioMixTrackRole::Sfx, "asfx");
+    let has_dialogue =
+        push_overlay_bus(&mut filters, overlays, AudioMixTrackRole::Dialogue, "adlg");
+    let has_effects = push_overlay_bus(&mut filters, overlays, AudioMixTrackRole::Sfx, "asfx");
     let has_music = push_overlay_bus(&mut filters, overlays, AudioMixTrackRole::Bgm, "abgm");
 
     let ducking_db = mix
@@ -1304,11 +1300,7 @@ fn parse_render_progress_line(line: &str) -> Option<RenderProgressLine> {
     }
 }
 
-fn read_render_progress(
-    pipe: impl Read,
-    total_ms: u64,
-    progress: Arc<dyn Fn(f32) + Send + Sync>,
-) {
+fn read_render_progress(pipe: impl Read, total_ms: u64, progress: Arc<dyn Fn(f32) + Send + Sync>) {
     let total_us = total_ms.saturating_mul(1000).max(1);
     let mut last_fraction = -1.0f32;
     for line in BufReader::new(pipe).lines() {
@@ -1369,9 +1361,7 @@ pub fn build_title_card_ffmpeg_args(
     }
     let text_file = if draw_text {
         Some(spec.text_file.as_ref().ok_or_else(|| {
-            MediaProbeError::InvalidSpec(
-                "a text file is required for overlay text".to_owned(),
-            )
+            MediaProbeError::InvalidSpec("a text file is required for overlay text".to_owned())
         })?)
     } else {
         None
@@ -1502,9 +1492,7 @@ pub fn build_title_card_ffmpeg_args(
     video_filters.push_str("[vout]");
     let mut filter_parts = vec![video_filters];
     if audio_mode {
-        let mut audio = format!(
-            "[1:a]atrim=duration={duration:.3},asetpts=PTS-STARTPTS"
-        );
+        let mut audio = format!("[1:a]atrim=duration={duration:.3},asetpts=PTS-STARTPTS");
         if fade_in > 0.0 {
             audio.push_str(&format!(",afade=t=in:st=0:d={fade_in:.3}"));
         }
@@ -1607,10 +1595,7 @@ fn drawtext_filter(
     }
     let (x, y) = match spec.layout {
         TitleCardLayout::Center => ("(w-text_w)/2".to_owned(), "(h-text_h)/2".to_owned()),
-        TitleCardLayout::LowerThird => (
-            "(w-text_w)/2".to_owned(),
-            format!("h-text_h-{margin}"),
-        ),
+        TitleCardLayout::LowerThird => ("(w-text_w)/2".to_owned(), format!("h-text_h-{margin}")),
         TitleCardLayout::TopLeft => (margin.to_string(), margin.to_string()),
         TitleCardLayout::BottomLeft => (margin.to_string(), format!("h-text_h-{margin}")),
         TitleCardLayout::None => (
@@ -1969,7 +1954,9 @@ mod tests {
             );
             assert!(graph.contains("trim=end_frame=60"), "{graph}");
             assert!(
-                graph.contains("[0:a]apad=whole_dur=3.4995,atrim=start=0.9995:end=3.4995,asetpts=PTS-STARTPTS"),
+                graph.contains(
+                    "[0:a]apad=whole_dur=3.4995,atrim=start=0.9995:end=3.4995,asetpts=PTS-STARTPTS"
+                ),
                 "{graph}"
             );
             assert!(
@@ -2044,12 +2031,14 @@ mod tests {
                 .is_some_and(|value| value.contains("concat=n=2:v=1:a=0[vout]"))
         }));
         assert!(args.iter().any(|arg| {
-            arg.to_str()
-                .is_some_and(|value| value.contains("[0:a]apad=whole_dur=2.9995,atrim=start=0.0000:end=2.9995"))
+            arg.to_str().is_some_and(|value| {
+                value.contains("[0:a]apad=whole_dur=2.9995,atrim=start=0.0000:end=2.9995")
+            })
         }));
         assert!(args.iter().any(|arg| {
-            arg.to_str()
-                .is_some_and(|value| value.contains("aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"))
+            arg.to_str().is_some_and(|value| {
+                value.contains("aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo")
+            })
         }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
@@ -2352,7 +2341,10 @@ mod tests {
             "-filter_complex",
         ]
         .map(OsString::from);
-        assert!(args.windows(expected.len()).any(|window| window == expected));
+        assert!(
+            args.windows(expected.len())
+                .any(|window| window == expected)
+        );
     }
 
     #[test]
@@ -2412,12 +2404,14 @@ mod tests {
             AssembledFilmProfile::Export,
         );
         assert!(args.iter().any(|arg| {
-            arg.to_str()
-                .is_some_and(|value| value.contains("[0:a]apad=whole_dur=1.9995,atrim=start=0.0000:end=1.9995"))
+            arg.to_str().is_some_and(|value| {
+                value.contains("[0:a]apad=whole_dur=1.9995,atrim=start=0.0000:end=1.9995")
+            })
         }));
         assert!(args.iter().any(|arg| {
-            arg.to_str()
-                .is_some_and(|value| value.contains("[1:a]apad=whole_dur=0.9995,atrim=start=0.0000:end=0.9995"))
+            arg.to_str().is_some_and(|value| {
+                value.contains("[1:a]apad=whole_dur=0.9995,atrim=start=0.0000:end=0.9995")
+            })
         }));
         assert_eq!(
             args.iter().filter(|arg| arg.to_str() == Some("-i")).count(),
@@ -2435,10 +2429,10 @@ mod tests {
             Path::new("out.mp4"),
             AssembledFilmProfile::Export,
         );
-        assert!(
-            args.iter()
-                .any(|arg| arg.to_str().is_some_and(|value| value.contains("scale=1082:722")))
-        );
+        assert!(args.iter().any(|arg| {
+            arg.to_str()
+                .is_some_and(|value| value.contains("scale=1082:722"))
+        }));
         assert!(args.iter().any(|arg| {
             arg.to_str()
                 .is_some_and(|value| value.contains("tpad=stop_mode=clone"))
@@ -2510,11 +2504,8 @@ mod tests {
         }
         let fallback_executable = fallback.join("ffmpeg");
         std::fs::write(&fallback_executable, b"").expect("write");
-        std::fs::set_permissions(
-            &fallback_executable,
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .expect("permissions");
+        std::fs::set_permissions(&fallback_executable, std::fs::Permissions::from_mode(0o755))
+            .expect("permissions");
         let fallbacks = [fallback.as_path()];
 
         assert_eq!(
@@ -2530,11 +2521,8 @@ mod tests {
 
         let path_executable = path_dir.join("ffmpeg");
         std::fs::write(&path_executable, b"").expect("write");
-        std::fs::set_permissions(
-            &path_executable,
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .expect("permissions");
+        std::fs::set_permissions(&path_executable, std::fs::Permissions::from_mode(0o755))
+            .expect("permissions");
         let path = std::env::join_paths([path_dir.as_path()]).expect("path");
         assert_eq!(
             find_in("ffmpeg", Some(path), &fallbacks),
@@ -2591,8 +2579,14 @@ mod tests {
                 output: PathBuf::from("/tmp/out.mp4"),
             },
         );
-        assert!(args.iter().any(|arg| arg.contains("color=c=0x000000:s=1920x1080:r=24:d=5.000")));
-        assert!(args.iter().any(|arg| arg.contains("anullsrc=r=48000:cl=stereo")));
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("color=c=0x000000:s=1920x1080:r=24:d=5.000"))
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("anullsrc=r=48000:cl=stereo"))
+        );
         let filter = filter_arg(&args);
         assert!(filter.contains("drawtext=fontfile=/tmp/font.ttc:textfile=/tmp/title-text.txt"));
         assert!(filter.contains("fontcolor=0xFFFFFF"));
@@ -2647,7 +2641,9 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "-loop"));
         assert!(args.iter().any(|arg| arg == "/tmp/bg.png"));
         let filter = filter_arg(&args);
-        assert!(filter.contains("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"));
+        assert!(
+            filter.contains("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920")
+        );
         assert!(filter.contains("zoompan=z='1+0.12*in/180'"));
         assert!(filter.contains("d=1:s=1080x1920:fps=30"));
         assert!(filter.contains("colorchannelmixer=rr=0.393"));
@@ -2708,7 +2704,10 @@ mod tests {
         assert!(frame_args.iter().any(|arg| arg == "2.500"));
         assert!(!frame_args.iter().any(|arg| arg.contains("anullsrc")));
         assert!(!frame_args.iter().any(|arg| arg.contains("aac")));
-        assert_eq!(frame_args.last().map(String::as_str), Some("/tmp/frame.png"));
+        assert_eq!(
+            frame_args.last().map(String::as_str),
+            Some("/tmp/frame.png")
+        );
     }
 
     #[test]
@@ -2729,8 +2728,14 @@ mod tests {
                 output: PathBuf::from("/tmp/out.mp4"),
             },
         );
-        assert!(args.iter().any(|arg| arg.contains("s=1922x1082:r=24:d=60.000")));
-        assert!(args.iter().any(|arg| arg.contains("fade=t=in:st=0:d=3.000")));
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("s=1922x1082:r=24:d=60.000"))
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("fade=t=in:st=0:d=3.000"))
+        );
         assert!(!args.iter().any(|arg| arg.contains("fade=t=out")));
 
         let short = TitleCardSpec {
@@ -2746,9 +2751,7 @@ mod tests {
                 output: PathBuf::from("/tmp/out.mp4"),
             },
         );
-        assert!(
-            filter_arg(&short_args).contains("alpha='min(t/0.5,1)'")
-        );
+        assert!(filter_arg(&short_args).contains("alpha='min(t/0.5,1)'"));
 
         for color in ["red", "#FFF", "#GGGGGG", "FFFFFF", "#FFFFFFFF"] {
             let mut bad = TitleCardSpec::default();
@@ -2790,19 +2793,10 @@ mod tests {
             ..TitleCardSpec::default()
         };
         let layouts = [
-            (
-                TitleCardLayout::Center,
-                "x=(w-text_w)/2:y=(h-text_h)/2",
-            ),
-            (
-                TitleCardLayout::LowerThird,
-                "x=(w-text_w)/2:y=h-text_h-54",
-            ),
+            (TitleCardLayout::Center, "x=(w-text_w)/2:y=(h-text_h)/2"),
+            (TitleCardLayout::LowerThird, "x=(w-text_w)/2:y=h-text_h-54"),
             (TitleCardLayout::TopLeft, "x=54:y=54"),
-            (
-                TitleCardLayout::BottomLeft,
-                "x=54:y=h-text_h-54",
-            ),
+            (TitleCardLayout::BottomLeft, "x=54:y=h-text_h-54"),
         ];
         for (layout, expected) in layouts {
             let spec = TitleCardSpec {
@@ -2863,10 +2857,7 @@ mod tests {
 
         let motion_cases = [
             (TitleCardMotion::Static, None),
-            (
-                TitleCardMotion::PushIn,
-                Some("zoompan=z='1+0.12*in/120'"),
-            ),
+            (TitleCardMotion::PushIn, Some("zoompan=z='1+0.12*in/120'")),
             (
                 TitleCardMotion::PullOut,
                 Some("zoompan=z='1.12-0.12*in/120'"),
@@ -2904,7 +2895,10 @@ mod tests {
 
         let look_cases = [
             (TitleCardLook::None, None),
-            (TitleCardLook::Dim, Some("eq=brightness=-0.18:contrast=0.82")),
+            (
+                TitleCardLook::Dim,
+                Some("eq=brightness=-0.18:contrast=0.82"),
+            ),
             (TitleCardLook::Mono, Some("hue=s=0")),
             (TitleCardLook::Sepia, Some("colorchannelmixer=rr=0.393")),
             (TitleCardLook::Blur, Some("gblur=sigma=12")),
@@ -2982,5 +2976,4 @@ mod tests {
             " ... subtitles           V->V       Does not use the drawtext filter.\n"
         ));
     }
-
 }

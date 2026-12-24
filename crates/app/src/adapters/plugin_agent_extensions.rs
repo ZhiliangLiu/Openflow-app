@@ -3,20 +3,20 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use agent::extensions::{
-    mention_markers_preserved, AgentExtensions, AnchorPositionV15, AssistantReply, BlockAnchorV15,
-    ContributedContext, ContextBlockV15, ContextPositionV15, DeliveryKind, FailurePolicyV15,
-    HostPromptBlockV15, InsertPositionV15, InsertRoleV15, MessageAppendV15, MessageOriginV15,
-    MessageTextEditV15, ModelParameterDescriptorV15, ModelParameterKindV15, ModelParameterValueV15,
-    ModelRequestV15, ParameterValueV15, PluginPrompt, PluginPromptLayoutBatch,
-    PluginPromptLayoutContribution, PluginRequestHookMeta, PluginRewrite, PluginStreamHookMeta,
-    PluginToolResultHookMeta, PromptBlockInfoV15, PromptBudgetV15, PromptDrop, PromptDropReason,
-    PromptDropReasonV15, PromptDropV15, PromptLayoutRequestV15, PromptPart, PromptSectionRequest,
-    PromptSectionV15, RebuildReasonV15, ReplyOutcome, ReplacePart, RequestEditV15,
-    RequestExtensionV15, RequestInsertV15, RequestMessageInfoV15, RequestMessageV15,
-    RequestOverlayV15, RequestRoleV15, RequestToolInfoV15, RequestToolSetV15, RequestTriggerV15,
-    RetryDirectiveV15, RetryErrorFallbackV15, SectionPlacementV15, StreamChannelV15,
-    StreamDecisionV15, StreamEventV15, StreamPartV15, ToolResultDecisionV15, ToolResultInputV15,
-    TurnInput, TurnOutcome,
+    AgentExtensions, AnchorPositionV15, AssistantReply, BlockAnchorV15, ContextBlockV15,
+    ContextPositionV15, ContributedContext, DeliveryKind, FailurePolicyV15, HostPromptBlockV15,
+    InsertPositionV15, InsertRoleV15, MessageAppendV15, MessageOriginV15, MessageTextEditV15,
+    ModelParameterDescriptorV15, ModelParameterKindV15, ModelParameterValueV15, ModelRequestV15,
+    ParameterValueV15, PluginPrompt, PluginPromptLayoutBatch, PluginPromptLayoutContribution,
+    PluginRequestHookMeta, PluginRewrite, PluginStreamHookMeta, PluginToolResultHookMeta,
+    PromptBlockInfoV15, PromptBudgetV15, PromptDrop, PromptDropReason, PromptDropReasonV15,
+    PromptDropV15, PromptLayoutRequestV15, PromptPart, PromptSectionRequest, PromptSectionV15,
+    RebuildReasonV15, ReplacePart, ReplyOutcome, RequestEditV15, RequestExtensionV15,
+    RequestInsertV15, RequestMessageInfoV15, RequestMessageV15, RequestOverlayV15, RequestRoleV15,
+    RequestToolInfoV15, RequestToolSetV15, RequestTriggerV15, RetryDirectiveV15,
+    RetryErrorFallbackV15, SectionPlacementV15, StreamChannelV15, StreamDecisionV15,
+    StreamEventV15, StreamPartV15, ToolResultDecisionV15, ToolResultInputV15, TurnInput,
+    TurnOutcome, mention_markers_preserved,
 };
 use agent::{AgentError, RunSource, ToolScope};
 use futures::future::BoxFuture;
@@ -118,10 +118,7 @@ impl ExtensionRuntime for PluginCoordinator {
         reply: plugins::AssistantReply,
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<plugins::ReplyDecision, PluginError>> {
-        Box::pin(async move {
-            self.assistant_after_assistant(plugin, reply, cancel)
-                .await
-        })
+        Box::pin(async move { self.assistant_after_assistant(plugin, reply, cancel).await })
     }
 
     fn assistant_prompt_layout<'a>(
@@ -223,7 +220,8 @@ impl PromptCache {
             return existing;
         }
         let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-        self.inflight.insert(key.clone(), std::sync::Arc::downgrade(&lock));
+        self.inflight
+            .insert(key.clone(), std::sync::Arc::downgrade(&lock));
         lock
     }
 
@@ -566,12 +564,7 @@ impl AgentExtensions for PluginAgentExtensions {
             let coordinator = handle.0.plugins.clone();
             let runtime: &dyn ExtensionRuntime = coordinator.as_ref();
             invoke_before_model_request_with_runtime(
-                plugin_id,
-                request,
-                &snapshots,
-                runtime,
-                &locale,
-                &cancel,
+                plugin_id, request, &snapshots, runtime, &locale, &cancel,
             )
             .await
         })
@@ -747,59 +740,51 @@ fn v1_5_sections_authorization(
     (sections_on || replace_on).then_some(replace_on)
 }
 
-fn has_v1_5_contributions(
-    snapshots: &[AssistantPluginSnapshot],
-    scope: plugins::RunScope,
-) -> bool {
+fn has_v1_5_contributions(snapshots: &[AssistantPluginSnapshot], scope: plugins::RunScope) -> bool {
     snapshots
         .iter()
         .filter(|snapshot| is_v1_5_snapshot(snapshot))
         .any(|snapshot| {
             let sections_active = v1_5_sections_authorization(snapshot, scope).is_some();
-            let request_active =
-                snapshot
-                    .switches
-                    .enabled(plugins::AssistantContribution::Request)
-                    && snapshot.grants.assistant_step()
-                    && snapshot
-                        .contributions
-                        .request()
-                        .is_some_and(|request| request.scopes().contains(&scope));
-            let stream_active =
-                snapshot
-                    .switches
-                    .enabled(plugins::AssistantContribution::StreamGate)
-                    && snapshot.grants.assistant_stream()
-                    && snapshot.contributions.stream().is_some_and(|stream| {
-                        stream.hold_chars() > 0 && stream.scopes().contains(&scope)
-                    });
-            let tool_results_active =
-                snapshot
-                    .switches
-                    .enabled(plugins::AssistantContribution::ToolResults)
-                    && snapshot.grants.assistant_tool_results()
-                    && snapshot
-                        .contributions
-                        .tool_results()
-                        .is_some_and(|tool_results| tool_results.scopes().contains(&scope));
-            let before_turn_active =
-                snapshot
-                    .switches
-                    .enabled(plugins::AssistantContribution::BeforeTurn)
-                    && snapshot.grants.assistant_input()
-                    && snapshot
-                        .contributions
-                        .before_turn()
-                        .is_some_and(|before_turn| before_turn.scopes().contains(&scope));
-            let after_assistant_active =
-                snapshot
-                    .switches
-                    .enabled(plugins::AssistantContribution::AfterAssistant)
-                    && snapshot.grants.assistant_observe()
-                    && snapshot
-                        .contributions
-                        .after_assistant()
-                        .is_some_and(|after_assistant| after_assistant.scopes().contains(&scope));
+            let request_active = snapshot
+                .switches
+                .enabled(plugins::AssistantContribution::Request)
+                && snapshot.grants.assistant_step()
+                && snapshot
+                    .contributions
+                    .request()
+                    .is_some_and(|request| request.scopes().contains(&scope));
+            let stream_active = snapshot
+                .switches
+                .enabled(plugins::AssistantContribution::StreamGate)
+                && snapshot.grants.assistant_stream()
+                && snapshot.contributions.stream().is_some_and(|stream| {
+                    stream.hold_chars() > 0 && stream.scopes().contains(&scope)
+                });
+            let tool_results_active = snapshot
+                .switches
+                .enabled(plugins::AssistantContribution::ToolResults)
+                && snapshot.grants.assistant_tool_results()
+                && snapshot
+                    .contributions
+                    .tool_results()
+                    .is_some_and(|tool_results| tool_results.scopes().contains(&scope));
+            let before_turn_active = snapshot
+                .switches
+                .enabled(plugins::AssistantContribution::BeforeTurn)
+                && snapshot.grants.assistant_input()
+                && snapshot
+                    .contributions
+                    .before_turn()
+                    .is_some_and(|before_turn| before_turn.scopes().contains(&scope));
+            let after_assistant_active = snapshot
+                .switches
+                .enabled(plugins::AssistantContribution::AfterAssistant)
+                && snapshot.grants.assistant_observe()
+                && snapshot
+                    .contributions
+                    .after_assistant()
+                    .is_some_and(|after_assistant| after_assistant.scopes().contains(&scope));
             sections_active
                 || request_active
                 || stream_active
@@ -877,7 +862,8 @@ fn v1_5_stream_plugin_metas(
                 .enabled(plugins::AssistantContribution::Request);
             let overlay_enabled =
                 request_enabled && request.is_some_and(|request| request.overlay());
-            let request_scope_matches = request.is_some_and(|request| request.scopes().contains(&scope));
+            let request_scope_matches =
+                request.is_some_and(|request| request.scopes().contains(&scope));
             Some(PluginStreamHookMeta {
                 plugin: snapshot.plugin.clone(),
                 hold_chars: stream.hold_chars(),
@@ -1140,9 +1126,7 @@ async fn invoke_before_model_request_with_runtime(
     };
     match result {
         Ok(extension) => Ok(request_extension_from_plugins(extension)),
-        Err(error) => Err(runtime_error_to_agent(
-            snapshots, plugin_id, policy, error,
-        )),
+        Err(error) => Err(runtime_error_to_agent(snapshots, plugin_id, policy, error)),
     }
 }
 
@@ -1176,9 +1160,7 @@ async fn invoke_stream_gate_with_runtime(
     };
     match result {
         Ok(decision) => Ok(stream_decision_from_plugins(decision)),
-        Err(error) => Err(runtime_error_to_agent(
-            snapshots, plugin_id, policy, error,
-        )),
+        Err(error) => Err(runtime_error_to_agent(snapshots, plugin_id, policy, error)),
     }
 }
 
@@ -1201,8 +1183,7 @@ async fn invoke_after_tool_result_with_runtime(
         .map(|tool_results| tool_results.on_failure())
         .unwrap_or(plugins::AssistantFailurePolicy::Skip);
     let call_cancel = cancel.child_token();
-    let mut call =
-        runtime.assistant_after_tool_result(&plugin, plugin_input, call_cancel.clone());
+    let mut call = runtime.assistant_after_tool_result(&plugin, plugin_input, call_cancel.clone());
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => {
@@ -1213,9 +1194,7 @@ async fn invoke_after_tool_result_with_runtime(
     };
     match result {
         Ok(decision) => Ok(tool_result_decision_from_plugins(decision)),
-        Err(error) => Err(runtime_error_to_agent(
-            snapshots, plugin_id, policy, error,
-        )),
+        Err(error) => Err(runtime_error_to_agent(snapshots, plugin_id, policy, error)),
     }
 }
 
@@ -1226,9 +1205,10 @@ fn replace_all_eligible(snapshot: &AssistantPluginSnapshot, scope: plugins::RunS
             .switches
             .enabled(plugins::AssistantContribution::ReplaceAll)
         && snapshot.grants.assistant_prompt_replace()
-        && snapshot.contributions.sections().is_some_and(|sections| {
-            sections.replace_all() && sections.scopes().contains(&scope)
-        })
+        && snapshot
+            .contributions
+            .sections()
+            .is_some_and(|sections| sections.replace_all() && sections.scopes().contains(&scope))
 }
 
 fn prompt_budget_to_plugins(budget: &PromptBudgetV15) -> plugins::PromptBudget {
@@ -1325,9 +1305,7 @@ fn message_origin_to_plugins(origin: MessageOriginV15) -> plugins::MessageOrigin
     }
 }
 
-fn request_message_info_to_plugins(
-    info: &RequestMessageInfoV15,
-) -> plugins::RequestMessageInfo {
+fn request_message_info_to_plugins(info: &RequestMessageInfoV15) -> plugins::RequestMessageInfo {
     plugins::RequestMessageInfo {
         id: info.id.clone(),
         role: request_role_to_plugins(info.role),
@@ -1403,7 +1381,11 @@ fn stream_event_to_plugins(event: &StreamEventV15) -> plugins::StreamEvent {
         build: event.build,
         attempt: event.attempt,
         provider_attempt: event.provider_attempt,
-        held_parts: event.held_parts.iter().map(stream_part_to_plugins).collect(),
+        held_parts: event
+            .held_parts
+            .iter()
+            .map(stream_part_to_plugins)
+            .collect(),
         new_parts: event.new_parts.iter().map(stream_part_to_plugins).collect(),
         hold_limit: event.hold_limit,
         contains_tool_call: event.contains_tool_call,
@@ -1440,9 +1422,7 @@ fn block_anchor_from_plugins(anchor: plugins::BlockAnchor) -> BlockAnchorV15 {
     }
 }
 
-fn section_placement_from_plugins(
-    placement: plugins::SectionPlacementV15,
-) -> SectionPlacementV15 {
+fn section_placement_from_plugins(placement: plugins::SectionPlacementV15) -> SectionPlacementV15 {
     match placement {
         plugins::SectionPlacementV15::ReplaceAll => SectionPlacementV15::ReplaceAll,
         plugins::SectionPlacementV15::At(anchor) => {
@@ -1563,9 +1543,7 @@ fn request_overlay_from_plugins(overlay: plugins::RequestOverlay) -> RequestOver
     }
 }
 
-fn model_parameter_kind_from_plugins(
-    kind: plugins::ModelParameterKind,
-) -> ModelParameterKindV15 {
+fn model_parameter_kind_from_plugins(kind: plugins::ModelParameterKind) -> ModelParameterKindV15 {
     match kind {
         plugins::ModelParameterKind::Boolean => ModelParameterKindV15::Boolean,
         plugins::ModelParameterKind::Choice => ModelParameterKindV15::Choice,
@@ -1710,9 +1688,7 @@ async fn prompt_sections_with_runtime(
         .iter()
         .position(|snapshot| replace_all_eligible(snapshot, scope));
     let mut result = PluginPrompt::default();
-    let mut fixed = request
-        .fixed_required
-        .saturating_add(request.replaceable);
+    let mut fixed = request.fixed_required.saturating_add(request.replaceable);
     let mut placed = 0usize;
     for (index, snapshot) in snapshots.iter().enumerate() {
         if is_v1_5_snapshot(snapshot) {
@@ -1747,10 +1723,8 @@ async fn prompt_sections_with_runtime(
             0
         };
         let replace_budget = if first_replace == Some(index) {
-            MAX_REPLACE_CHARS
-                .min(
-                    MAX_SYSTEM_PROMPT_CHARS.saturating_sub(request.fixed_required),
-                ) as u32
+            MAX_REPLACE_CHARS.min(MAX_SYSTEM_PROMPT_CHARS.saturating_sub(request.fixed_required))
+                as u32
         } else {
             0
         };
@@ -1842,9 +1816,7 @@ async fn prompt_sections_with_runtime(
         };
         let mut replace_sections: Vec<&plugins::PromptSection> = sections
             .iter()
-            .filter(|section| {
-                section.placement() == plugins::SectionPlacement::ReplaceAll
-            })
+            .filter(|section| section.placement() == plugins::SectionPlacement::ReplaceAll)
             .collect();
         replace_sections.sort_by(|left, right| {
             left.order()
@@ -1912,16 +1884,10 @@ async fn prompt_sections_with_runtime(
                     suffix_parts.push(entry);
                 }
             }
-            prefix_parts.sort_by(|left, right| {
-                left.0
-                    .cmp(&right.0)
-                    .then_with(|| left.1.cmp(&right.1))
-            });
-            suffix_parts.sort_by(|left, right| {
-                left.0
-                    .cmp(&right.0)
-                    .then_with(|| left.1.cmp(&right.1))
-            });
+            prefix_parts
+                .sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+            suffix_parts
+                .sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
             if total_chars > MAX_PLUGIN_SECTIONS_CHARS {
                 result.dropped.push(PromptDrop {
                     plugin: snapshot.plugin.clone(),
@@ -2034,8 +2000,7 @@ async fn before_turn_with_runtime(
             locale,
         );
         let call_cancel = cancel.child_token();
-        let mut call =
-            runtime.before_turn(&snapshot.plugin_id, plugin_input, call_cancel.clone());
+        let mut call = runtime.before_turn(&snapshot.plugin_id, plugin_input, call_cancel.clone());
         let outcome = tokio::select! {
             biased;
             () = cancel.cancelled() => {
@@ -2173,28 +2138,24 @@ mod tests {
     use agent::extensions::{
         AnchorPositionV15, AssistantReply, BlockAnchorV15, ContextPositionV15, DeliveryKind,
         FailurePolicyV15, HostPromptBlockV15, InsertPositionV15, InsertRoleV15, MessageAppendV15,
-        MessageOriginV15, MessageTextEditV15, ModelParameterKindV15,
-        ModelRequestV15, ParameterValueV15, PluginRef, PromptBlockInfoV15, PromptBudgetV15,
-        PromptDropReason, PromptDropReasonV15, PromptInterpolator, PromptLayoutRequestV15,
-        PromptSectionRequest, RebuildReasonV15, ReplyOutcome, RequestEditV15, RequestInsertV15,
-        RequestMessageInfoV15, RequestMessageV15, RequestOverlayV15, RequestRoleV15,
-        RequestToolInfoV15, RequestToolSetV15, RequestTriggerV15, RetryDirectiveV15,
-        RetryErrorFallbackV15, SectionPlacementV15, StreamChannelV15, StreamDecisionV15,
-        StreamEventV15, StreamPartV15, ToolResultDecisionV15, ToolResultInputV15, TurnInput,
-        TurnOutcome,
+        MessageOriginV15, MessageTextEditV15, ModelParameterKindV15, ModelRequestV15,
+        ParameterValueV15, PluginRef, PromptBlockInfoV15, PromptBudgetV15, PromptDropReason,
+        PromptDropReasonV15, PromptInterpolator, PromptLayoutRequestV15, PromptSectionRequest,
+        RebuildReasonV15, ReplyOutcome, RequestEditV15, RequestInsertV15, RequestMessageInfoV15,
+        RequestMessageV15, RequestOverlayV15, RequestRoleV15, RequestToolInfoV15,
+        RequestToolSetV15, RequestTriggerV15, RetryDirectiveV15, RetryErrorFallbackV15,
+        SectionPlacementV15, StreamChannelV15, StreamDecisionV15, StreamEventV15, StreamPartV15,
+        ToolResultDecisionV15, ToolResultInputV15, TurnInput, TurnOutcome,
     };
     use agent::{AgentError, RunSource, ToolScope};
     use plugins::{PluginError, PluginErrorCode, PluginId};
     use types::{CancellationToken, RunId};
 
     use super::*;
-    use crate::plugin_assistant::{
-        AssistantPluginSnapshot, effective_switches, RegistryAssistant,
-    };
+    use crate::plugin_assistant::{AssistantPluginSnapshot, RegistryAssistant, effective_switches};
     use crate::{PluginAssistantHookStatus, StateMutex};
 
-    const ALL_PERMISSIONS: &str =
-        "assistant_prompt = true\nassistant_prompt_replace = true\nassistant_input = true\nassistant_observe = true\n";
+    const ALL_PERMISSIONS: &str = "assistant_prompt = true\nassistant_prompt_replace = true\nassistant_input = true\nassistant_observe = true\n";
     const SECTIONS_MANIFEST: &str = "[contributions.assistant.sections]\nreplace_all = false\n";
     const SECTIONS_REPLACE_MANIFEST: &str =
         "[contributions.assistant.sections]\nreplace_all = true\n";
@@ -2382,8 +2343,7 @@ mod tests {
             request: plugins::PromptRequest,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<Vec<plugins::PromptSection>, PluginError>> {
-            lock(&self.prompt_section_calls)
-                .push((plugin.as_str().to_owned(), request));
+            lock(&self.prompt_section_calls).push((plugin.as_str().to_owned(), request));
             let response = {
                 let mut responses = lock(&self.prompt_sections_responses);
                 responses
@@ -2435,8 +2395,7 @@ mod tests {
             reply: plugins::AssistantReply,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<plugins::ReplyDecision, PluginError>> {
-            lock(&self.after_assistant_calls)
-                .push((plugin.as_str().to_owned(), reply));
+            lock(&self.after_assistant_calls).push((plugin.as_str().to_owned(), reply));
             let response = {
                 let mut responses = lock(&self.after_assistant_responses);
                 responses
@@ -2459,11 +2418,7 @@ mod tests {
             timeout: Duration,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<plugins::PromptLayoutResult, PluginError>> {
-            lock(&self.prompt_layout_calls).push((
-                plugin.as_str().to_owned(),
-                request,
-                timeout,
-            ));
+            lock(&self.prompt_layout_calls).push((plugin.as_str().to_owned(), request, timeout));
             let response = {
                 let mut responses = lock(&self.prompt_layout_responses);
                 responses
@@ -2489,8 +2444,7 @@ mod tests {
             request: plugins::ModelRequest,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<plugins::RequestExtension, PluginError>> {
-            lock(&self.before_model_request_calls)
-                .push((plugin.as_str().to_owned(), request));
+            lock(&self.before_model_request_calls).push((plugin.as_str().to_owned(), request));
             let response = {
                 let mut responses = lock(&self.before_model_request_responses);
                 responses
@@ -2512,8 +2466,7 @@ mod tests {
             event: plugins::StreamEvent,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<plugins::StreamDecision, PluginError>> {
-            lock(&self.stream_gate_calls)
-                .push((plugin.as_str().to_owned(), event));
+            lock(&self.stream_gate_calls).push((plugin.as_str().to_owned(), event));
             let response = {
                 let mut responses = lock(&self.stream_gate_responses);
                 responses
@@ -2531,8 +2484,7 @@ mod tests {
             value: plugins::ToolResultInput,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<plugins::ToolResultDecision, PluginError>> {
-            lock(&self.after_tool_result_calls)
-                .push((plugin.as_str().to_owned(), value));
+            lock(&self.after_tool_result_calls).push((plugin.as_str().to_owned(), value));
             let response = {
                 let mut responses = lock(&self.after_tool_result_responses);
                 responses
@@ -2979,11 +2931,8 @@ mod tests {
     async fn prompt_sections_section_budget_tracks_remaining_chars_after_earlier_plugins() {
         let first_manifest =
             assistant_manifest("example.first-budget", ALL_PERMISSIONS, SECTIONS_MANIFEST);
-        let second_manifest = assistant_manifest(
-            "example.second-budget",
-            ALL_PERMISSIONS,
-            SECTIONS_MANIFEST,
-        );
+        let second_manifest =
+            assistant_manifest("example.second-budget", ALL_PERMISSIONS, SECTIONS_MANIFEST);
         let first = active_snapshot(
             "example.first-budget",
             "First Budget",
@@ -3134,22 +3083,10 @@ mod tests {
         let cancel = CancellationToken::new();
         let request = prompt_request("session-1", RunId::new(), ToolScope::Main);
         let snapshots = [snapshot];
-        let first = prompt_sections_with_runtime(
-            &request,
-            &snapshots,
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        );
-        let second = prompt_sections_with_runtime(
-            &request,
-            &snapshots,
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        );
+        let first =
+            prompt_sections_with_runtime(&request, &snapshots, &runtime, &cache, "en", &cancel);
+        let second =
+            prompt_sections_with_runtime(&request, &snapshots, &runtime, &cache, "en", &cancel);
         let (first, second) = tokio::join!(first, second);
         assert_eq!(first.expect("first").suffix[0].text, "shared");
         assert_eq!(second.expect("second").suffix[0].text, "shared");
@@ -3236,11 +3173,8 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_sections_replace_over_budget_is_ignored_and_dropped() {
-        let manifest = assistant_manifest(
-            "example.over",
-            ALL_PERMISSIONS,
-            SECTIONS_REPLACE_MANIFEST,
-        );
+        let manifest =
+            assistant_manifest("example.over", ALL_PERMISSIONS, SECTIONS_REPLACE_MANIFEST);
         let snapshot = active_snapshot(
             "example.over",
             "Over",
@@ -3285,11 +3219,8 @@ mod tests {
     async fn prompt_sections_only_first_replace_plugin_gets_replace_budget() {
         let first_manifest =
             assistant_manifest("example.first", ALL_PERMISSIONS, SECTIONS_REPLACE_MANIFEST);
-        let second_manifest = assistant_manifest(
-            "example.second",
-            ALL_PERMISSIONS,
-            SECTIONS_REPLACE_MANIFEST,
-        );
+        let second_manifest =
+            assistant_manifest("example.second", ALL_PERMISSIONS, SECTIONS_REPLACE_MANIFEST);
         let first = active_snapshot(
             "example.first",
             "First",
@@ -3309,9 +3240,7 @@ mod tests {
         );
         runtime.push_prompt_sections(
             "example.second",
-            PromptResponse::Sections(vec![replace_section(
-                "main", 0, "second", false, false,
-            )]),
+            PromptResponse::Sections(vec![replace_section("main", 0, "second", false, false)]),
         );
         let request = PromptSectionRequest {
             fixed_required: 10_000,
@@ -3342,11 +3271,8 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_sections_filters_unauthorized_placements_and_prompt_help() {
-        let manifest = assistant_manifest(
-            "example.filter",
-            ALL_PERMISSIONS,
-            SECTIONS_REPLACE_MANIFEST,
-        );
+        let manifest =
+            assistant_manifest("example.filter", ALL_PERMISSIONS, SECTIONS_REPLACE_MANIFEST);
         let grants = plugins::PermissionGrants::default().with_assistant_prompt(true);
         let snapshot = make_snapshot(
             "example.filter",
@@ -3497,16 +3423,10 @@ mod tests {
         let cancel = CancellationToken::new();
         let request = prompt_request("session-1", RunId::new(), ToolScope::Main);
         let snapshots = [snapshot.clone()];
-        let result = prompt_sections_with_runtime(
-            &request,
-            &snapshots,
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        )
-        .await
-        .expect("first");
+        let result =
+            prompt_sections_with_runtime(&request, &snapshots, &runtime, &cache, "en", &cancel)
+                .await
+                .expect("first");
         assert_eq!(result.suffix[0].text, "call-0");
         assert_eq!(runtime.prompt_call_count("example.cache"), 1);
 
@@ -3539,16 +3459,10 @@ mod tests {
         assert_eq!(result.suffix[0].text, "call-1");
         assert_eq!(runtime.prompt_call_count("example.cache"), 2);
 
-        let result = prompt_sections_with_runtime(
-            &request,
-            &snapshots,
-            &runtime,
-            &cache,
-            "zh-CN",
-            &cancel,
-        )
-        .await
-        .expect("locale miss");
+        let result =
+            prompt_sections_with_runtime(&request, &snapshots, &runtime, &cache, "zh-CN", &cancel)
+                .await
+                .expect("locale miss");
         assert_eq!(result.suffix[0].text, "call-2");
         assert_eq!(runtime.prompt_call_count("example.cache"), 3);
 
@@ -3598,16 +3512,10 @@ mod tests {
             1,
             0,
         );
-        let result = prompt_sections_with_runtime(
-            &request,
-            &[revised],
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        )
-        .await
-        .expect("sections revision miss");
+        let result =
+            prompt_sections_with_runtime(&request, &[revised], &runtime, &cache, "en", &cancel)
+                .await
+                .expect("sections revision miss");
         assert_eq!(result.suffix[0].text, "call-5");
         assert_eq!(runtime.prompt_call_count("example.cache"), 6);
 
@@ -3622,16 +3530,10 @@ mod tests {
             1,
             1,
         );
-        let result = prompt_sections_with_runtime(
-            &request,
-            &[switched],
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        )
-        .await
-        .expect("switches revision miss");
+        let result =
+            prompt_sections_with_runtime(&request, &[switched], &runtime, &cache, "en", &cancel)
+                .await
+                .expect("switches revision miss");
         assert_eq!(result.suffix[0].text, "call-6");
         assert_eq!(runtime.prompt_call_count("example.cache"), 7);
 
@@ -3646,16 +3548,10 @@ mod tests {
             1,
             1,
         );
-        let result = prompt_sections_with_runtime(
-            &request,
-            &[upgraded],
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        )
-        .await
-        .expect("version miss");
+        let result =
+            prompt_sections_with_runtime(&request, &[upgraded], &runtime, &cache, "en", &cancel)
+                .await
+                .expect("version miss");
         assert_eq!(result.suffix[0].text, "call-7");
         assert_eq!(runtime.prompt_call_count("example.cache"), 8);
     }
@@ -3743,16 +3639,10 @@ mod tests {
         assert_eq!(result.suffix[0].text, "dyn-1");
         assert_eq!(runtime.prompt_call_count("example.dynamic"), 2);
 
-        let result = prompt_sections_with_runtime(
-            &run_two,
-            &[snapshot],
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        )
-        .await
-        .expect("run two reuse");
+        let result =
+            prompt_sections_with_runtime(&run_two, &[snapshot], &runtime, &cache, "en", &cancel)
+                .await
+                .expect("run two reuse");
         assert_eq!(result.suffix[0].text, "dyn-1");
         assert_eq!(runtime.prompt_call_count("example.dynamic"), 2);
     }
@@ -3800,16 +3690,10 @@ mod tests {
             1,
             0,
         );
-        let result = prompt_sections_with_runtime(
-            &request,
-            &[verbose],
-            &runtime,
-            &cache,
-            "en",
-            &cancel,
-        )
-        .await
-        .expect("v1");
+        let result =
+            prompt_sections_with_runtime(&request, &[verbose], &runtime, &cache, "en", &cancel)
+                .await
+                .expect("v1");
         assert_eq!(result.suffix[0].text, "v1");
         assert_eq!(runtime.prompt_call_count("example.changed"), 2);
 
@@ -3879,12 +3763,7 @@ mod tests {
         let mut cache = PromptCache::default();
         for index in 0..1000 {
             let session = format!("session-{index}");
-            cache.insert(
-                cache_key(&session),
-                Vec::new(),
-                false,
-                None,
-            );
+            cache.insert(cache_key(&session), Vec::new(), false, None);
         }
         assert!(cache.entries.len() <= PROMPT_CACHE_MAX_ENTRIES);
         assert!(cache.sessions.len() <= PROMPT_CACHE_MAX_SESSIONS);
@@ -3924,10 +3803,7 @@ mod tests {
             "example.skip",
             PromptResponse::Error(PluginErrorCode::Timeout),
         );
-        runtime.push_prompt_sections(
-            "example.skip",
-            PromptResponse::Error(PluginErrorCode::Trap),
-        );
+        runtime.push_prompt_sections("example.skip", PromptResponse::Error(PluginErrorCode::Trap));
         let request = prompt_request("session-1", RunId::new(), ToolScope::Main);
         let cache = StateMutex::new(PromptCache::default());
         let result = prompt_sections_with_runtime(
@@ -3969,10 +3845,7 @@ mod tests {
         );
         let runtime = FakeRuntime::default();
         for expected_code in [PluginErrorCode::Timeout, PluginErrorCode::Trap] {
-            runtime.push_prompt_sections(
-                "example.block",
-                PromptResponse::Error(expected_code),
-            );
+            runtime.push_prompt_sections("example.block", PromptResponse::Error(expected_code));
             let error = prompt_sections_with_runtime(
                 &request,
                 &[block.clone()],
@@ -4040,15 +3913,11 @@ mod tests {
         let runtime = FakeRuntime::default();
         runtime.push_before_turn(
             "example.one",
-            TurnResponse::Decision(plugins::TurnDecision::Rewrite(format!(
-                "first {mention}"
-            ))),
+            TurnResponse::Decision(plugins::TurnDecision::Rewrite(format!("first {mention}"))),
         );
         runtime.push_before_turn(
             "example.two",
-            TurnResponse::Decision(plugins::TurnDecision::Rewrite(format!(
-                "second {mention}"
-            ))),
+            TurnResponse::Decision(plugins::TurnDecision::Rewrite(format!("second {mention}"))),
         );
         let mut input = turn_input(&format!("original {mention}"), ToolScope::Main);
         input.attachment_count = 2;
@@ -4122,7 +3991,11 @@ mod tests {
         let block = active_snapshot(
             "example.block-g",
             "Blocked",
-            &assistant_manifest("example.block-g", ALL_PERMISSIONS, BEFORE_TURN_BLOCK_MANIFEST),
+            &assistant_manifest(
+                "example.block-g",
+                ALL_PERMISSIONS,
+                BEFORE_TURN_BLOCK_MANIFEST,
+            ),
             (false, false, true, false),
         );
         let runtime = FakeRuntime::default();
@@ -4269,9 +4142,7 @@ mod tests {
         );
         runtime.push_before_turn(
             "example.marker-next",
-            TurnResponse::Decision(plugins::TurnDecision::Rewrite(format!(
-                "kept {mention}"
-            ))),
+            TurnResponse::Decision(plugins::TurnDecision::Rewrite(format!("kept {mention}"))),
         );
         let original = format!("original {mention}");
         let outcome = before_turn_with_runtime(
@@ -4391,7 +4262,10 @@ mod tests {
         )
         .await
         .expect_err("block after budget");
-        if let AgentError::PluginRejected { plugin_id, reason, .. } = error {
+        if let AgentError::PluginRejected {
+            plugin_id, reason, ..
+        } = error
+        {
             assert_eq!(plugin_id, "example.after-block");
             assert_eq!(reason, "Plugin After Block could not process this message");
         } else {
@@ -4420,11 +4294,7 @@ mod tests {
                 runtime.push_prompt_sections(
                     plugin,
                     PromptResponse::Sections(vec![prefix_section(
-                        "scope",
-                        0,
-                        plugin,
-                        false,
-                        false,
+                        "scope", 0, plugin, false, false,
                     )]),
                 );
                 runtime.push_before_turn(
@@ -4478,8 +4348,7 @@ mod tests {
         assert_eq!(last_prompt_call.1.scope(), plugins::RunScope::Child);
         assert_eq!(last_prompt_call.1.source(), plugins::RunSource::SubAgent);
 
-        let mut scheduled_request =
-            prompt_request("session-1", RunId::new(), ToolScope::Scheduled);
+        let mut scheduled_request = prompt_request("session-1", RunId::new(), ToolScope::Scheduled);
         scheduled_request.source = RunSource::Automation {
             task_id: "task".to_owned(),
             run_id: "run".to_owned(),
@@ -4524,7 +4393,10 @@ mod tests {
         let last_before_call = runtime.before_turn_calls().pop().expect("before call");
         assert_eq!(last_before_call.1.scope(), plugins::RunScope::Child);
         assert_eq!(last_before_call.1.source(), plugins::RunSource::SubAgent);
-        assert_eq!(last_before_call.1.delivery(), plugins::DeliveryKind::Immediate);
+        assert_eq!(
+            last_before_call.1.delivery(),
+            plugins::DeliveryKind::Immediate
+        );
 
         let mut scheduled_input = turn_input("hello", ToolScope::Scheduled);
         scheduled_input.source = RunSource::Automation {
@@ -4587,10 +4459,7 @@ mod tests {
             after_assistant_with_runtime(&child_reply, &snapshots, &runtime, "en", &cancel).await;
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].plugin.id, "example.child-only");
-        let last_reply_call = runtime
-            .after_assistant_calls()
-            .pop()
-            .expect("after call");
+        let last_reply_call = runtime.after_assistant_calls().pop().expect("after call");
         assert_eq!(last_reply_call.1.scope(), plugins::RunScope::Child);
         assert_eq!(last_reply_call.1.source(), plugins::RunSource::SubAgent);
 
@@ -4600,20 +4469,20 @@ mod tests {
             task_id: "task".to_owned(),
             run_id: "run".to_owned(),
         };
-        let contexts = after_assistant_with_runtime(
-            &scheduled_reply,
+        let contexts =
+            after_assistant_with_runtime(&scheduled_reply, &snapshots, &runtime, "en", &cancel)
+                .await;
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(contexts[0].plugin.id, "example.child-only");
+
+        let main_contexts = after_assistant_with_runtime(
+            &assistant_reply("reply"),
             &snapshots,
             &runtime,
             "en",
             &cancel,
         )
         .await;
-        assert_eq!(contexts.len(), 1);
-        assert_eq!(contexts[0].plugin.id, "example.child-only");
-
-        let main_contexts =
-            after_assistant_with_runtime(&assistant_reply("reply"), &snapshots, &runtime, "en", &cancel)
-                .await;
         assert_eq!(main_contexts.len(), 1);
         assert_eq!(main_contexts[0].plugin.id, "example.main-only");
 
@@ -4707,7 +4576,10 @@ mod tests {
             &[sections.clone()],
             plugins::RunScope::Main
         ));
-        assert!(!has_v1_5_contributions(&[sections], plugins::RunScope::Child));
+        assert!(!has_v1_5_contributions(
+            &[sections],
+            plugins::RunScope::Child
+        ));
 
         let request = make_v1_5_snapshot(
             "example.v15-request",
@@ -4722,10 +4594,7 @@ mod tests {
             },
             full_grants_v1_5(),
         );
-        assert!(has_v1_5_contributions(
-            &[request],
-            plugins::RunScope::Main
-        ));
+        assert!(has_v1_5_contributions(&[request], plugins::RunScope::Main));
 
         let stream = make_v1_5_snapshot(
             "example.v15-stream",
@@ -5055,14 +4924,22 @@ mod tests {
         let v1_4 = active_snapshot(
             "example.v14-replace",
             "V14 Replace",
-            &assistant_manifest("example.v14-replace", ALL_PERMISSIONS, SECTIONS_REPLACE_MANIFEST),
+            &assistant_manifest(
+                "example.v14-replace",
+                ALL_PERMISSIONS,
+                SECTIONS_REPLACE_MANIFEST,
+            ),
             (true, true, false, false),
         );
         let runtime = FakeRuntime::default();
         runtime.push_prompt_sections(
             "example.v14-replace",
             PromptResponse::Sections(vec![replace_section(
-                "main", 0, "replacement", false, false,
+                "main",
+                0,
+                "replacement",
+                false,
+                false,
             )]),
         );
         let cache = StateMutex::new(PromptCache::default());
@@ -5140,12 +5017,7 @@ mod tests {
             &assistant_manifest("example.v14-meta", ALL_PERMISSIONS, SECTIONS_MANIFEST),
             (true, false, false, false),
         );
-        let snapshots = [
-            all,
-            scheduled_request,
-            no_request_switch,
-            v1_4,
-        ];
+        let snapshots = [all, scheduled_request, no_request_switch, v1_4];
 
         let main_requests = v1_5_request_plugin_metas(&snapshots, plugins::RunScope::Main);
         assert_eq!(main_requests.len(), 1);
@@ -5165,9 +5037,7 @@ mod tests {
         assert_eq!(scheduled_requests[0].on_failure, FailurePolicyV15::Skip);
         assert_eq!(scheduled_requests[0].max_context_chars, 1024);
         assert_eq!(scheduled_requests[0].timeout_ms, 600);
-        assert!(
-            v1_5_request_plugin_metas(&snapshots, plugins::RunScope::PromptHelp).is_empty()
-        );
+        assert!(v1_5_request_plugin_metas(&snapshots, plugins::RunScope::PromptHelp).is_empty());
 
         let main_streams = v1_5_stream_plugin_metas(&snapshots, plugins::RunScope::Main);
         assert_eq!(main_streams.len(), 2);
@@ -5197,20 +5067,14 @@ mod tests {
         assert_eq!(main_tool_results[0].plugin.id, "example.v15-all");
         assert_eq!(main_tool_results[0].timeout_ms, 350);
         assert_eq!(main_tool_results[0].on_failure, FailurePolicyV15::Block);
-        assert!(
-            v1_5_tool_result_plugin_metas(&snapshots, plugins::RunScope::Child).is_empty()
-        );
+        assert!(v1_5_tool_result_plugin_metas(&snapshots, plugins::RunScope::Child).is_empty());
     }
 
     #[tokio::test]
     async fn v1_5_invoke_methods_convert_payloads_and_map_failures() {
         let snapshot = make_v1_5_snapshot(
             "example.v15-invoke",
-            &assistant_manifest_v1_5(
-                "example.v15-invoke",
-                ALL_PERMISSIONS_V15,
-                V1_5_ALL_MANIFEST,
-            ),
+            &assistant_manifest_v1_5("example.v15-invoke", ALL_PERMISSIONS_V15, V1_5_ALL_MANIFEST),
             RegistryAssistant {
                 sections: true,
                 replace_all: true,
@@ -5280,7 +5144,10 @@ mod tests {
         )
         .await
         .expect("extension");
-        assert_eq!(extension.contexts[0].position, ContextPositionV15::PreMessages);
+        assert_eq!(
+            extension.contexts[0].position,
+            ContextPositionV15::PreMessages
+        );
         assert_eq!(
             extension.parameters[0].value,
             ParameterValueV15::Choice("high".to_owned())
@@ -5394,11 +5261,11 @@ mod tests {
         match decision {
             StreamDecisionV15::Retry(directive) => {
                 assert_eq!(directive.reason, "retry");
+                assert_eq!(directive.fallback_on_error, RetryErrorFallbackV15::Abort);
                 assert_eq!(
-                    directive.fallback_on_error,
-                    RetryErrorFallbackV15::Abort
+                    directive.contexts[0].position,
+                    ContextPositionV15::SystemSuffix
                 );
-                assert_eq!(directive.contexts[0].position, ContextPositionV15::SystemSuffix);
                 assert_eq!(
                     directive.parameters[0].value,
                     ParameterValueV15::Integer(2048)
@@ -5407,15 +5274,19 @@ mod tests {
             other => panic!("unexpected stream decision: {other:?}"),
         }
         let stream_calls = runtime.stream_gate_calls();
-        assert_eq!(stream_calls[0].1.held_parts[0].channel, plugins::StreamChannel::Answer);
-        assert_eq!(stream_calls[0].1.new_parts[0].channel, plugins::StreamChannel::Thinking);
+        assert_eq!(
+            stream_calls[0].1.held_parts[0].channel,
+            plugins::StreamChannel::Answer
+        );
+        assert_eq!(
+            stream_calls[0].1.new_parts[0].channel,
+            plugins::StreamChannel::Thinking
+        );
         assert!(stream_calls[0].1.contains_tool_call);
 
         runtime.push_after_tool_result(
             "example.v15-invoke",
-            ToolResultResponse::Decision(plugins::ToolResultDecision::Replace(
-                "clean".to_owned(),
-            )),
+            ToolResultResponse::Decision(plugins::ToolResultDecision::Replace("clean".to_owned())),
         );
         let tool_input = ToolResultInputV15 {
             session_id: "session-1".to_owned(),
@@ -5438,7 +5309,10 @@ mod tests {
         )
         .await
         .expect("tool decision");
-        assert_eq!(tool_decision, ToolResultDecisionV15::Replace("clean".to_owned()));
+        assert_eq!(
+            tool_decision,
+            ToolResultDecisionV15::Replace("clean".to_owned())
+        );
         let tool_calls = runtime.after_tool_result_calls();
         assert_eq!(tool_calls[0].1.call_id, "call-1");
         assert_eq!(tool_calls[0].1.output_truncated, true);
@@ -5563,7 +5437,10 @@ mod tests {
             converted_request.rebuild_reason,
             Some(plugins::RebuildReason::Steer)
         );
-        assert_eq!(converted_request.messages[0].role, plugins::RequestRole::Tool);
+        assert_eq!(
+            converted_request.messages[0].role,
+            plugins::RequestRole::Tool
+        );
         assert_eq!(
             converted_request.messages[0].origin,
             plugins::MessageOrigin::PluginInserted
@@ -5594,8 +5471,14 @@ mod tests {
             is_final: true,
         };
         let converted_event = stream_event_to_plugins(&stream_event);
-        assert_eq!(converted_event.held_parts[0].channel, plugins::StreamChannel::Thinking);
-        assert_eq!(converted_event.new_parts[0].channel, plugins::StreamChannel::Answer);
+        assert_eq!(
+            converted_event.held_parts[0].channel,
+            plugins::StreamChannel::Thinking
+        );
+        assert_eq!(
+            converted_event.new_parts[0].channel,
+            plugins::StreamChannel::Answer
+        );
         assert_eq!(converted_event.hold_limit, 9);
         assert!(converted_event.contains_tool_call);
         assert!(converted_event.is_final);
@@ -5689,7 +5572,10 @@ mod tests {
                 drop_tool_messages: true,
             }),
         });
-        assert_eq!(extension.contexts[0].position, ContextPositionV15::PostMessages);
+        assert_eq!(
+            extension.contexts[0].position,
+            ContextPositionV15::PostMessages
+        );
         assert_eq!(
             extension.parameters[0].value,
             ParameterValueV15::Boolean(true)
@@ -5721,7 +5607,10 @@ mod tests {
                 text: "more".to_owned(),
             })
         );
-        assert_eq!(overlay.edits[3], RequestEditV15::AppendLastUser("last".to_owned()));
+        assert_eq!(
+            overlay.edits[3],
+            RequestEditV15::AppendLastUser("last".to_owned())
+        );
         assert_eq!(
             overlay.edits[4],
             RequestEditV15::InsertMessages(RequestInsertV15 {
@@ -5735,15 +5624,14 @@ mod tests {
         assert_eq!(overlay.tools, Some(RequestToolSetV15::None));
         assert!(overlay.drop_tool_messages);
 
-        let retry = stream_decision_from_plugins(plugins::StreamDecision::Retry(
-            plugins::RetryDirective {
+        let retry =
+            stream_decision_from_plugins(plugins::StreamDecision::Retry(plugins::RetryDirective {
                 reason: "again".to_owned(),
                 contexts: Vec::new(),
                 parameters: Vec::new(),
                 overlay: None,
                 fallback_on_error: plugins::RetryErrorFallback::ReplayBuffered,
-            },
-        ));
+            }));
         assert!(matches!(
             retry,
             StreamDecisionV15::Retry(RetryDirectiveV15 {
@@ -5768,12 +5656,14 @@ mod tests {
             ToolResultDecisionV15::Keep
         );
         assert_eq!(
-            tool_result_decision_from_plugins(plugins::ToolResultDecision::Replace("new".to_owned())),
+            tool_result_decision_from_plugins(plugins::ToolResultDecision::Replace(
+                "new".to_owned()
+            )),
             ToolResultDecisionV15::Replace("new".to_owned())
         );
 
-        let descriptor = model_parameter_descriptor_from_plugins(
-            plugins::ModelParameterDescriptor {
+        let descriptor =
+            model_parameter_descriptor_from_plugins(plugins::ModelParameterDescriptor {
                 id: "thinking".to_owned(),
                 kind: plugins::ModelParameterKind::Choice,
                 choices: vec!["off".to_owned(), "high".to_owned()],
@@ -5781,18 +5671,20 @@ mod tests {
                 maximum: None,
                 default: Some(plugins::ParameterValue::Choice("off".to_owned())),
                 description_key: "key".to_owned(),
-            },
-        );
+            });
         assert_eq!(descriptor.kind, ModelParameterKindV15::Choice);
-        assert_eq!(descriptor.choices, vec!["off".to_owned(), "high".to_owned()]);
+        assert_eq!(
+            descriptor.choices,
+            vec!["off".to_owned(), "high".to_owned()]
+        );
         assert_eq!(
             descriptor.default,
             Some(ParameterValueV15::Choice("off".to_owned()))
         );
         assert_eq!(descriptor.description_key, "key");
 
-        let number_descriptor = model_parameter_descriptor_from_plugins(
-            plugins::ModelParameterDescriptor {
+        let number_descriptor =
+            model_parameter_descriptor_from_plugins(plugins::ModelParameterDescriptor {
                 id: "temperature".to_owned(),
                 kind: plugins::ModelParameterKind::Number,
                 choices: Vec::new(),
@@ -5800,8 +5692,7 @@ mod tests {
                 maximum: Some(2.0),
                 default: Some(plugins::ParameterValue::Number(1.0)),
                 description_key: "number".to_owned(),
-            },
-        );
+            });
         assert_eq!(number_descriptor.kind, ModelParameterKindV15::Number);
         assert_eq!(number_descriptor.minimum, Some(0.0));
         assert_eq!(number_descriptor.maximum, Some(2.0));
@@ -5867,7 +5758,10 @@ mod tests {
         assert!(batch.contributions.is_empty());
         assert_eq!(batch.dropped.len(), 1);
         assert_eq!(batch.dropped[0].reason, PromptDropReasonV15::Failed);
-        assert_eq!(runtime.prompt_layout_calls()[1].2, Duration::from_millis(100));
+        assert_eq!(
+            runtime.prompt_layout_calls()[1].2,
+            Duration::from_millis(100)
+        );
 
         let block = make_v1_5_snapshot(
             "example.layout-block",
@@ -5911,10 +5805,10 @@ mod tests {
 
         use agent::extensions::{AgentExtensions, TurnOutcome};
         use agent::{AgentError, ToolScope};
+        use plugins::PluginErrorCode;
         use plugins::test_support::{
             interactive_v1_4_caps, interactive_v1_4_minimal, interactive_v1_4_package, package,
         };
-        use plugins::PluginErrorCode;
         use types::{CancellationToken, RunId};
 
         use super::super::PluginAgentExtensions;
@@ -5922,142 +5816,141 @@ mod tests {
         use crate::test_support::TestAppHarness;
         use crate::{SymbolId, WorkspacePath};
 
-    #[tokio::test]
-    async fn plugin_agent_extensions_runs_real_hooks_and_stays_available_while_main_busy() {
-        let harness = TestAppHarness::start().await.expect("harness");
-        let handle = harness.handle();
-        let installed = harness
-            .install_plugin_package(interactive_v1_4_package(&interactive_v1_4_minimal()))
-            .await
-            .expect("install");
-        let plugin = installed.plugin().clone();
-        let extensions = PluginAgentExtensions::new(Arc::downgrade(&handle.0));
-        let prompt = extensions
-            .prompt_sections(
-                prompt_request("session-a", RunId::new(), ToolScope::Main),
-                CancellationToken::new(),
-            )
-            .await
-            .expect("prompt");
-        assert_eq!(prompt.suffix.len(), 1);
-        assert_eq!(prompt.suffix[0].plugin.id, "example.assistant");
-        assert_eq!(prompt.suffix[0].text, "helper prompt");
+        #[tokio::test]
+        async fn plugin_agent_extensions_runs_real_hooks_and_stays_available_while_main_busy() {
+            let harness = TestAppHarness::start().await.expect("harness");
+            let handle = harness.handle();
+            let installed = harness
+                .install_plugin_package(interactive_v1_4_package(&interactive_v1_4_minimal()))
+                .await
+                .expect("install");
+            let plugin = installed.plugin().clone();
+            let extensions = PluginAgentExtensions::new(Arc::downgrade(&handle.0));
+            let prompt = extensions
+                .prompt_sections(
+                    prompt_request("session-a", RunId::new(), ToolScope::Main),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("prompt");
+            assert_eq!(prompt.suffix.len(), 1);
+            assert_eq!(prompt.suffix[0].plugin.id, "example.assistant");
+            assert_eq!(prompt.suffix[0].text, "helper prompt");
 
-        let outcome = extensions
-            .before_turn(
-                turn_input("hello", ToolScope::Main),
-                CancellationToken::new(),
+            let outcome = extensions
+                .before_turn(
+                    turn_input("hello", ToolScope::Main),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("before turn");
+            if let TurnOutcome::Rewritten { text, rewrites } = outcome {
+                assert_eq!(text, "rewritten text");
+                assert_eq!(rewrites.len(), 1);
+                assert_eq!(rewrites[0].original, "hello");
+            } else {
+                panic!("expected rewrite");
+            }
+            let child = extensions
+                .before_turn(
+                    turn_input("hello", ToolScope::Child),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("child before turn");
+            assert_eq!(child, TurnOutcome::Continue);
+
+            let contexts = extensions
+                .after_assistant(assistant_reply("reply"), CancellationToken::new())
+                .await;
+            assert_eq!(contexts.len(), 1);
+            assert_eq!(contexts[0].text, "extra context");
+
+            let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+            let symbol = SymbolId::parse("shot").expect("symbol");
+            handle
+                .test_reserve_running_action(&plugin, installed.generation(), &canvas, &symbol)
+                .expect("reserve action");
+            let busy = handle
+                .0
+                .plugins
+                .assistant_invoke_tool(&plugin, "lookup", "{}", CancellationToken::new())
+                .await
+                .expect_err("busy tool");
+            assert_eq!(busy.code(), PluginErrorCode::PluginBusy);
+            let prompt_while_busy = tokio::time::timeout(
+                Duration::from_secs(2),
+                extensions.prompt_sections(
+                    prompt_request("session-b", RunId::new(), ToolScope::Main),
+                    CancellationToken::new(),
+                ),
             )
             .await
-            .expect("before turn");
-        if let TurnOutcome::Rewritten { text, rewrites } = outcome {
-            assert_eq!(text, "rewritten text");
-            assert_eq!(rewrites.len(), 1);
-            assert_eq!(rewrites[0].original, "hello");
-        } else {
-            panic!("expected rewrite");
+            .expect("prompt timeout")
+            .expect("prompt while busy");
+            assert_eq!(prompt_while_busy.suffix.len(), 1);
+            let rewrite_while_busy = tokio::time::timeout(
+                Duration::from_secs(2),
+                extensions.before_turn(
+                    turn_input("hello", ToolScope::Main),
+                    CancellationToken::new(),
+                ),
+            )
+            .await
+            .expect("before timeout")
+            .expect("before while busy");
+            assert!(!matches!(rewrite_while_busy, TurnOutcome::Continue));
+            let contexts_while_busy = tokio::time::timeout(
+                Duration::from_secs(2),
+                extensions.after_assistant(assistant_reply("reply"), CancellationToken::new()),
+            )
+            .await
+            .expect("after timeout");
+            assert_eq!(contexts_while_busy.len(), 1);
+            handle
+                .test_release_running_action(&plugin, &canvas, &symbol)
+                .expect("release action");
+            harness.shutdown().await.expect("shutdown");
         }
-        let child = extensions
-            .before_turn(
-                turn_input("hello", ToolScope::Child),
-                CancellationToken::new(),
-            )
-            .await
-            .expect("child before turn");
-        assert_eq!(child, TurnOutcome::Continue);
 
-        let contexts = extensions
-            .after_assistant(assistant_reply("reply"), CancellationToken::new())
-            .await;
-        assert_eq!(contexts.len(), 1);
-        assert_eq!(contexts[0].text, "extra context");
-
-        let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
-        let symbol = SymbolId::parse("shot").expect("symbol");
-        handle
-            .test_reserve_running_action(&plugin, installed.generation(), &canvas, &symbol)
-            .expect("reserve action");
-        let busy = handle
-            .0
-            .plugins
-            .assistant_invoke_tool(&plugin, "lookup", "{}", CancellationToken::new())
-            .await
-            .expect_err("busy tool");
-        assert_eq!(busy.code(), PluginErrorCode::PluginBusy);
-        let prompt_while_busy = tokio::time::timeout(
-            Duration::from_secs(2),
-            extensions.prompt_sections(
-                prompt_request("session-b", RunId::new(), ToolScope::Main),
-                CancellationToken::new(),
-            ),
-        )
-        .await
-        .expect("prompt timeout")
-        .expect("prompt while busy");
-        assert_eq!(prompt_while_busy.suffix.len(), 1);
-        let rewrite_while_busy = tokio::time::timeout(
-            Duration::from_secs(2),
-            extensions.before_turn(
-                turn_input("hello", ToolScope::Main),
-                CancellationToken::new(),
-            ),
-        )
-        .await
-        .expect("before timeout")
-        .expect("before while busy");
-        assert!(!matches!(rewrite_while_busy, TurnOutcome::Continue));
-        let contexts_while_busy = tokio::time::timeout(
-            Duration::from_secs(2),
-            extensions.after_assistant(assistant_reply("reply"), CancellationToken::new()),
-        )
-        .await
-        .expect("after timeout");
-        assert_eq!(contexts_while_busy.len(), 1);
-        handle
-            .test_release_running_action(&plugin, &canvas, &symbol)
-            .expect("release action");
-        harness.shutdown().await.expect("shutdown");
-    }
-
-    #[tokio::test]
-    async fn plugin_agent_extensions_maps_real_before_turn_block_failures() {
-        let harness = TestAppHarness::start().await.expect("harness");
-        let handle = harness.handle();
-        let manifest = assistant_manifest(
-            "example.real-block",
-            "assistant_input = true\n",
-            "[contributions.assistant.before_turn]\nscopes = [\"main\"]\non_failure = \"block\"\n",
-        );
-        let package = package(&manifest, &interactive_v1_4_caps(), &[("en", "{}")]);
-        harness
-            .install_plugin_package(package)
-            .await
-            .expect("install");
-        let extensions = PluginAgentExtensions::new(Arc::downgrade(&handle.0));
-        let error = extensions
-            .before_turn(
-                turn_input("hello", ToolScope::Main),
-                CancellationToken::new(),
-            )
-            .await
-            .expect_err("blocked");
-        if let AgentError::PluginRejected {
-            plugin_id,
-            plugin_name,
-            reason,
-        } = error
-        {
-            assert_eq!(plugin_id, "example.real-block");
-            assert_eq!(plugin_name, "example.real-block");
-            assert_eq!(
-                reason,
-                "Plugin example.real-block could not process this message"
+        #[tokio::test]
+        async fn plugin_agent_extensions_maps_real_before_turn_block_failures() {
+            let harness = TestAppHarness::start().await.expect("harness");
+            let handle = harness.handle();
+            let manifest = assistant_manifest(
+                "example.real-block",
+                "assistant_input = true\n",
+                "[contributions.assistant.before_turn]\nscopes = [\"main\"]\non_failure = \"block\"\n",
             );
-        } else {
-            panic!("expected rejection");
+            let package = package(&manifest, &interactive_v1_4_caps(), &[("en", "{}")]);
+            harness
+                .install_plugin_package(package)
+                .await
+                .expect("install");
+            let extensions = PluginAgentExtensions::new(Arc::downgrade(&handle.0));
+            let error = extensions
+                .before_turn(
+                    turn_input("hello", ToolScope::Main),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("blocked");
+            if let AgentError::PluginRejected {
+                plugin_id,
+                plugin_name,
+                reason,
+            } = error
+            {
+                assert_eq!(plugin_id, "example.real-block");
+                assert_eq!(plugin_name, "example.real-block");
+                assert_eq!(
+                    reason,
+                    "Plugin example.real-block could not process this message"
+                );
+            } else {
+                panic!("expected rejection");
+            }
+            harness.shutdown().await.expect("shutdown");
         }
-        harness.shutdown().await.expect("shutdown");
-    }
     }
 }
-
