@@ -57,6 +57,9 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | --- | --- |
 | `Tab` | Open add-node menu on the semantic canvas |
 | `Alt+Shift+F` | Arrange the whole canvas, or the current selection when two or more cards are selected (macOS: `Option+Shift+F`) |
+| `Cmd/Ctrl+0` | **Fit view** |
+| `Cmd/Ctrl+1` | **Reset zoom** |
+| `Alt+Shift+G` | Turn **Snap to grid** on or off (macOS: `Option+Shift+G`) |
 | `Delete` / `Backspace` | Delete selected canvas nodes |
 | `Cmd/Ctrl+C` | Copy selected canvas nodes |
 | `Cmd/Ctrl+V` | Paste canvas nodes |

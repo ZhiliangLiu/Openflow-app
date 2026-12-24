@@ -22,7 +22,9 @@ At desktop window widths the left and right side panels float over the full-widt
 | Pan | Drag empty canvas space, hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |
 | Card detail while zooming | Cards choose their layout from the on-screen card size (canvas size × zoom), so zooming reveals or hides whole rows instead of squeezing text. A standard-width card shows its full layout at about `0.72x` and keeps fewer rows as it shrinks; below `0.45x` cards collapse to compact category-colored blocks so large graphs stay fast and legible. |
-| Grid Snap | Optional grid snapping aligns dragged cards cleanly on spatial coordinates. |
+| Fit view (`Cmd/Ctrl+0`) | Frames every card inside the uncovered canvas area. It does nothing on an empty canvas. |
+| Reset zoom (`Cmd/Ctrl+1`) | Returns to `1.0x` around the center of the visible canvas. |
+| Snap to grid (`Alt+Shift+G`, macOS `Option+Shift+G`) | Turns optional grid snapping on or off. While it is on, dragged cards align to the grid. |
 | Minimap | When the graph extends beyond the viewport and there is room beside the run bar, drag the viewport on the minimap to pan. Widen the canvas to make room. |
 | Arrange canvas (`Alt+Shift+F`) | Arranges the whole canvas, or the current selection when two or more cards are selected. See [Canvas Arrangement](#canvas-arrangement). |
 
@@ -362,6 +364,7 @@ When any generation node is queued or actively generating, Openflow shows that s
 | :--- | :--- |
 | Canvas card (`Image`, `Video`, `Audio`) | Shows the `Queued` or `Generating` status with elapsed time or progress when reported in the metadata row at Full and Compact, or as a tooltip-bearing state dot on the icon or preview at Minimal and Glyph, together with the `GenerationFrame` placeholder with shimmer and breathing aura (`16:9` for image and video, compact `16:5` for audio). Within those tiers, the running frame or state dot remains visible. |
 | Canvas card (`Text`) | Shows the `Queued` or `Generating` status with stage, elapsed time or progress when reported in the metadata row at Full and Compact, or as a tooltip-bearing state dot on the icon at Minimal and Glyph; no image frame is added. |
+| Canvas connections | While a card is generating, the `Input` and `Prompt` connections that lead into it glow, and a bright dot travels along each one once when the run starts. `Sequence` connections and connections into queued cards do not glow. See `Connection animation` in [Chapter 11](11-settings-and-customization.md). |
 | Inspector | Switches the header badge to `Queued` or `Generating` and shows a compact inline status banner (`Queued for generation…` or `Generating this node…`) with stage, elapsed time or progress when available and a `Cancel` button. |
 | Candidate takes | Switches the strip to `Running` and shows `Generating new candidate results…` above existing takes. After completion it returns to `Awaiting your choice` when takes exist, or `No candidate takes` when none exist. |
 
@@ -371,7 +374,7 @@ Right-click empty canvas space to open the canvas-level context menu:
 
 - `Add node` opens the creation submenu with `Media` and the generation node types.
 - `Paste` (`Cmd/Ctrl+V`), `Select All` (`Cmd/Ctrl+A`), `Undo` (`Cmd/Ctrl+Z`), and `Redo` (`Cmd/Ctrl+Shift+Z` / `Ctrl+Y`) act on the canvas and are disabled when unavailable.
-- `Fit view`, `Reset zoom`, and `Snap to grid` adjust the viewport and snapping; `Arrange canvas` (`Alt+Shift+F`) arranges the canvas or the current selection.
+- `Fit view` (`Cmd/Ctrl+0`), `Reset zoom` (`Cmd/Ctrl+1`), and `Snap to grid` (`Alt+Shift+G`) adjust the viewport and snapping; `Arrange canvas` (`Alt+Shift+F`) arranges the canvas or the current selection.
 
 ![Canvas Background Context Menu](../assets/screenshots/en/canvas-context-menu.png)
 

@@ -23,5 +23,5 @@ The blank-canvas context menu cannot display shortcut hints for these viewport c
 
 ## Related
 
-- [UI module specification](../docs/architecture/modules/ui.md)
-- [UI work order](../docs/migration/tasks/ui.md)
+- [UI module specification](../../docs/architecture/modules/ui.md)
+- [UI work order](../../docs/migration/tasks/ui.md)

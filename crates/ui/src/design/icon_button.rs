@@ -166,7 +166,7 @@ pub struct IconButton {
     loading: bool,
     toggled: Option<bool>,
     tooltip: Option<SharedString>,
-    shortcut: Option<Box<dyn Action>>,
+    shortcut: Option<(Box<dyn Action>, Option<&'static str>)>,
     confirming: Option<Icon>,
     reveal_group: Option<SharedString>,
     size: Option<Size>,
@@ -241,7 +241,12 @@ impl IconButton {
     }
 
     pub fn shortcut(mut self, action: &dyn Action) -> Self {
-        self.shortcut = Some(action.boxed_clone());
+        self.shortcut = Some((action.boxed_clone(), None));
+        self
+    }
+
+    pub fn shortcut_in(mut self, action: &dyn Action, context: &'static str) -> Self {
+        self.shortcut = Some((action.boxed_clone(), Some(context)));
         self
     }
 
@@ -437,7 +442,7 @@ impl RenderOnce for IconButton {
             IconButtonVariant::Outline => button,
         };
         button = match &self.shortcut {
-            Some(action) => button.tooltip_with_action(tooltip, &**action, None),
+            Some((action, context)) => button.tooltip_with_action(tooltip, &**action, *context),
             None => button.tooltip(tooltip),
         };
         button = button.when_some(self.reveal_group, |button, group| {

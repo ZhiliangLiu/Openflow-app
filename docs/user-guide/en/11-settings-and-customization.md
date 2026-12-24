@@ -38,7 +38,7 @@ Use `Preferences` for language, appearance, notifications, restore last project,
 | **Assistant notifications** | Toggle desktop notifications for AI assistant activity and completed long-running tasks. |
 | **Restore last project on launch** | Off by default. Turn it on to reopen the project you last worked on when Openflow starts; when off, Openflow opens on `Home`. |
 | **Expand asset folders** | Automatically expand folder trees when opening the **Asset library**. |
-| **Connection animation** | Animate active edges and data flow connections on the canvas. |
+| **Connection animation** | Plays a bright dot once along each `Input` and `Prompt` connection into a card when its generation starts. When this is off or **Reduce motion** is active, the dot does not play; these connections still glow until the generation ends. |
 | **Connection highlight** | Choose how canvas connections highlight: **None**, **Theme**, or **Custom**. When **Custom** is selected, enter a `#rrggbb` color; the swatch previews the last valid color and invalid values show `Enter a color as #rrggbb.` |
 
 ---
