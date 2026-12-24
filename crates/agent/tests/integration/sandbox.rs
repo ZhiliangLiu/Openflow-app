@@ -113,6 +113,42 @@ fn credential_temporary_files_are_unreadable() {
 }
 
 #[test]
+fn unreadable_personal_directories_keep_tool_files_readable() {
+    let fixture = Fixture::new();
+    let home = fixture.outside.path().join("home");
+    let files = [
+        (".config/git/config", true),
+        (".config/git/credentials", false),
+        (".config/settings.json", false),
+        ("Library/pnpm/tool", true),
+        ("Library/Python/tool", true),
+        ("Library/Containers/data", false),
+    ];
+    for (name, _) in files {
+        let path = home.join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, "content").expect("file");
+    }
+    let environment = ExecutionEnvironment::new(
+        fixture.root.path().to_path_buf(),
+        Vec::new(),
+        fixture.outside.path().join("tmp"),
+    )
+    .with_unreadable_paths(vec![home.join(".config"), home.join("Library")]);
+    for read_only in [true, false] {
+        for (name, readable) in files {
+            let output = fixture.run_in(
+                &environment,
+                "/bin/sh",
+                read_only,
+                &format!("cat '{}'", home.join(name).display()),
+            );
+            assert_eq!(output.status.success(), readable, "{name}: {output:?}");
+        }
+    }
+}
+
+#[test]
 fn temporary_directory_works_inside_an_unreadable_directory() {
     let fixture = Fixture::new();
     let environment = ExecutionEnvironment::new(

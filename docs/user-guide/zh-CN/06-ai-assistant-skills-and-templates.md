@@ -46,7 +46,7 @@ Openflow 内置的`助手`不是孤立的聊天窗口，而是能直接读写项
 
 切换档位会立即对当前会话生效，并全局保存到设置中，因此对新会话生效并在重启 Openflow 后保留。打开或切换会话时，会话运行时策略会与已保存的选择同步。
 
-沙箱内的命令只能写入项目目录和临时目录，不能改写画布文件、`openflow.toml` 和 `results`，不能访问网络，也不能读取 Openflow 保存的密钥、设置与日志（`credentials.json`、媒体连接目录、`settings.json` 和 `logs`）。用户目录下的 `.ssh`、`.aws`、`.gnupg`、`.netrc`、`.config/gh`、`.npmrc`、`.pypirc`、`.docker`、`.kube`、`.git-credentials`、`.config/gcloud`、`.azure`、`.claude`、`.codex`、`.zsh_history`、`.bash_history`、`Library/Keychains` 和 `Library/Application Support` 同样不可读取。存放在这些目录中的项目仍可正常使用。项目修改可以通过撤销恢复，因此不逐次询问。
+沙箱内的命令只能写入项目目录和临时目录，不能改写画布文件、`openflow.toml` 和 `results`，不能访问网络，也不能读取 Openflow 保存的密钥、设置与日志（`credentials.json`、媒体连接目录、`settings.json` 和 `logs`）。用户目录下的 `.ssh`、`.aws`、`.gnupg`、`.netrc`、`.npmrc`、`.pypirc`、`.docker`、`.kube`、`.git-credentials`、`.azure`、`.claude`、`.codex`、`.zsh_history`、`.bash_history`、`.config`（Git 的 `config`、`ignore` 和 `attributes` 文件除外）、`Library`（`Python` 和 `pnpm` 工具目录除外）、`Desktop`、`Documents`、`Downloads`、`Movies`、`Music` 和 `Pictures` 同样不可读取。存放在这些目录中的项目仍可正常使用。助手需要读取其中的文件时，可以申请在沙箱外运行命令；此时 macOS 可能会询问是否允许 Openflow 访问这些数据。项目修改可以通过撤销恢复，因此不逐次询问。
 
 安全边界始终优先于所选档位：计划模式下无论是否选择`完全访问`都保持只读限制；定时自动化运行绝不会自动获得沙箱外执行权限，始终保持沙箱隔离。各级子代理遵循同样的限制：主会话处于计划模式时，子代理同样只读；由定时自动化启动的子代理沿用其只读沙箱，不能向你提问或请求批准，即使你之后继续该子代理的会话也是如此。
 

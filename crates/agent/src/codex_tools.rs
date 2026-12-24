@@ -238,7 +238,7 @@ impl Tool for ExecCommandTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "exec_command",
-            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Sandboxed commands run without asking; network access and writes outside the workspace and $TMPDIR are denied. Set sandbox_permissions to require_escalated with a justification to ask the user to run a command outside the sandbox. cmd is a shell string (e.g. \"ls -la\") or an argv array (e.g. [\"ls\", \"-la\"]). stdin is closed unless interactive is true.",
+            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Sandboxed commands run without asking; network access, writes outside the workspace and $TMPDIR, and reads of personal folders outside the workspace (~/Library, ~/.config, ~/Desktop, ~/Documents, ~/Downloads, ~/Movies, ~/Music, ~/Pictures) are denied. Set sandbox_permissions to require_escalated with a justification to ask the user to run a command outside the sandbox. cmd is a shell string (e.g. \"ls -la\") or an argv array (e.g. [\"ls\", \"-la\"]). stdin is closed unless interactive is true.",
             json!({
                 "type": "object",
                 "properties": {
