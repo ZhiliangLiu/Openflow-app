@@ -2678,6 +2678,28 @@ struct CanvasOverlayBounds {
     minimap: Option<RecordedBounds>,
 }
 
+fn viewport_key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let context = Rc::new(KeyBindingContextPredicate::Identifier(
+        "SemanticCanvas".into(),
+    ));
+    let bindings: [(&'static str, Box<dyn Action>); 2] = [
+        ("secondary-0", Box::new(SemanticCanvasFitView)),
+        ("secondary-1", Box::new(SemanticCanvasResetZoom)),
+    ];
+    bindings
+        .into_iter()
+        .filter_map(|(keystrokes, action)| {
+            match KeyBinding::load(keystrokes, action, Some(context.clone()), false, None, cx) {
+                Ok(binding) => Some(binding),
+                Err(error) => {
+                    logging::warn!(keystrokes, reason = ?error, "canvas key binding rejected");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 fn canvas_edge_preferences(prefs: &UiPreferences) -> CanvasEdgePreferences {
     (
         prefs.edge_color_mode().to_owned(),
@@ -2986,11 +3008,11 @@ impl SemanticCanvasPanel {
         cx.bind_keys([
             KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
             KeyBinding::new("alt-shift-f", SemanticCanvasArrange, Some("SemanticCanvas")),
-            KeyBinding::new("alt-shift-g", SemanticCanvasToggleSnap, Some("SemanticCanvas")),
-            KeyBinding::new("cmd-0", SemanticCanvasFitView, Some("SemanticCanvas")),
-            KeyBinding::new("ctrl-0", SemanticCanvasFitView, Some("SemanticCanvas")),
-            KeyBinding::new("cmd-1", SemanticCanvasResetZoom, Some("SemanticCanvas")),
-            KeyBinding::new("ctrl-1", SemanticCanvasResetZoom, Some("SemanticCanvas")),
+            KeyBinding::new(
+                "alt-shift-g",
+                SemanticCanvasToggleSnap,
+                Some("SemanticCanvas"),
+            ),
             KeyBinding::new("delete", SemanticCanvasDelete, Some("SemanticCanvas")),
             KeyBinding::new("backspace", SemanticCanvasDelete, Some("SemanticCanvas")),
             KeyBinding::new("cmd-c", SemanticCanvasCopy, Some("SemanticCanvas")),
@@ -3012,6 +3034,8 @@ impl SemanticCanvasPanel {
             KeyBinding::new("ctrl-shift-z", Redo, Some("SemanticCanvas")),
             KeyBinding::new("ctrl-y", Redo, Some("SemanticCanvas")),
         ]);
+        let viewport_bindings = viewport_key_bindings(cx);
+        cx.bind_keys(viewport_bindings);
     }
 
     fn subscribe(&mut self, cx: &mut Context<Self>) {
@@ -7895,7 +7919,10 @@ impl SemanticCanvasPanel {
                                                     Icon::new(concept(Concept::Focus)),
                                                     t!("canvas.semantic.fit_view"),
                                                 )
-                                                .shortcut(&SemanticCanvasFitView)
+                                                .shortcut_in(
+                                                    &SemanticCanvasFitView,
+                                                    "SemanticCanvas",
+                                                )
                                                 .on_click(cx.listener(
                                                     |this, _, window, _| {
                                                         this.fit_to_view(window);
@@ -7908,7 +7935,10 @@ impl SemanticCanvasPanel {
                                                     Icon::new(concept(Concept::Retry)),
                                                     t!("canvas.semantic.reset_zoom"),
                                                 )
-                                                .shortcut(&SemanticCanvasResetZoom)
+                                                .shortcut_in(
+                                                    &SemanticCanvasResetZoom,
+                                                    "SemanticCanvas",
+                                                )
                                                 .on_click(cx.listener(|this, _, window, _| {
                                                     this.zoom_to(1.0, window);
                                                 })),
@@ -7919,7 +7949,10 @@ impl SemanticCanvasPanel {
                                                     Icon::new(concept(Concept::SnapToGrid)),
                                                     t!("canvas.semantic.snap_to_grid"),
                                                 )
-                                                .shortcut(&SemanticCanvasToggleSnap)
+                                                .shortcut_in(
+                                                    &SemanticCanvasToggleSnap,
+                                                    "SemanticCanvas",
+                                                )
                                                 .selected(self.snap_to_grid)
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.toggle_snap_to_grid(cx);
@@ -14454,6 +14487,28 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn viewport_shortcuts_use_the_platform_modifier(cx: &mut TestAppContext) {
+        for (os, expected) in [
+            (gpui_kit::OperatingSystem::Mac, ["cmd-0", "cmd-1"]),
+            (gpui_kit::OperatingSystem::Windows, ["ctrl-0", "ctrl-1"]),
+            (gpui_kit::OperatingSystem::Linux, ["ctrl-0", "ctrl-1"]),
+        ] {
+            cx.set_platform_info(gpui_kit::PlatformInfo {
+                os,
+                target: gpui_kit::PlatformTarget::Native,
+            });
+            let keystrokes = cx.update(|cx| {
+                super::viewport_key_bindings(cx)
+                    .iter()
+                    .flat_map(|binding| binding.keystrokes())
+                    .map(|keystroke| keystroke.inner().unparse(os))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(keystrokes, expected);
+        }
+    }
+
+    #[gpui_kit::test]
     fn viewport_shortcuts_and_menu_rows_match_the_toolbar(cx: &mut TestAppContext) {
         let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -14528,35 +14583,56 @@ mod tests {
             panel.read_with(window, |panel, _| (panel.viewport, panel.snap_to_grid))
         };
         settle(window);
-        for (button, keys, label, hint) in [
-            (
-                "semantic-canvas-fit",
-                ["cmd-0", "ctrl-0"].as_slice(),
-                "Fit view",
-                "kbd:ctrl-0",
-            ),
+        let (fit_hint, reset_hint) = if cfg!(target_os = "macos") {
+            ("kbd:cmd-0", "kbd:cmd-1")
+        } else {
+            ("kbd:ctrl-0", "kbd:ctrl-1")
+        };
+        let commands = [
+            ("semantic-canvas-fit", "secondary-0", "Fit view", fit_hint),
             (
                 "semantic-canvas-reset",
-                ["cmd-1", "ctrl-1"].as_slice(),
+                "secondary-1",
                 "Reset zoom",
-                "kbd:ctrl-1",
+                reset_hint,
             ),
             (
                 "semantic-canvas-snap",
-                ["alt-shift-g"].as_slice(),
+                "alt-shift-g",
                 "Snap to grid",
                 "kbd:alt-shift-g",
             ),
-        ] {
+        ];
+        for (button, _, _, hint) in commands {
+            window.update(|window, cx| window.hover(button, cx));
+            window
+                .cx
+                .background_executor
+                .advance_clock(Duration::from_secs(1));
+            settle(window);
+            assert!(
+                window.debug_bounds(hint).is_some(),
+                "{button} tooltip has no {hint}"
+            );
+        }
+        window.simulate_mouse_move(
+            gpui_kit::point(px(2.0), px(2.0)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        settle(window);
+        for (button, key, label, hint) in commands {
             reset(window);
             window.update(|window, cx| window.click(button, cx));
             let expected = outcome(window);
             assert_ne!(expected, (start, false), "{button} changed nothing");
-            for key in keys {
-                reset(window);
-                window.update(|window, cx| window.press(key, cx));
-                assert_eq!(outcome(window), expected, "{key} differs from {button}");
-            }
+            reset(window);
+            window.update(|window, cx| window.press(key, cx));
+            assert_eq!(outcome(window), expected, "{key} differs from {button}");
             reset(window);
             window.update(|window, cx| {
                 panel.update(cx, |panel, cx| {
@@ -14581,7 +14657,7 @@ mod tests {
             panel.rebuild_graph(cx);
         });
         reset(window);
-        window.update(|window, cx| window.press("ctrl-0", cx));
+        window.update(|window, cx| window.press("secondary-0", cx));
         assert_eq!(outcome(window), (start, false));
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
