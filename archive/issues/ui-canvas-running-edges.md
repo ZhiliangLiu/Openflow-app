@@ -24,6 +24,6 @@ Users cannot see which connections are feeding a running generation, and the ani
 
 ## Related
 
-- [User guide: Settings and customization (English)](../docs/user-guide/en/11-settings-and-customization.md)
-- [User guide: Settings and customization (Chinese)](../docs/user-guide/zh-CN/11-settings-and-customization.md)
-- [UI module specification](../docs/architecture/modules/ui.md)
+- [User guide: Settings and customization (English)](../../docs/user-guide/en/11-settings-and-customization.md)
+- [User guide: Settings and customization (Chinese)](../../docs/user-guide/zh-CN/11-settings-and-customization.md)
+- [UI module specification](../../docs/architecture/modules/ui.md)
