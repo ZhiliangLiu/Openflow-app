@@ -7,7 +7,6 @@ use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
 use std::ops::Range;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,6 +41,7 @@ use crate::platform::EntryKind;
 use crate::platform::FileStamp;
 use crate::platform::WorkspaceEntryKey;
 use crate::platform::WorkspaceRoot;
+use crate::platform::ensure_file_mode;
 use crate::platform::entry_identity;
 use crate::private_temporary::PrivateTemporaryDirectory;
 use crate::private_temporary::PrivateTemporaryTarget;
@@ -1300,6 +1300,7 @@ impl Workspace {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
+        self.take_append_state(&prepared.key);
         let started = Instant::now();
         let revision = FileRevision::from_bytes(&bytes);
         let temp = format!(".openflow-{}.tmp", uuid::Uuid::new_v4());
@@ -1375,6 +1376,13 @@ impl Workspace {
         Ok(revision)
     }
 
+    fn take_append_state(&self, key: &WorkspaceEntryKey) -> Option<AppendState> {
+        self.append_states
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(key)
+    }
+
     fn append_prepared(
         &self,
         prepared: PreparedWrite,
@@ -1388,11 +1396,7 @@ impl Workspace {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
-        let previous = self
-            .append_states
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&prepared.key);
+        let previous = self.take_append_state(&prepared.key);
         self.revalidate_write_entry(
             &prepared,
             &WriteMode::Overwrite {
@@ -1419,10 +1423,8 @@ impl Workspace {
             }
         };
         let appended = (|| {
-            if let Some(mode) = permissions
-                && file.metadata()?.permissions().mode() & 0o777 != mode
-            {
-                file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            if let Some(mode) = permissions {
+                ensure_file_mode(&file, mode)?;
             }
             file.seek(SeekFrom::Start(stamp.len))?;
             #[cfg(test)]

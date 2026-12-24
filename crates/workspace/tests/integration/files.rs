@@ -564,6 +564,48 @@ async fn append_conflicts_after_external_changes_without_writing() {
 }
 
 #[tokio::test]
+async fn append_revisions_follow_full_rewrites_between_appends() {
+    let (directory, workspace) = temporary_workspace().await;
+    let path = WorkspacePath::parse("log").expect("path");
+    let other_root = WorkspaceRoot::open(directory.path()).await.expect("root");
+    for writer in [workspace.clone(), Workspace::new(other_root)] {
+        std::fs::write(directory.path().join("log"), b"header\n").expect("reset");
+        let stale = workspace
+            .append_with_options(
+                &path,
+                b"first\n",
+                &FileRevision::from_bytes(b"header\n"),
+                WriteOptions::default(),
+            )
+            .await
+            .expect("append");
+        let rewritten = writer
+            .write(
+                &path,
+                b"HEADER\nFIRST\n",
+                WriteMode::Overwrite {
+                    expected: Some(stale.clone()),
+                },
+            )
+            .await
+            .expect("rewrite");
+        assert!(matches!(
+            workspace
+                .append_with_options(&path, b"second\n", &stale, WriteOptions::default())
+                .await,
+            Err(WorkspaceError::Conflict)
+        ));
+        let revision = workspace
+            .append_with_options(&path, b"second\n", &rewritten, WriteOptions::default())
+            .await
+            .expect("append after rewrite");
+        let stored = std::fs::read(directory.path().join("log")).expect("read");
+        assert_eq!(stored, b"HEADER\nFIRST\nsecond\n");
+        assert_eq!(revision, FileRevision::from_bytes(&stored));
+    }
+}
+
+#[tokio::test]
 async fn append_refuses_links_and_missing_files() {
     let (directory, workspace) = temporary_workspace().await;
     let source = directory.path().join("source");

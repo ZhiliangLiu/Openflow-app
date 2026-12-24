@@ -427,6 +427,9 @@ impl SessionDocument {
         if !self.dirty && !self.header_dirty {
             return;
         }
+        if self.header_dirty {
+            self.header_line = None;
+        }
         self.persisted_entries = self.entries.len();
         self.dirty = false;
         self.header_dirty = false;
@@ -2829,6 +2832,29 @@ mod tests {
         }
         let reopened = SessionDocument::parse(&persisted).unwrap();
         assert_eq!(ids(&reopened), ids(&document));
+    }
+
+    #[test]
+    fn rewritten_headers_and_appended_records_survive_the_next_full_encoding() {
+        let bytes = format!(
+            "{}\n{}\n",
+            header_line("session-id"),
+            item_line("a", "user", Value::String("kept".to_owned())),
+        );
+        let mut document = SessionDocument::parse(bytes.as_bytes()).unwrap();
+        document.set_parent_session("parent");
+        let mut persisted = document.encode().unwrap();
+        document.mark_persisted();
+        assert_eq!(document.encode().unwrap(), persisted);
+        document
+            .append_message("assistant", Value::String("next".to_owned()), TS2)
+            .unwrap();
+        persisted.extend(document.encode_appended_delta().unwrap().unwrap());
+        document.mark_persisted();
+        assert_eq!(document.encode().unwrap(), persisted);
+        let reopened = SessionDocument::parse(&persisted).unwrap();
+        assert_eq!(reopened.parent_session().as_deref(), Some("parent"));
+        assert_eq!(reopened.entries().len(), 2);
     }
 
     #[test]

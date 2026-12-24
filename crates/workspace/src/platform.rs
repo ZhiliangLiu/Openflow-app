@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::MetadataExt as UnixMetadataExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -86,6 +87,13 @@ pub(crate) fn entry_identity(file: &std::fs::File) -> Result<EntryIdentity, Work
         .metadata()
         .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
     Ok(EntryIdentity::from_std_metadata(&metadata))
+}
+
+pub(crate) fn ensure_file_mode(file: &std::fs::File, mode: u32) -> io::Result<()> {
+    if file.metadata()?.permissions().mode() & 0o777 == mode {
+        return Ok(());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
