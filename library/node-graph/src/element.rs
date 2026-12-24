@@ -109,6 +109,7 @@ use crate::wgpu_canvas::CardInstance;
 use crate::wgpu_canvas::CircleInstance;
 use crate::wgpu_canvas::DynamicCanvasOverlay;
 use crate::wgpu_canvas::EdgeInstance;
+use crate::wgpu_canvas::HardwareRenderTimings;
 use crate::wgpu_canvas::MAX_OFFSCREEN_DIMENSION;
 use crate::wgpu_canvas::SharedInitPoll;
 use crate::wgpu_canvas::SoftwareCanvasRenderer;
@@ -127,6 +128,7 @@ type NodeColorResolver = Rc<dyn Fn(&NodeId, &App) -> Hsla>;
 type NodeCategoryResolver = Rc<dyn Fn(&NodeId, &App) -> Option<Category>>;
 type VisibleNodesHandler = Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mut App)>;
 
+const MAX_HARDWARE_FAILURES: u32 = 3;
 const PADDING_TOLERANCE: f32 = 1.5;
 const HIGH_FANOUT_EDGE_OPACITY: f32 = 0.50;
 pub(crate) const FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
@@ -365,6 +367,10 @@ pub(crate) struct CanvasFrame {
     request_frame: bool,
     layout_us: u64,
     prepaint_us: u64,
+    offscreen_us: u64,
+    readback_wait_us: u64,
+    readback_copy_us: u64,
+    texture_update_us: u64,
     render_us: u64,
     render_backend: RenderBackend,
     rtree_queries: u32,
@@ -379,7 +385,6 @@ pub(crate) struct CanvasFrame {
     gesture: Option<GraphGesture>,
     software_mode: bool,
     offscreen_layer: OffscreenLayer,
-    dropped_wgpu_image: Option<Arc<RenderImage>>,
     expected_offscreen: bool,
     fallback_reconstructed: bool,
     hovered_node: Option<NodeId>,
@@ -590,7 +595,8 @@ struct CanvasState {
     static_edge_patches: Vec<(usize, EdgeInstance)>,
     static_card_patches: Vec<(usize, CardInstance)>,
     static_circle_patches: Vec<(usize, CircleInstance)>,
-    cached_wgpu_image: Option<(u64, Arc<RenderImage>)>,
+    cached_hardware_frame: Option<(u64, DynamicTexture)>,
+    hardware_failures: u32,
 }
 
 impl Default for CanvasState {
@@ -631,7 +637,8 @@ impl Default for CanvasState {
             static_edge_patches: Vec::new(),
             static_card_patches: Vec::new(),
             static_circle_patches: Vec::new(),
-            cached_wgpu_image: None,
+            cached_hardware_frame: None,
+            hardware_failures: 0,
         }
     }
 }
@@ -723,11 +730,6 @@ impl Element for GraphCanvas {
         let zoom = inputs.viewport.zoom;
         let edge_width = px(f32::from(frame.theme.style.canvas.edge_width));
         let active_width = px(f32::from(frame.theme.style.canvas.edge_active_width));
-        if let Some(dropped) = frame.dropped_wgpu_image.take()
-            && let Err(error) = window.drop_image(dropped)
-        {
-            debug!(?error, "failed to drop previous wgpu canvas image");
-        }
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.bounds,
@@ -987,24 +989,32 @@ impl Element for GraphCanvas {
         );
         let paint_us = paint_timer.elapsed_us();
         if let Some(perf) = &self.perf {
-            perf.frame(FrameSample::new(
-                frame.layout_us,
-                frame.prepaint_us,
-                paint_us,
-                frame.render_us,
-                frame.render_backend,
-                frame.rtree_queries,
-                frame.rtree_us,
-                frame.total_nodes,
-                frame.total_edges,
-                frame.visible_nodes,
-                frame.visible_edges,
-                frame.measures,
-                frame.hit_tests,
-                frame.hit_us,
-                frame.inputs.viewport.zoom,
-                frame.gesture,
-            ));
+            perf.frame(
+                FrameSample::new(
+                    frame.layout_us,
+                    frame.prepaint_us,
+                    paint_us,
+                    frame.render_us,
+                    frame.render_backend,
+                    frame.rtree_queries,
+                    frame.rtree_us,
+                    frame.total_nodes,
+                    frame.total_edges,
+                    frame.visible_nodes,
+                    frame.visible_edges,
+                    frame.measures,
+                    frame.hit_tests,
+                    frame.hit_us,
+                    frame.inputs.viewport.zoom,
+                    frame.gesture,
+                )
+                .with_offscreen_timings(
+                    frame.offscreen_us,
+                    frame.readback_wait_us,
+                    frame.readback_copy_us,
+                    frame.texture_update_us,
+                ),
+            );
             perf.counters(*frame.perf_counters.borrow());
         }
         if frame.request_frame {
@@ -1350,8 +1360,8 @@ impl GraphCanvas {
         window: &mut Window,
         cx: &mut App,
     ) -> CanvasFrame {
-        let mut prepaint_timer = PhaseTimer::start(self.perf.is_some());
-        let measure_layout = self.perf.as_ref().is_some_and(|perf| perf.detailed());
+        let measure = self.perf.is_some();
+        let mut prepaint_timer = PhaseTimer::start(measure);
         let (config, config_issues) = sanitize_config(&self.config);
         for issue in config_issues {
             if !state.warned_config.contains(&issue) {
@@ -1546,7 +1556,7 @@ impl GraphCanvas {
             let data = self.graph.read(cx);
             let total_nodes = data.node_count();
             let total_edges = data.edge_count();
-            let mut node_query_timer = PhaseTimer::start(measure_layout);
+            let mut node_query_timer = PhaseTimer::start(measure);
             let mut node_ids = data.nodes_in_unordered(overscan);
             rtree_us = rtree_us.saturating_add(node_query_timer.elapsed_us());
             rtree_queries = rtree_queries.saturating_add(1);
@@ -1684,7 +1694,7 @@ impl GraphCanvas {
                 };
                 (edges, count)
             } else {
-                let mut edge_query_timer = PhaseTimer::start(measure_layout);
+                let mut edge_query_timer = PhaseTimer::start(measure);
                 let mut edge_ids = data.edges_in(visible);
                 rtree_us = rtree_us.saturating_add(edge_query_timer.elapsed_us());
                 rtree_queries = rtree_queries.saturating_add(1);
@@ -1901,7 +1911,7 @@ impl GraphCanvas {
                     ),
                     None => PixelSize::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
                 };
-                let mut layout_timer = PhaseTimer::start(measure_layout);
+                let mut layout_timer = PhaseTimer::start(measure);
                 let content_size = window.with_rem_size(Some(scaled_rem_size), |window| {
                     element.layout_as_root(available, window, cx)
                 });
@@ -2031,14 +2041,14 @@ impl GraphCanvas {
         let run_dot_color = theme.colors.accent.default;
         let (hit_tests, hit_us) = state.interaction.borrow_mut().take_hit_stats();
         let gesture = state.interaction.borrow().perf_gesture();
-        let prepaint_us = prepaint_timer.elapsed_us();
         let visible_edges = visible_edges_count;
         let needs_hidpi_settle = state.backend_kind == CanvasBackendKind::WgpuHardware
             && !gesture_active
             && viewport_moving
             && window.scale_factor() > 1.0;
         let graph_identity = self.graph.entity_id().as_non_zero_u64().get();
-        let (offscreen_layer, dropped_wgpu_image, render_stats) = {
+        let mut offscreen_timer = PhaseTimer::start(measure);
+        let (offscreen_layer, render_stats) = {
             let data = self.graph.read(cx);
             render_wgpu_canvas_layer(
                 state,
@@ -2068,11 +2078,12 @@ impl GraphCanvas {
                 } else {
                     window.scale_factor()
                 },
-                measure_layout,
+                measure,
                 window,
                 cx,
             )
         };
+        let offscreen_us = offscreen_timer.elapsed_us();
         let mut fallback_reconstructed = false;
         if uses_offscreen_canvas && !offscreen_layer.is_some() {
             let data = self.graph.read(cx);
@@ -2101,6 +2112,7 @@ impl GraphCanvas {
             let mut counters = state.perf_counters.borrow_mut();
             counters.fallback_recoveries = counters.fallback_recoveries.saturating_add(1);
         }
+        let prepaint_us = prepaint_timer.elapsed_us().saturating_sub(offscreen_us);
 
         CanvasFrame {
             bounds,
@@ -2129,9 +2141,14 @@ impl GraphCanvas {
             request_frame: request_frame
                 || focus_glow.is_some()
                 || needs_measure_settle
-                || needs_hidpi_settle,
+                || needs_hidpi_settle
+                || render_stats.needs_texture_retry,
             layout_us,
             prepaint_us,
+            offscreen_us,
+            readback_wait_us: render_stats.timings.readback_wait_us,
+            readback_copy_us: render_stats.timings.readback_copy_us,
+            texture_update_us: render_stats.timings.texture_update_us,
             render_us: render_stats.elapsed_us,
             render_backend: render_stats.backend,
             rtree_queries,
@@ -2146,7 +2163,6 @@ impl GraphCanvas {
             gesture,
             software_mode,
             offscreen_layer,
-            dropped_wgpu_image,
             expected_offscreen: uses_offscreen_canvas,
             fallback_reconstructed,
             hovered_node,
@@ -2460,6 +2476,8 @@ fn paint_resize_handle(bounds: Bounds<Pixels>, theme: &AppTheme, window: &mut Wi
 struct RenderStats {
     backend: RenderBackend,
     elapsed_us: u64,
+    timings: HardwareRenderTimings,
+    needs_texture_retry: bool,
 }
 
 #[expect(
@@ -2617,16 +2635,11 @@ fn render_wgpu_canvas_layer(
     measure: bool,
     window: &mut Window,
     cx: &App,
-) -> (
-    OffscreenLayer,
-    Option<Arc<RenderImage>>,
-    RenderStats,
-) {
+) -> (OffscreenLayer, RenderStats) {
     if state.backend_kind == CanvasBackendKind::GpuiBatched {
         state.software_renderer.release_dynamic_texture(window);
         return (
             OffscreenLayer::None,
-            None,
             RenderStats {
                 backend: RenderBackend::Gpui,
                 ..RenderStats::default()
@@ -2733,14 +2746,13 @@ fn render_wgpu_canvas_layer(
     let frame_key = frame_hasher.finish();
 
     if use_hardware
-        && let Some((cached_key, cached_image)) = &state.cached_wgpu_image
-        && *cached_key == frame_key
+        && let Some((cached_key, texture)) = state.cached_hardware_frame
+        && cached_key == frame_key
     {
         let mut counters = state.perf_counters.borrow_mut();
         counters.static_scene_hits = counters.static_scene_hits.saturating_add(1);
         return (
-            OffscreenLayer::RenderImage(cached_image.clone()),
-            None,
+            OffscreenLayer::DynamicTexture(texture),
             RenderStats {
                 backend: RenderBackend::Cached,
                 ..RenderStats::default()
@@ -2852,73 +2864,72 @@ fn render_wgpu_canvas_layer(
         static_circle_patches: &state.static_circle_patches,
     };
     let mut render_timer = PhaseTimer::start(measure);
+    let mut timings = HardwareRenderTimings::default();
     if let Some(renderer) = state.wgpu_renderer.as_mut() {
-        let rendered = renderer.render_with_overlay(&frame_input, &overlay);
-        let elapsed_us = render_timer.elapsed_us();
-        let Some(new_image) = rendered else {
-            return (
-                OffscreenLayer::None,
-                None,
-                RenderStats {
-                    backend: RenderBackend::Gpui,
-                    elapsed_us,
-                },
-            );
-        };
-        let dropped = state
-            .cached_wgpu_image
-            .replace((frame_key, new_image.clone()))
-            .map(|(_, previous)| previous);
-        return (
-            OffscreenLayer::RenderImage(new_image),
-            dropped,
-            RenderStats {
-                backend: RenderBackend::Hardware,
-                elapsed_us,
-            },
-        );
-    }
-
-    let dropped = state.cached_wgpu_image.take().map(|(_, previous)| previous);
-    match state
-        .software_renderer
-        .render_to_dynamic_texture(&frame_input, &overlay, window)
-    {
-        Ok(texture) => {
-            let elapsed_us = render_timer.elapsed_us();
-            (
-                OffscreenLayer::DynamicTexture(texture),
-                dropped,
-                RenderStats {
-                    backend: RenderBackend::Software,
-                    elapsed_us,
-                },
-            )
-        }
-        Err(()) => {
-            state.software_renderer.release_dynamic_texture(window);
-            let elapsed_us = render_timer.elapsed_us();
-            if let Some(fallback_image) = state.software_renderer.current_image() {
-                (
-                    OffscreenLayer::RenderImage(fallback_image),
-                    dropped,
+        match renderer.render_to_dynamic_texture(&frame_input, &overlay, window) {
+            Ok((texture, timings)) => {
+                let needs_texture_retry = renderer.needs_texture_retry();
+                if !needs_texture_retry {
+                    state.cached_hardware_frame = Some((frame_key, texture));
+                }
+                state.hardware_failures = 0;
+                return (
+                    OffscreenLayer::DynamicTexture(texture),
                     RenderStats {
-                        backend: RenderBackend::Software,
-                        elapsed_us,
+                        backend: RenderBackend::Hardware,
+                        elapsed_us: render_timer.elapsed_us(),
+                        timings,
+                        needs_texture_retry,
                     },
-                )
-            } else {
-                (
-                    OffscreenLayer::None,
-                    dropped,
-                    RenderStats {
-                        backend: RenderBackend::Gpui,
-                        elapsed_us,
-                    },
-                )
+                );
+            }
+            Err(failed_timings) => {
+                timings = failed_timings;
+                state.cached_hardware_frame = None;
+                state.hardware_failures = state.hardware_failures.saturating_add(1);
+                if state.hardware_failures >= MAX_HARDWARE_FAILURES {
+                    warn!(
+                        count = state.hardware_failures,
+                        "canvas hardware backend disabled after repeated failures"
+                    );
+                    state.wgpu_renderer = None;
+                    state.backend_kind = CanvasBackendKind::SoftwareRaster;
+                }
             }
         }
     }
+
+    let rendered =
+        state
+            .software_renderer
+            .render_to_dynamic_texture(&frame_input, &overlay, window);
+    timings.texture_update_us = timings
+        .texture_update_us
+        .saturating_add(state.software_renderer.texture_update_us());
+    let layer = match rendered {
+        Ok(texture) => OffscreenLayer::DynamicTexture(texture),
+        Err(()) => {
+            state.software_renderer.release_dynamic_texture(window);
+            state
+                .software_renderer
+                .current_image()
+                .map_or(OffscreenLayer::None, OffscreenLayer::RenderImage)
+        }
+    };
+    let backend = if layer.is_some() {
+        RenderBackend::Software
+    } else {
+        RenderBackend::Gpui
+    };
+    (
+        layer,
+        RenderStats {
+            backend,
+            elapsed_us: render_timer.elapsed_us(),
+            timings,
+            needs_texture_retry: false,
+        },
+    )
 }
 
 fn hash_hsla(color: Hsla, hasher: &mut DefaultHasher) {

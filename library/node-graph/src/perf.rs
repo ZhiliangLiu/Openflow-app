@@ -41,6 +41,10 @@ pub struct FrameSample {
     pub(crate) hit_us: u64,
     pub(crate) zoom: f32,
     pub(crate) gesture: Option<GraphGesture>,
+    pub(crate) offscreen_us: u64,
+    pub(crate) readback_wait_us: u64,
+    pub(crate) readback_copy_us: u64,
+    pub(crate) texture_update_us: u64,
 }
 
 impl FrameSample {
@@ -83,7 +87,47 @@ impl FrameSample {
             hit_us,
             zoom,
             gesture,
+            offscreen_us: 0,
+            readback_wait_us: 0,
+            readback_copy_us: 0,
+            texture_update_us: 0,
         }
+    }
+
+    pub fn with_offscreen_timings(
+        mut self,
+        offscreen_us: u64,
+        readback_wait_us: u64,
+        readback_copy_us: u64,
+        texture_update_us: u64,
+    ) -> Self {
+        self.offscreen_us = offscreen_us;
+        self.readback_wait_us = readback_wait_us;
+        self.readback_copy_us = readback_copy_us;
+        self.texture_update_us = texture_update_us;
+        self
+    }
+
+    pub fn total_us(&self) -> u64 {
+        self.prepaint_us
+            .saturating_add(self.offscreen_us)
+            .saturating_add(self.paint_us)
+    }
+
+    pub fn offscreen_us(&self) -> u64 {
+        self.offscreen_us
+    }
+
+    pub fn readback_wait_us(&self) -> u64 {
+        self.readback_wait_us
+    }
+
+    pub fn readback_copy_us(&self) -> u64 {
+        self.readback_copy_us
+    }
+
+    pub fn texture_update_us(&self) -> u64 {
+        self.texture_update_us
     }
 
     pub fn layout_us(&self) -> u64 {

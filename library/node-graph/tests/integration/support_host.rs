@@ -29,6 +29,7 @@ use node_graph::GraphData;
 use node_graph::GraphEdge;
 use node_graph::GraphEvent;
 use node_graph::GraphNode;
+use node_graph::GraphPerfSink;
 use node_graph::MiniMap;
 use node_graph::NodeGraph;
 use node_graph::NodeId;
@@ -61,6 +62,7 @@ pub struct Host {
     pub canvas_bounds: Option<Bounds<Pixels>>,
     pub show_minimap: bool,
     pub edge_presentation: EdgePresentation,
+    pub perf_sink: Option<Rc<dyn GraphPerfSink>>,
 }
 
 impl Host {
@@ -90,6 +92,7 @@ impl Host {
             canvas_bounds: None,
             show_minimap: false,
             edge_presentation: EdgePresentation::default(),
+            perf_sink: None,
         }
     }
 
@@ -153,6 +156,9 @@ impl Render for Host {
         }
         if let Some(controller) = &self.controller {
             graph = graph.controller(controller);
+        }
+        if let Some(sink) = &self.perf_sink {
+            graph = graph.perf_sink(sink.clone());
         }
         let graph = graph
             .on_event(move |event, _window, cx| {
