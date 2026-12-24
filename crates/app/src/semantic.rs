@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::time::Instant;
 use std::time::SystemTime;
 
 use chrono::SecondsFormat;
@@ -91,6 +92,9 @@ const PROJECT_DIRECTORIES: [&str; 15] = [
 const PROJECT_FILE_DIRECTORIES: [&str; 1] = [".openflow/trash"];
 const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
+const SOURCE_READ_CONCURRENCY: usize = 6;
+const MAXIMUM_PARSE_WORKERS: usize = 6;
+const PARALLEL_PARSE_SOURCES: usize = 8;
 
 fn is_os_metadata_name(name: &str) -> bool {
     matches!(
@@ -956,14 +960,53 @@ fn upsert_scanner_diagnostics(
     }
 }
 
+fn parse_sources(
+    sources: &BTreeMap<String, SemanticSourceInput>,
+) -> Vec<(&SemanticSourceInput, FileDelta, Vec<Diagnostic>)> {
+    fn parse(source: &SemanticSourceInput) -> (&SemanticSourceInput, FileDelta, Vec<Diagnostic>) {
+        let (delta, diagnostics) = parse_delta(&source.path, &source.revision, &source.bytes);
+        (source, delta, diagnostics)
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(MAXIMUM_PARSE_WORKERS);
+    if sources.len() < PARALLEL_PARSE_SOURCES || workers < 2 {
+        return sources.values().map(parse).collect();
+    }
+    let mut parsed = std::thread::scope(|scope| {
+        let handles = (0..workers)
+            .map(|worker| {
+                scope.spawn(move || {
+                    sources
+                        .values()
+                        .enumerate()
+                        .skip(worker)
+                        .step_by(workers)
+                        .map(|(index, source)| (index, parse(source)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .flat_map(|handle| match handle.join() {
+                Ok(parsed) => parsed,
+                Err(payload) => std::panic::resume_unwind(payload),
+            })
+            .collect::<Vec<_>>()
+    });
+    parsed.sort_unstable_by_key(|(index, _)| *index);
+    parsed.into_iter().map(|(_, source)| source).collect()
+}
+
 fn initial_snapshot(
     manifest: &ProjectManifest,
     sources: &BTreeMap<String, SemanticSourceInput>,
 ) -> (SemanticSnapshot, BTreeMap<String, Arc<[Diagnostic]>>) {
     let mut update = SemanticUpdate::new();
     let mut scanner = BTreeMap::new();
-    for source in sources.values() {
-        let (delta, diagnostics) = parse_delta(&source.path, &source.revision, &source.bytes);
+    for (source, delta, diagnostics) in parse_sources(sources) {
         upsert_scanner_diagnostics(&mut scanner, source.path.as_str(), diagnostics);
         update = update.with_file(delta);
     }
@@ -1000,7 +1043,16 @@ pub(crate) fn snapshot_symbols(snapshot: &SemanticSnapshot) -> Vec<SymbolId> {
     symbols.into_iter().collect()
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SemanticOpenTimings {
+    pub(crate) discover_ms: u64,
+    pub(crate) snapshot_ms: u64,
+    pub(crate) recover_tasks_ms: u64,
+    pub(crate) registry_ms: u64,
+}
+
 pub(crate) struct SemanticOpen {
+    pub(crate) timings: SemanticOpenTimings,
     pub(crate) project: Arc<SemanticProject>,
     pub(crate) warnings: Vec<AppError>,
     pub(crate) recovered_tasks: Vec<TaskSnapshot>,
@@ -1075,8 +1127,12 @@ impl SemanticProject {
         manifest: ProjectManifest,
         epoch: ProjectEpoch,
     ) -> Result<SemanticOpen, AppError> {
+        let discover_started = Instant::now();
         let inputs = discover_sources(workspace).await?;
+        let discover_ms = discover_started.elapsed().as_millis() as u64;
+        let snapshot_started = Instant::now();
         let (snapshot, scanner_diagnostics) = initial_snapshot(&manifest, &inputs);
+        let snapshot_ms = snapshot_started.elapsed().as_millis() as u64;
         let snapshot = Arc::new(snapshot);
         let sources = inputs
             .into_iter()
@@ -1093,6 +1149,11 @@ impl SemanticProject {
         let (local_state, local_state_revision, local_state_blocked) =
             load_local_state(workspace, manifest.id().as_str(), &mut warnings).await?;
         Ok(SemanticOpen {
+            timings: SemanticOpenTimings {
+                discover_ms,
+                snapshot_ms,
+                ..SemanticOpenTimings::default()
+            },
             project: Arc::new(Self {
                 epoch,
                 data: StdMutex::new(SemanticData {
@@ -2763,6 +2824,7 @@ impl AppHandle {
         };
         let (recovered_project_id, recovered_project_name) = opened.project.manifest_summary();
         let snapshot = opened.project.snapshot();
+        let recover_tasks_started = Instant::now();
         opened.recovered_tasks = crate::media_generation::recover_semantic_generation_snapshots(
             self,
             workspace,
@@ -2772,6 +2834,8 @@ impl AppHandle {
             snapshot.as_ref(),
         )
         .await;
+        opened.timings.recover_tasks_ms = recover_tasks_started.elapsed().as_millis() as u64;
+        let registry_started = Instant::now();
         if let Some(registry) = &self.0.registry {
             let result = registry
                 .register_with_id(
@@ -2797,6 +2861,7 @@ impl AppHandle {
                 result?;
             }
         }
+        opened.timings.registry_ms = registry_started.elapsed().as_millis() as u64;
         if let Err(error) = self.purge_expired_trash(workspace, &opened.project).await {
             logging::warn!(
                 error.code = %error.code(),
@@ -4909,11 +4974,15 @@ async fn discover_sources(
 ) -> Result<BTreeMap<String, SemanticSourceInput>, AppError> {
     let cancel = CancellationToken::new();
     let mut sources = BTreeMap::new();
-    for path in discover_paths(workspace).await? {
+    let paths = discover_paths(workspace).await?;
+    let contents = workspace
+        .read_batch(&paths, SOURCE_READ_CONCURRENCY, &cancel)
+        .await;
+    for (path, content) in contents {
         let Some(kind) = source_kind(&path) else {
             continue;
         };
-        match workspace.read(&path, &cancel).await {
+        match content {
             Ok(content) => {
                 let (bytes, revision) = content.into_parts();
                 sources.insert(
@@ -4971,6 +5040,36 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code().as_str(), "invalid_canvas");
         assert_eq!(diagnostics[0].range(), &(0..23));
+    }
+
+    #[test]
+    fn parallel_source_parsing_keeps_path_order_and_diagnostics() {
+        let sources = (0..PARALLEL_PARSE_SOURCES * 4)
+            .map(|index| {
+                let path = WorkspacePath::parse(&format!("docs/{index:03}.md")).expect("path");
+                let text = format!("## One {{#same}}\n\n## Two {{#same}}\n\nBody {index}\n");
+                let source = SemanticSourceInput::new(
+                    path.clone(),
+                    SemanticSourceKind::Document,
+                    FileRevision::from_bytes(text.as_bytes()),
+                    Arc::from(text.into_bytes()),
+                );
+                (path.as_str().to_owned(), source)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let parsed = parse_sources(&sources);
+        assert_eq!(
+            parsed
+                .iter()
+                .map(|(source, _, _)| source.path.as_str())
+                .collect::<Vec<_>>(),
+            sources.keys().map(String::as_str).collect::<Vec<_>>()
+        );
+        for (source, _, diagnostics) in &parsed {
+            let (_, expected) = parse_delta(&source.path, &source.revision, &source.bytes);
+            assert_eq!(expected.len(), 1);
+            assert_eq!(diagnostics, &expected);
+        }
     }
 
     #[test]

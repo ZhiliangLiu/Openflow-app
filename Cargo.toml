@@ -25,6 +25,7 @@ project-model = { path = "crates/project-model" }
 plugins = { path = "crates/plugins" }
 rich-text = { path = "library/rich-text" }
 markdown = { version = "=1.0.0", default-features = false }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 html5ever = "=0.40.1"
 markup5ever_rcdom = "=0.40.1"
 unicode-segmentation = "1.12"
@@ -72,6 +73,12 @@ wit-parser = "=0.264.0"
 debug = "line-tables-only"
 
 [profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.markdown]
+opt-level = 3
+
+[profile.dev.package.pulldown-cmark]
 opt-level = 3
 
 [profile.dev.package.png]

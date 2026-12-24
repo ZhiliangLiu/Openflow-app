@@ -15,6 +15,7 @@ use providers::{ExclusiveRolePair, InputRoleSpec};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
+use crate::perf::micros;
 use crate::project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
 };
@@ -1277,7 +1278,9 @@ impl AppHandle {
             handle.state().available()?;
             let epoch = handle.project_epoch()?;
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane_started = Instant::now();
             let lane = semantic.lane.lock().await;
+            let lane_wait_us = micros(lane_started.elapsed());
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let SemanticCanvasEdit {
                 path,
@@ -1287,10 +1290,13 @@ impl AppHandle {
             } = edit;
             let expected = expected.ok_or_else(|| app_error("app.stale_edit"))?;
             let snapshot = semantic.snapshot();
+            let read_started = Instant::now();
             let content = workspace.read(&path, &cancel).await?;
+            let read_us = micros(read_started.elapsed());
             let (bytes, revision) = content.into_parts();
             let scope = canvas_scope(&path).ok_or_else(|| app_error("app.invalid_path"))?;
             let rebased = revision != expected;
+            let parse_started = Instant::now();
             let (document, patches, applied_nodes, skipped_nodes) = if rebased {
                 if !rebase_layout_only || !patches.iter().all(is_layout_only_patch) {
                     return Err(app_error("project_model.revision_conflict"));
@@ -1304,6 +1310,7 @@ impl AppHandle {
                 let applied_nodes = canvas_patch_nodes(&patches);
                 (document, patches, applied_nodes, Vec::new())
             };
+            let parse_us = micros(parse_started.elapsed());
             validate_canvas_patches(&snapshot, &scope, &document, &patches)?;
             let patch_count = patches.len() as u64;
             let encode_started = Instant::now();
@@ -1318,10 +1325,7 @@ impl AppHandle {
                     rebased,
                 )?)
             };
-            let encode_us = encode_started
-                .elapsed()
-                .as_micros()
-                .min(u128::from(u64::MAX)) as u64;
+            let encode_us = micros(encode_started.elapsed());
             let (bytes, node_ids, latest_document) = match encoded {
                 Some((bytes, node_ids, encoded_document)) => {
                     let latest_document = if rebased {
@@ -1352,23 +1356,13 @@ impl AppHandle {
             };
             let write_started = Instant::now();
             let receipt = handle.commit_locked(transaction, cancel).await?;
-            let write_us = write_started
-                .elapsed()
-                .as_micros()
-                .min(u128::from(u64::MAX)) as u64;
-            logging::debug!(
-                target: "canvas::perf",
-                encode_us = encode_us,
-                write_us = write_us,
-                bytes = bytes_len,
-                patches = patch_count,
-                "canvas.perf_save_detail"
-            );
+            let write_us = micros(write_started.elapsed());
             let updated_revision = if wrote_canvas {
                 semantic.source_revision(&path).unwrap_or(revision)
             } else {
                 revision
             };
+            let emit_started = Instant::now();
             {
                 let mut state = handle.state();
                 state.emit(crate::AppEvent::SemanticCanvasChanged {
@@ -1377,6 +1371,19 @@ impl AppHandle {
                     snapshot_version: receipt.snapshot_version(),
                 });
             }
+            let emit_us = micros(emit_started.elapsed());
+            logging::debug!(
+                target: "canvas::perf",
+                lane_wait_us = lane_wait_us,
+                read_us = read_us,
+                parse_us = parse_us,
+                encode_us = encode_us,
+                write_us = write_us,
+                emit_us = emit_us,
+                bytes = bytes_len,
+                patches = patch_count,
+                "canvas.perf_save_detail"
+            );
             drop(lane);
             Ok(SemanticCanvasReceipt {
                 path,

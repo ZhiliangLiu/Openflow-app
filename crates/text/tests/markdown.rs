@@ -584,3 +584,142 @@ fn error_codes_are_stable() {
             .any(|code| code == "text.markdown_front_matter_missing_field")
     );
 }
+
+#[test]
+fn headings_inside_containers_and_setext_headings_keep_their_ranges() {
+    let source = "Title\n===\n\n  ## Indented ##\n\n> ## Quoted {#quoted}\n> @{a}\n\n- item @{b}\n  ### Nested {#nested}\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    let headings: Vec<(u8, &str, &str)> = scan
+        .headings()
+        .iter()
+        .map(|heading| {
+            (
+                heading.depth(),
+                source_slice(source, heading.range()),
+                source_slice(source, heading.text_range()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        vec![
+            (1, "Title\n===", "Title"),
+            (2, "  ## Indented ##", "Indented"),
+            (2, "## Quoted {#quoted}", "Quoted"),
+            (3, "### Nested {#nested}", "Nested"),
+        ]
+    );
+    assert_eq!(
+        scanned_slices(source, &scan),
+        vec!["Title", "Indented", "Quoted", "@{a}", "item @{b}", "Nested"]
+    );
+}
+
+#[test]
+fn soft_breaks_and_escapes_stay_inside_one_scannable_range() {
+    let source = "first @{a}\nsecond \\*literal\\* &amp; @{b}\n\nhard  \nbreak\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(
+        scanned_slices(source, &scan),
+        vec![
+            "first @{a}\nsecond \\*literal\\* &amp; @{b}",
+            "hard",
+            "break"
+        ]
+    );
+}
+
+#[test]
+fn table_cells_are_scannable_without_their_code_spans() {
+    let source = "| name | note |\n| --- | --- |\n| @{a} | x `@{code}` y |\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(
+        scanned_slices(source, &scan),
+        vec!["name", "note", "@{a}", "x ", " y"]
+    );
+}
+
+#[test]
+fn literal_autolinks_are_not_scannable() {
+    for (source, expected) in [
+        (
+            "see https://example.com/@{ref}, then @{keep}\n",
+            vec!["see ", ", then @{keep}"],
+        ),
+        ("go www.example.com/a_(b)/@{ref}.\n", vec!["go ", "."]),
+        (
+            "mail first.last@example.com now @{keep}\n",
+            vec!["mail ", " now @{keep}"],
+        ),
+        (
+            "[see https://example.com/@{ref}](target) @{keep}\n",
+            vec!["see ", " @{keep}"],
+        ),
+        (
+            "| https://example.com/@{ref}|@{keep} |\n| --- | --- |\n",
+            vec!["@{keep}"],
+        ),
+        (
+            "https://@{keep} and x@{keep}\n",
+            vec!["https://@{keep} and x@{keep}"],
+        ),
+        (
+            "a www._www.com/@{ref} @{keep}\n",
+            vec!["a www._", " @{keep}"],
+        ),
+        (
+            "a <http://b.example>www.c.example/@{keep}\n",
+            vec!["a ", "www.c.example/@{keep}"],
+        ),
+        (
+            "a ![b](c)www.d.example/@{keep}\n",
+            vec!["a ", "www.d.example/@{keep}"],
+        ),
+    ] {
+        let scan = scan_markdown(source);
+        assert!(scan.is_valid(), "{:?}", scan.errors());
+        assert_eq!(scanned_slices(source, &scan), expected, "{source}");
+    }
+}
+
+#[test]
+fn toml_front_matter_is_not_scannable() {
+    let source = "+++\nname = \"@{literal}\"\n+++\n\n@{real}\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(scanned_slices(source, &scan), vec!["@{real}"]);
+}
+
+#[test]
+fn repeated_rejected_web_autolinks_stay_scannable() {
+    let line = format!("@{{a}} {}x @{{b}}", "www._".repeat(40_000));
+    let source = format!("{line}\n");
+    let scan = scan_markdown(&source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert!(scanned_slices(&source, &scan) == [line.as_str()]);
+}
+
+#[test]
+fn many_chapters_keep_every_section_and_scannable_range() {
+    let source = (0..8_000)
+        .map(|index| {
+            format!("## Chapter {index} {{#ch{index}}}\n\nMeet @{{hero}} *now*.\n\n- a `b`\n\n")
+        })
+        .collect::<String>();
+    let scan = scan_markdown(&source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    let headings = scan.headings();
+    assert_eq!(headings.len(), 8_000);
+    assert_eq!(scan.scannable_ranges().len(), 8_000 * 5);
+    assert!(
+        headings
+            .windows(2)
+            .all(|pair| pair[0].section_range().end == pair[1].range().start)
+    );
+    let last = &headings[7_999];
+    assert_eq!(last.anchor().expect("anchor").id(), "ch7999");
+    assert_eq!(last.section_range().end, source.len());
+}

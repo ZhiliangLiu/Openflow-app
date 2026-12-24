@@ -49,14 +49,17 @@ impl AppHandle {
     ) -> Result<ProjectSummary, AppError> {
         let _lifecycle = self.0.lifecycle.lock().await;
         self.state().available()?;
+        let workspace_open_started = std::time::Instant::now();
         let root = WorkspaceRoot::open(&location.0).await?;
         super::project_checks::check_project_location(&self.0, &root)?;
+        let workspace_open_ms = workspace_open_started.elapsed().as_millis() as u64;
         if let Some(project) = &self.state().project
             && project.root.same_directory(&root)
         {
             return Ok(project.summary.clone());
         }
         let workspace = Workspace::new(root.clone());
+        let resolve_plan_started = std::time::Instant::now();
         let plan = self.resolve_semantic_open(&root, &workspace, mode).await?;
         let lease = root.try_lock_editing(&self.0.lock_directory).await?;
         let plan = if plan.copy {
@@ -68,21 +71,32 @@ impl AppHandle {
             relocate_from: relocate_from.clone(),
             ..plan
         };
+        let resolve_plan_ms = resolve_plan_started.elapsed().as_millis() as u64;
         self.freeze_project();
         let previous_id = self.state().project.as_ref().map(|project| project.id);
         let runtime_id = self.state().id();
         let weak = Arc::downgrade(&self.0);
+        let watch_started = std::time::Instant::now();
         let watcher = workspace.watch().await;
+        let watch_ms = watch_started.elapsed().as_millis() as u64;
         let watcher_failure = match &watcher {
             Ok(_) => None,
             Err(error) => Some(super::watcher::watcher_error(Some(error.code()))),
         };
+        let mut settle_ms = 0;
+        let mut prepare_ms = 0;
+        let mut close_prev = std::time::Duration::ZERO;
         let result: Result<(ProjectSummary, crate::semantic::SemanticOpen), AppError> = async {
+            let settle_started = std::time::Instant::now();
             self.settle_project_operations().await?;
+            settle_ms = settle_started.elapsed().as_millis() as u64;
             let epoch = ProjectEpoch::new(plan.manifest.id().clone(), runtime_id);
+            let prepare_started = std::time::Instant::now();
             let opened = self
                 .prepare_semantic_project(&root, &workspace, plan, epoch)
                 .await?;
+            prepare_ms = prepare_started.elapsed().as_millis() as u64;
+            let close_started = std::time::Instant::now();
             if previous_id.is_some() {
                 self.close_history_hooks().await;
             }
@@ -90,6 +104,7 @@ impl AppHandle {
                 self.close_all_for_project(previous_id).await;
                 self.cancel_all_for_project(previous_id);
             }
+            close_prev += close_started.elapsed();
             let (project_id, name) = opened.project.manifest_summary();
             let summary = ProjectSummary::new(
                 root.path().to_path_buf(),
@@ -106,6 +121,7 @@ impl AppHandle {
                 return Err(error);
             }
         };
+        let close_started = std::time::Instant::now();
         if let Some(previous_id) = previous_id {
             self.0.plugins.invalidate_project(previous_id);
             self.invalidate_project_interactions(previous_id);
@@ -113,6 +129,8 @@ impl AppHandle {
             self.0.media.on_project_closed(previous_id).await;
             self.0.plugins.on_project_closed(previous_id).await;
         }
+        close_prev += close_started.elapsed();
+        let timings = semantic_open.timings;
         let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
         let warnings = semantic_open.warnings;
         let recovered_tasks = semantic_open.recovered_tasks;
@@ -171,6 +189,7 @@ impl AppHandle {
             }
             previous
         };
+        let close_started = std::time::Instant::now();
         if let Some(mut previous) = previous {
             if let Some(watcher) = previous.watcher.take() {
                 watcher.abort();
@@ -184,6 +203,7 @@ impl AppHandle {
             }
             drop(previous);
         }
+        close_prev += close_started.elapsed();
         if let Ok(mut watcher) = watcher {
             let pending = watcher.drain_pending();
             let handle = tokio::spawn(super::watcher::watch_project(weak, runtime_id, watcher))
@@ -205,6 +225,16 @@ impl AppHandle {
         logging::info!(
             project_id = %runtime_id,
             duration_ms = started.elapsed().as_millis() as u64,
+            workspace_open_ms,
+            resolve_plan_ms,
+            watch_ms,
+            settle_ms,
+            prepare_ms,
+            discover_ms = timings.discover_ms,
+            snapshot_ms = timings.snapshot_ms,
+            recover_tasks_ms = timings.recover_tasks_ms,
+            registry_ms = timings.registry_ms,
+            close_prev_ms = close_prev.as_millis() as u64,
             "app.project_opened"
         );
         Ok(summary)

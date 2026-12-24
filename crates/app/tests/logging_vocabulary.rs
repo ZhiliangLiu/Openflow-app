@@ -91,11 +91,31 @@ async fn startup_registers_business_log_vocabularies_and_queries_structured_even
     assert!(records.iter().any(|record| {
         record.target() == "app" && record.message() == "app.semantic_project_created"
     }));
-    assert!(
-        records
-            .iter()
-            .any(|record| record.target() == "app" && record.message() == "app.project_opened")
-    );
+    let project_opened = records
+        .iter()
+        .find(|record| record.target() == "app" && record.message() == "app.project_opened")
+        .expect("app.project_opened record");
+    for field in [
+        "duration_ms",
+        "workspace_open_ms",
+        "resolve_plan_ms",
+        "watch_ms",
+        "settle_ms",
+        "prepare_ms",
+        "discover_ms",
+        "snapshot_ms",
+        "recover_tasks_ms",
+        "registry_ms",
+        "close_prev_ms",
+    ] {
+        assert!(
+            project_opened
+                .fields()
+                .iter()
+                .any(|(name, value)| name == field && value.parse::<u64>().is_ok()),
+            "{field} missing from app.project_opened"
+        );
+    }
 
     let settings_saved = records
         .iter()
