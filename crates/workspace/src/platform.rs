@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::MetadataExt as UnixMetadataExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -86,6 +87,32 @@ pub(crate) fn entry_identity(file: &std::fs::File) -> Result<EntryIdentity, Work
         .metadata()
         .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
     Ok(EntryIdentity::from_std_metadata(&metadata))
+}
+
+pub(crate) fn ensure_file_mode(file: &std::fs::File, mode: u32) -> io::Result<()> {
+    if file.metadata()?.permissions().mode() & 0o777 == mode {
+        return Ok(());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileStamp {
+    identity: EntryIdentity,
+    pub(crate) len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileStamp {
+    pub(crate) fn from_std_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            identity: EntryIdentity::from_std_metadata(metadata),
+            len: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -358,6 +385,27 @@ impl DirectoryHandle {
             .metadata()
             .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
         if !metadata.is_file() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn open_regular_file_for_append(
+        &self,
+        name: &str,
+    ) -> Result<std::fs::File, WorkspaceError> {
+        let fd = rustix::fs::openat(
+            &self.dir,
+            name,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| open_error("open file for append", error))?;
+        let file = std::fs::File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(WorkspaceError::UnsupportedEntry);
         }
         Ok(file)

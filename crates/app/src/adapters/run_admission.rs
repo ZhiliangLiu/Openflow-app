@@ -180,6 +180,7 @@ impl RunRegistry {
 struct ProjectWorkspaceContext {
     workspace_id: WorkspaceId,
     root: WorkspaceRoot,
+    session_store: Arc<WorkspaceSessionStore>,
     sessions: Vec<SessionHandle>,
 }
 
@@ -210,6 +211,19 @@ impl DynamicWorkspaceStores {
             }
         })
     }
+
+    fn session_store(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Arc<WorkspaceSessionStore>, AgentError> {
+        self.projects
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .find(|context| &context.workspace_id == workspace)
+            .map(|context| Arc::clone(&context.session_store))
+            .ok_or(AgentError::SessionNotFound)
+    }
 }
 
 impl SessionStore for DynamicWorkspaceStores {
@@ -218,10 +232,7 @@ impl SessionStore for DynamicWorkspaceStores {
         workspace: WorkspaceId,
     ) -> PortFuture<'_, Result<Vec<SessionListing>, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id)) = self.resolve(&workspace) else {
-                return Err(AgentError::SessionNotFound);
-            };
-            WorkspaceSessionStore::new(root, workspace_id)
+            self.session_store(&workspace)?
                 .list(workspace)
                 .await
         })
@@ -233,10 +244,7 @@ impl SessionStore for DynamicWorkspaceStores {
         file: SessionFile,
     ) -> PortFuture<'_, Result<StoredSession, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id)) = self.resolve(&workspace) else {
-                return Err(AgentError::SessionNotFound);
-            };
-            WorkspaceSessionStore::new(root, workspace_id)
+            self.session_store(&workspace)?
                 .load(workspace, file)
                 .await
         })
@@ -249,10 +257,7 @@ impl SessionStore for DynamicWorkspaceStores {
         bytes: Vec<u8>,
     ) -> PortFuture<'_, Result<SessionRevision, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id)) = self.resolve(&workspace) else {
-                return Err(AgentError::SessionNotFound);
-            };
-            WorkspaceSessionStore::new(root, workspace_id)
+            self.session_store(&workspace)?
                 .create(workspace, file, bytes)
                 .await
         })
@@ -266,11 +271,22 @@ impl SessionStore for DynamicWorkspaceStores {
         bytes: Vec<u8>,
     ) -> PortFuture<'_, Result<SessionRevision, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id)) = self.resolve(&workspace) else {
-                return Err(AgentError::SessionNotFound);
-            };
-            WorkspaceSessionStore::new(root, workspace_id)
+            self.session_store(&workspace)?
                 .replace(workspace, file, expected, bytes)
+                .await
+        })
+    }
+
+    fn append(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        expected: SessionRevision,
+        appended: Vec<u8>,
+    ) -> PortFuture<'_, Result<Option<SessionRevision>, AgentError>> {
+        Box::pin(async move {
+            self.session_store(&workspace)?
+                .append(workspace, file, expected, appended)
                 .await
         })
     }
@@ -701,6 +717,10 @@ impl AgentManager {
             .entry(project_id)
             .or_insert_with(|| ProjectWorkspaceContext {
                 workspace_id: workspace_id.clone(),
+                session_store: Arc::new(WorkspaceSessionStore::new(
+                    root.clone(),
+                    workspace_id.clone(),
+                )),
                 root,
                 sessions: Vec::new(),
             });

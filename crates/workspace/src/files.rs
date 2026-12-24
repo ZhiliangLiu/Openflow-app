@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -37,8 +38,10 @@ use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
 use crate::platform::EntryInfo;
 use crate::platform::EntryKind;
+use crate::platform::FileStamp;
 use crate::platform::WorkspaceEntryKey;
 use crate::platform::WorkspaceRoot;
+use crate::platform::ensure_file_mode;
 use crate::platform::entry_identity;
 use crate::private_temporary::PrivateTemporaryDirectory;
 use crate::private_temporary::PrivateTemporaryTarget;
@@ -371,6 +374,13 @@ pub struct Workspace {
     root: WorkspaceRoot,
     coordinator: Arc<Coordinator>,
     journal_fault: Option<JournalFault>,
+    append_states: Arc<Mutex<HashMap<WorkspaceEntryKey, AppendState>>>,
+}
+
+struct AppendState {
+    revision: FileRevision,
+    stamp: FileStamp,
+    hasher: Sha256,
 }
 
 struct PreparedRead {
@@ -407,6 +417,7 @@ impl Workspace {
             root,
             coordinator,
             journal_fault: None,
+            append_states: Arc::default(),
         }
     }
 
@@ -965,10 +976,28 @@ impl Workspace {
         cancel: Option<CancellationToken>,
         expected_entry: Option<&WorkspaceEntryKey>,
     ) -> Result<FileRevision, WorkspaceError> {
+        let cancel = cancel.unwrap_or_default();
+        let (prepared, permit) = self
+            .acquire_prepared_write(path, &mode, &cancel, expected_entry)
+            .await?;
+        let bytes = bytes.to_vec();
+        let workspace = self.clone();
+        blocking("write file", move || {
+            workspace.write_prepared(prepared, bytes, mode, permissions, permit, cancel)
+        })
+        .await
+    }
+
+    async fn acquire_prepared_write(
+        &self,
+        path: &WorkspacePath,
+        mode: &WriteMode,
+        cancel: &CancellationToken,
+        expected_entry: Option<&WorkspaceEntryKey>,
+    ) -> Result<(PreparedWrite, WritePermit), WorkspaceError> {
         if path.as_str().is_empty() {
             return Err(WorkspaceError::Protected);
         }
-        let cancel = cancel.unwrap_or_default();
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
@@ -984,14 +1013,9 @@ impl Workspace {
         let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_write(prepared.key.clone(), coordinator_path, &cancel)
+            .acquire_write(prepared.key.clone(), coordinator_path, cancel)
             .await?;
-        let bytes = bytes.to_vec();
-        let workspace = self.clone();
-        blocking("write file", move || {
-            workspace.write_prepared(prepared, bytes, mode, permissions, permit, cancel)
-        })
-        .await
+        Ok((prepared, permit))
     }
 
     fn prepare_read(&self, path: &WorkspacePath) -> Result<PreparedRead, WorkspaceError> {
@@ -1276,6 +1300,7 @@ impl Workspace {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
+        self.take_append_state(&prepared.key);
         let started = Instant::now();
         let revision = FileRevision::from_bytes(&bytes);
         let temp = format!(".openflow-{}.tmp", uuid::Uuid::new_v4());
@@ -1348,6 +1373,95 @@ impl Workspace {
             duration_ms,
             "workspace.file_published"
         );
+        Ok(revision)
+    }
+
+    fn take_append_state(&self, key: &WorkspaceEntryKey) -> Option<AppendState> {
+        self.append_states
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(key)
+    }
+
+    fn append_prepared(
+        &self,
+        prepared: PreparedWrite,
+        bytes: Vec<u8>,
+        expected: FileRevision,
+        permissions: Option<u32>,
+        permit: WritePermit,
+        cancel: CancellationToken,
+    ) -> Result<FileRevision, WorkspaceError> {
+        let _permit = permit;
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let previous = self.take_append_state(&prepared.key);
+        self.revalidate_write_entry(
+            &prepared,
+            &WriteMode::Overwrite {
+                expected: Some(expected.clone()),
+            },
+        )?;
+        let mut file = match prepared.parent.open_regular_file_for_append(&prepared.leaf) {
+            Err(WorkspaceError::NotFound | WorkspaceError::Symlink) => {
+                return Err(WorkspaceError::Conflict);
+            }
+            result => result?,
+        };
+        let stamp = file_stamp(&file)?;
+        let mut hasher = match previous {
+            Some(state) if state.revision == expected && state.stamp == stamp => state.hasher,
+            Some(_) | None => {
+                let hasher = hash_contents(&mut file, Some(&cancel))?;
+                if FileRevision::from_digest(hasher.clone().finalize()) != expected
+                    || file_stamp(&file)? != stamp
+                {
+                    return Err(WorkspaceError::Conflict);
+                }
+                hasher
+            }
+        };
+        let appended = (|| {
+            if let Some(mode) = permissions {
+                ensure_file_mode(&file, mode)?;
+            }
+            file.seek(SeekFrom::Start(stamp.len))?;
+            #[cfg(test)]
+            if prepared.leaf == failpoints::LEAF && failpoints::take(&failpoints::APPEND_WRITE) {
+                file.write_all(bytes.get(..bytes.len() / 2).unwrap_or_default())?;
+                return Err(io::Error::other("injected"));
+            }
+            file.write_all(&bytes)?;
+            file.sync_data()
+        })();
+        if let Err(source) = appended {
+            let source = match file.set_len(stamp.len) {
+                Ok(()) => source,
+                Err(rollback) => {
+                    io::Error::other(format!("{source}; append rollback failed: {rollback}"))
+                }
+            };
+            return Err(WorkspaceError::io("append file", None, source));
+        }
+        hasher.update(&bytes);
+        let revision = FileRevision::from_digest(hasher.clone().finalize());
+        let appended_len = stamp.len.saturating_add(bytes.len() as u64);
+        if let Ok(stamp) = file_stamp(&file)
+            && stamp.len == appended_len
+        {
+            self.append_states
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(
+                    prepared.key,
+                    AppendState {
+                        revision: revision.clone(),
+                        stamp,
+                        hasher,
+                    },
+                );
+        }
         Ok(revision)
     }
 
@@ -1616,10 +1730,24 @@ pub(crate) fn hash_file_cancellable(
     hash_file_with_cancel(file, Some(cancel))
 }
 
+fn file_stamp(file: &std::fs::File) -> Result<FileStamp, WorkspaceError> {
+    file.metadata()
+        .map(|metadata| FileStamp::from_std_metadata(&metadata))
+        .map_err(|error| WorkspaceError::io("read file metadata", None, error))
+}
+
 fn hash_file_with_cancel(
     mut file: std::fs::File,
     cancel: Option<&CancellationToken>,
 ) -> Result<FileRevision, WorkspaceError> {
+    let hasher = hash_contents(&mut file, cancel)?;
+    Ok(FileRevision::from_digest(hasher.finalize()))
+}
+
+fn hash_contents(
+    file: &mut std::fs::File,
+    cancel: Option<&CancellationToken>,
+) -> Result<Sha256, WorkspaceError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; READ_CHUNK];
     loop {
@@ -1634,7 +1762,7 @@ fn hash_file_with_cancel(
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(FileRevision::from_digest(hasher.finalize()))
+    Ok(hasher)
 }
 
 fn read_all_limited(
@@ -1828,25 +1956,54 @@ impl Workspace {
         options: WriteOptions,
     ) -> Result<FileRevision, WorkspaceError> {
         let (owner_only, cancel, expected_entry) = options.into_parts();
-        #[cfg(unix)]
-        let permissions = owner_only.then_some(0o600);
-        #[cfg(not(unix))]
-        let permissions = {
-            if owner_only {
-                return Err(WorkspaceError::UnsupportedFilesystem);
-            }
-            None
-        };
         self.write_internal(
             path,
             bytes,
             mode,
-            permissions,
+            requested_permissions(owner_only)?,
             cancel,
             expected_entry.as_ref(),
         )
         .await
     }
+
+    pub async fn append_with_options(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        expected: &FileRevision,
+        options: WriteOptions,
+    ) -> Result<FileRevision, WorkspaceError> {
+        let (owner_only, cancel, expected_entry) = options.into_parts();
+        let permissions = requested_permissions(owner_only)?;
+        let cancel = cancel.unwrap_or_default();
+        let mode = WriteMode::Overwrite {
+            expected: Some(expected.clone()),
+        };
+        let (prepared, permit) = self
+            .acquire_prepared_write(path, &mode, &cancel, expected_entry.as_ref())
+            .await?;
+        let bytes = bytes.to_vec();
+        let expected = expected.clone();
+        let workspace = self.clone();
+        blocking("append file", move || {
+            workspace.append_prepared(prepared, bytes, expected, permissions, permit, cancel)
+        })
+        .await
+    }
+}
+
+#[cfg(unix)]
+fn requested_permissions(owner_only: bool) -> Result<Option<u32>, WorkspaceError> {
+    Ok(owner_only.then_some(0o600))
+}
+
+#[cfg(not(unix))]
+fn requested_permissions(owner_only: bool) -> Result<Option<u32>, WorkspaceError> {
+    if owner_only {
+        return Err(WorkspaceError::UnsupportedFilesystem);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1859,6 +2016,7 @@ mod failpoints {
     pub(crate) static TEMP_SYNC: AtomicBool = AtomicBool::new(false);
     pub(crate) static PUBLISH: AtomicBool = AtomicBool::new(false);
     pub(crate) static DIR_SYNC: AtomicBool = AtomicBool::new(false);
+    pub(crate) static APPEND_WRITE: AtomicBool = AtomicBool::new(false);
 
     pub(crate) fn take(flag: &AtomicBool) -> bool {
         flag.swap(false, Ordering::SeqCst)
@@ -1934,6 +2092,32 @@ mod tests {
             std::fs::read(directory.path().join(failpoints::LEAF)).expect("read"),
             b"new"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_append_rolls_back_and_can_be_retried() {
+        let (directory, root) = temporary_root();
+        let parent = directory.path().join("append");
+        std::fs::create_dir(&parent).expect("directory");
+        let disk = parent.join(failpoints::LEAF);
+        std::fs::write(&disk, b"old\n").expect("write");
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse(&format!("append/{}", failpoints::LEAF)).expect("path");
+        let expected = FileRevision::from_bytes(b"old\n");
+        failpoints::APPEND_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            workspace
+                .append_with_options(&path, b"new\n", &expected, WriteOptions::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&disk).expect("read"), b"old\n");
+        let revision = workspace
+            .append_with_options(&path, b"new\n", &expected, WriteOptions::default())
+            .await
+            .expect("retry");
+        assert_eq!(std::fs::read(&disk).expect("read"), b"old\nnew\n");
+        assert_eq!(revision, FileRevision::from_bytes(b"old\nnew\n"));
     }
 
     #[tokio::test]

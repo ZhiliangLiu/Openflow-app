@@ -2876,7 +2876,7 @@ impl RuntimeInner {
         mutate: impl FnOnce(&mut SessionDocument) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
         let _commit = state.commit_lock.lock().await;
-        let (value, candidate, bytes, expected) = {
+        let (value, mut candidate, expected) = {
             let loaded = state
                 .document
                 .lock()
@@ -2888,8 +2888,10 @@ impl RuntimeInner {
             }
             let mut candidate = loaded.document.clone();
             let value = mutate(&mut candidate)?;
-            let bytes = candidate.encode()?;
-            (value, candidate, bytes, loaded.revision.clone())
+            if candidate.readonly() {
+                return Err(AgentError::SessionInvalid);
+            }
+            (value, candidate, loaded.revision.clone())
         };
         let materialize = expected.is_none()
             && candidate
@@ -2906,25 +2908,22 @@ impl RuntimeInner {
         }
         let revision = match expected {
             Some(expected) => {
-                self.dependencies
-                    .sessions
-                    .replace(
-                        state.handle.workspace().clone(),
-                        state.handle.file().clone(),
-                        expected,
-                        bytes,
-                    )
+                self.persist_document(&state.handle, &mut candidate, expected)
                     .await?
             }
             None => {
-                self.dependencies
+                let bytes = candidate.encode()?;
+                let revision = self
+                    .dependencies
                     .sessions
                     .create(
                         state.handle.workspace().clone(),
                         state.handle.file().clone(),
                         bytes,
                     )
-                    .await?
+                    .await?;
+                candidate.mark_persisted();
+                revision
             }
         };
         let mut loaded = state
@@ -2934,6 +2933,44 @@ impl RuntimeInner {
         loaded.document = candidate;
         loaded.revision = Some(revision);
         Ok(value)
+    }
+
+    async fn persist_document(
+        &self,
+        handle: &SessionHandle,
+        document: &mut SessionDocument,
+        expected: crate::contracts::SessionRevision,
+    ) -> Result<crate::contracts::SessionRevision, AgentError> {
+        let sessions = &self.dependencies.sessions;
+        let appended = match document.encode_appended_delta()? {
+            Some(delta) => {
+                sessions
+                    .append(
+                        handle.workspace().clone(),
+                        handle.file().clone(),
+                        expected.clone(),
+                        delta,
+                    )
+                    .await?
+            }
+            None => None,
+        };
+        let revision = match appended {
+            Some(revision) => revision,
+            None => {
+                let bytes = document.encode()?;
+                sessions
+                    .replace(
+                        handle.workspace().clone(),
+                        handle.file().clone(),
+                        expected,
+                        bytes,
+                    )
+                    .await?
+            }
+        };
+        document.mark_persisted();
+        Ok(revision)
     }
 }
 
@@ -4163,7 +4200,7 @@ impl RuntimeInner {
     ) -> Result<bool, AgentError> {
         let _commit = state.commit_lock.lock().await;
         let timestamp = now_iso(self.dependencies.clock.as_ref());
-        let (candidate, bytes, expected) = {
+        let (mut candidate, expected) = {
             let loaded = state
                 .document
                 .lock()
@@ -4179,21 +4216,13 @@ impl RuntimeInner {
             }
             let mut candidate = loaded.document.clone();
             candidate.append_auto_session_info(title, &timestamp)?;
-            let bytes = candidate.encode()?;
-            (candidate, bytes, expected)
+            (candidate, expected)
         };
         if state.is_closed() {
             return Ok(false);
         }
         let revision = self
-            .dependencies
-            .sessions
-            .replace(
-                state.handle.workspace().clone(),
-                state.handle.file().clone(),
-                expected,
-                bytes,
-            )
+            .persist_document(&state.handle, &mut candidate, expected)
             .await?;
         let mut loaded = state
             .document
@@ -7913,15 +7942,24 @@ mod session_lifecycle_tests {
         revision: AtomicU64,
         creates: AtomicU64,
         replaces: AtomicU64,
+        appends: Option<AtomicU64>,
     }
 
     impl TestSessions {
+        fn appendable() -> Self {
+            Self {
+                appends: Some(AtomicU64::new(0)),
+                ..Self::new()
+            }
+        }
+
         fn new() -> Self {
             Self {
                 files: Mutex::new(HashMap::new()),
                 revision: AtomicU64::new(1),
                 creates: AtomicU64::new(0),
                 replaces: AtomicU64::new(0),
+                appends: None,
             }
         }
 
@@ -8047,6 +8085,36 @@ mod session_lifecycle_tests {
             *stored = bytes;
             *current = revision.as_str().to_owned();
             Box::pin(async move { Ok(revision) })
+        }
+
+        fn append(
+            &self,
+            workspace: WorkspaceId,
+            file: SessionFile,
+            expected: SessionRevision,
+            appended: Vec<u8>,
+        ) -> BoxFuture<'_, Result<Option<SessionRevision>, AgentError>> {
+            let Some(appends) = &self.appends else {
+                return Box::pin(async { Ok(None) });
+            };
+            if appends.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+                return Box::pin(async { Ok(None) });
+            }
+            let revision = self.next_revision();
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self
+                .files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some((stored, current)) = files.get_mut(&key) else {
+                return Box::pin(async { Err(AgentError::SessionNotFound) });
+            };
+            if current != expected.as_str() {
+                return Box::pin(async { Err(AgentError::SessionWriteConflict) });
+            }
+            stored.extend(appended);
+            *current = revision.as_str().to_owned();
+            Box::pin(async move { Ok(Some(revision)) })
         }
     }
 
@@ -8576,6 +8644,53 @@ mod session_lifecycle_tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(!loaded.document.has_user_defined_name());
         assert_eq!(loaded.document.name().as_deref(), Some("雨夜 推门"));
+    }
+
+    #[tokio::test]
+    async fn appended_and_replaced_commits_store_the_full_document() {
+        let sessions = Arc::new(TestSessions::appendable());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("雨夜推门".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let session = runtime.create_session(workspace.clone()).await.unwrap();
+        let outcome = send_and_finish(&runtime, &session, "帮我写一个雨夜推门的镜头").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        let state = runtime.inner.session_state(&session).unwrap();
+        wait_until("the generated title", || {
+            state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document
+                .name()
+                .as_deref()
+                == Some("雨夜推门")
+        })
+        .await;
+        for name in ["first", "second"] {
+            runtime
+                .inner
+                .commit(&state, |document| {
+                    document.append_session_info(name, "2026-01-01T00:00:01.000Z")
+                })
+                .await
+                .unwrap();
+            let encoded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document
+                .encode()
+                .unwrap();
+            let stored = sessions.bytes(&workspace, session.file());
+            assert_eq!(
+                String::from_utf8(stored).unwrap(),
+                String::from_utf8(encoded).unwrap()
+            );
+        }
+        let appends = sessions.appends.as_ref().unwrap().load(Ordering::SeqCst);
+        assert!(appends >= 2);
+        assert!(sessions.replace_count() >= appends / 2);
     }
 
     #[tokio::test]
