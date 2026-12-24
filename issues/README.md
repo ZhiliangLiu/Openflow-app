@@ -6,7 +6,7 @@ Each file in this directory records one migration gap that is not yet implemente
 |---|---|---|
 | [`agent-cross-platform-verification.md`](agent-cross-platform-verification.md) | agent | Data-root lease, sleep/wake recovery, time zones and exit deadline are verified only on macOS. |
 | [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | Legacy automation fixtures are still synthetic samples and lack real recordings. |
-| [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | Lock directories are resolved on all three platforms; project-lock contention on Windows/Linux and the Windows lease are unverified. |
+| [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | Lock directories are resolved on all three platforms; project-lock contention on Windows and Linux is unverified, and the Windows lease is not implemented. |
 | [`app-macos-target-check.md`](app-macos-target-check.md) | app | The build host has no Apple SDK, so `cargo check` and `cargo clippy` for `aarch64-apple-darwin` and the macOS-only `cfg` paths are not checked. |
 | [`app-project-trash-host-verification.md`](app-project-trash-host-verification.md) | app | Moving a deleted project to the macOS Trash or Windows Recycle Bin is not exercised by tests or on the build host. |
 | [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | The layout tests, including the multi-row, multi-component and tall-node cases, have no recorded runs on macOS, Windows and Linux. |

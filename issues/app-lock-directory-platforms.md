@@ -9,12 +9,12 @@ Module: app
 ## Current gap
 
 - `crates/workspace/src/lease.rs` still uses Unix-only `std::os::fd` and `rustix` APIs; the Windows project lease is not implemented.
-- `crates/app/tests/lock_contention.rs` has run only on macOS; equivalent contention results on Windows and Linux are not recorded.
+- `crates/app/tests/integration/lock_contention.rs` has no recorded contention results on Windows and Linux.
 - `.github/workflows/rust-tests.yaml` defines a scheduled `cargo test --workspace` job on `ubuntu-24.04` and `macos-15`, which includes the `app` lock contention test, but a scheduled workflow runs only once the default branch contains the file, and there is no recorded result. It has no Windows job.
 
 ## Impact
 
-On Windows the project lease is unavailable or its behavior undefined, so two instances may edit the same project at once; the combination of lease and lock directory on Linux is untested.
+On Windows `workspace` does not compile, because `lease.rs` and `platform.rs` use Unix-only APIs without a Windows branch, so there is no build that could open or lock a project. On Linux there is no evidence that the lease and the lock directory together keep two instances from editing the same project at once.
 
 ## Suggested next steps
 
