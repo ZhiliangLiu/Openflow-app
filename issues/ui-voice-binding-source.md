@@ -1,32 +1,39 @@
-# Voice binding has no voice source or catalog
+# A voice bound to an entity has no effect, and no voice catalog or picker exists
 
 Module: ui
 
 ## Background
 
-The Creative Studio drawers **Entity Visual Bible** and **Audio-First Timing & SRT** document a default voice binding for character entities (`studio.contact_sheet.bind_voice`). The project model already stores and serializes `VoiceBinding { provider, voice_id, reference_audio, speech_rate, pitch_semitones, emotion_default }` on an entity (`crates/project-model/src/audio_first.rs`), and `AppHandle::bind_entity_voice` writes it atomically to the entity XML (`crates/app/src/creative_workflow.rs`).
+In `master`, an audio model could declare its voices as `voices: { title, voice }[]` (`master:packages/providers/types.d.ts`), and the provider test panel offered them in a select (`master:apps/web/src/components/settings/panels/mediaModel/providerTestPanel.vue`). Voices were a property of a model and were not attached to characters.
+
+The project model adds a default voice per entity: `VoiceBinding { provider, voice_id, reference_audio, speech_rate, pitch_semitones, emotion_default }` in `crates/project-model/src/schema.rs`. It is parsed from and written to entity XML as `<voice provider="..." voice-id="..." ... />`, and `resources/skills/protocol/entity/SKILL.md` tells the assistant to write that element for TTS and speaker bindings. The implementation stops at the file format: there is no source of valid voice IDs to choose from, so neither the interface nor generation uses the binding.
 
 ## Current gap
 
-- No provider, plugin or settings surface exposes a list of TTS voices or voice catalogs. Media providers only expose generation models and generic audio/TTS parameters; there is no lookup from a character entity to selectable voice IDs.
-- The previous UI fabricated `provider: "default"` and `voice_id: "voice_<id>"` for any entity when the user clicked **Bind Default Voice**. That wrote synthetic data that no generation pipeline can resolve, and the UI never showed a configured or missing voice state.
-- The bind controls are disabled, both drawers state that no voice source is configured, and the workspace UI has no write path for placeholder voice bindings.
+- **No effect on generation.** `Entity::voice()` is read only by `crates/project-model/tests/integration/semantic_creative.rs`. When an audio prompt references a character or voice entity, `push_voice_slot` in `crates/project-model/src/compiler.rs` binds only the selected variant's audio sample as a `voice-reference` input. The bound voice ID, speech rate, pitch, emotion and reference audio never reach `providers::AudioRequest`.
+- **No voice catalog.** Neither the provider contracts nor the `media-provider-plugin` world has a query for the voices of a provider or model.
+- **No interface.** `SemanticInspector` (`crates/ui/src/workspace/semantic_inspector.rs`), which edits an entity's variants, descriptions and aliases, neither shows nor edits the binding.
+- **No validation.** `VoiceBinding::parse_from_entity_xml` checks only that `provider` and `voice-id` are not empty, so a binding can name a provider or voice that does not exist, without a diagnostic.
 
 ## Impact
 
-Users cannot assign a real default voice to a character yet, so the **Audio-First Timing & SRT** workflow can analyze dialogue and export SRT but cannot synthesize speech with per-character voices. Disabled controls are explicit instead of silently writing placeholder values.
+A user who asks the assistant to give a character a voice gets a saved `<voice>` element, but speech generated for that character ignores it and no message says so. An invented or mistyped voice ID is not noticed either. Until this is closed, a consistent voice needs an audio sample on the entity variant or a voice parameter set on each audio node, where the model supports them. No data is lost.
 
 ## Suggested next steps
 
-1. Define a voice catalog contract in `crates/app` (for example a provider query returning `(provider, voice_id, display_name, language, preview_url)`), backed by configured TTS media providers or plugins.
-2. Expose the catalog on `AppHandle` and add a voice picker in both Creative Studio drawers that writes a real `VoiceBinding` through `bind_entity_voice`, shows the current voice per speaker, and confirms the save with a toast or inline status.
-3. Read the configured binding back into the Audio-First planner/synthesis path so scratch audio and speech generation consume `voice.provider` and `voice.voice_id`.
-4. Re-enable the bind controls and update the user guide chapters 07 (both languages) once the catalog is available.
-5. Closing condition: `bind_entity_voice` writes a provider-backed voice selected from the catalog, both drawers show the current voice and confirmation feedback, and a UI integration test covers selecting and saving a voice.
+1. `providers` and `plugins`: define a voice catalog contract that returns, per provider and model, the voice ID, display name, and optional language and preview. Back it with the configured audio providers, and with plugins through a new WIT minor version that keeps existing components working. `app` exposes the catalog to `ui`.
+2. `project-model` and `app`: apply the binding when an audio generation references the entity. Use it only when the node's provider matches the binding, map each value to a parameter the model's schema declares, and report values that cannot be applied. Keep the rules in [compile by context](../docs/architecture/modules/project-model.md#compile-by-context): an explicit node parameter wins with a warning, and an entity ID is never used as a voice ID. Define there how a bound voice and a variant audio sample combine, and add the `<voice>` element to the [entity XML](../docs/architecture/modules/project-model.md#entity-xml) specification.
+3. `app`: check stored bindings against the catalog and report an unknown provider or voice as a diagnostic. Keep the stored value, and do not report it as unknown when the catalog cannot be loaded.
+4. `ui`: add a voice field with a picker to `SemanticInspector` for character and voice entities. It shows the current voice, offers catalog entries, allows clearing the binding, marks an unavailable voice, and saves through the same `commit_patch` path as the other entity fields. Add en and zh-CN strings, and update the entity chapter of the user guide in both languages and the entity skill.
+5. Closing condition: `cargo test -p app --locked --test integration semantic_generation_compile::` passes with new cases in which a fake audio provider receives the bound voice ID for a referenced character, an explicit node parameter wins, and an unknown voice reports a diagnostic; and `cargo test -p ui --locked --test integration semantic_library_ui::` passes with a new case that picks a catalog voice in the inspector, saves it to the entity XML and shows it after reopening.
 
 ## Related
 
-- [User guide: Creative Studio workflows (English)](../docs/user-guide/en/07-creative-studio-workflows.md)
-- [User guide: Creative Studio workflows (Chinese)](../docs/user-guide/zh-CN/07-creative-studio-workflows.md)
-- [UI module specification](../docs/architecture/modules/ui.md)
+- [ui module specification](../docs/architecture/modules/ui.md)
 - [ui work order](../docs/migration/tasks/ui.md)
+- [project-model module specification](../docs/architecture/modules/project-model.md)
+- [providers module specification](../docs/architecture/modules/providers.md)
+- [plugins module specification](../docs/architecture/modules/plugins.md)
+- [entity protocol skill](../resources/skills/protocol/entity/SKILL.md)
+- [User guide: semantic library and entities (English)](../docs/user-guide/en/03-semantic-library-and-entities.md)
+- [User guide: semantic library and entities (Chinese)](../docs/user-guide/zh-CN/03-semantic-library-and-entities.md)

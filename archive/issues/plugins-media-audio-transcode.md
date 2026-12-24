@@ -22,6 +22,6 @@ Plugin providers whose upstream returns only one audio format cannot offer other
 
 ## Related
 
-- [plugins module specification](../docs/architecture/modules/plugins.md)
-- [Sprint B: Custom Media Providers](../docs/proposals/plugin-system/02-custom-media-provider.md)
+- [plugins module specification](../../docs/architecture/modules/plugins.md)
+- [Sprint B: Custom Media Providers](../../docs/proposals/plugin-system/02-custom-media-provider.md)
 - [providers-colab-wasm-host](providers-colab-wasm-host.md)

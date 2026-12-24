@@ -23,9 +23,9 @@ Plugin authors can build and install a media provider, but it never appears in t
 
 ## Related
 
-- [app module specification](../docs/architecture/modules/app.md)
-- [app work order](../docs/migration/tasks/app.md)
-- [plugins module specification](../docs/architecture/modules/plugins.md)
-- [Sprint B: Custom Media Providers](../docs/proposals/plugin-system/02-custom-media-provider.md)
+- [app module specification](../../docs/architecture/modules/app.md)
+- [app work order](../../docs/migration/tasks/app.md)
+- [plugins module specification](../../docs/architecture/modules/plugins.md)
+- [Sprint B: Custom Media Providers](../../docs/proposals/plugin-system/02-custom-media-provider.md)
 - [providers-colab-wasm-host](providers-colab-wasm-host.md)
 - [plugins-media-audio-transcode](plugins-media-audio-transcode.md)
