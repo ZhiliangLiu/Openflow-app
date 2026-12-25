@@ -7,15 +7,15 @@ use agent::{
 };
 use project_model::{
     CreativeLintCategory, CreativeLintReport, PromptLintOptions, SemanticSnapshot,
-    StoryboardLintOptions, SymbolCategory, SymbolRow, Target, lint_prompt, lint_script,
-    lint_storyboard, scan_references,
+    StoryboardLintOptions, SymbolCategory, SymbolRow, Target, lint_entity,
+    lint_prompt_with_scripts, lint_script, lint_storyboard, scan_references,
 };
 use serde_json::{Value, json};
 
 use crate::PortFuture;
 use crate::adapters::semantic_tools::SemanticToolRun;
 
-const UNSUPPORTED_DOCUMENT_HINT: &str = "path: use a generation node .xml, or a document whose front matter says kind: script or kind: storyboard";
+const UNSUPPORTED_DOCUMENT_HINT: &str = "path: use an entity .xml under entities/, a generation node .xml, or a document whose front matter says kind: script or kind: storyboard";
 
 pub(crate) struct CheckCreativeDocumentTool {
     run: Arc<SemanticToolRun>,
@@ -74,15 +74,32 @@ fn text_argument(arguments: &Value, field: &str) -> Result<Option<String>, ToolE
     }
 }
 
+fn has_entity_root(source: &str) -> bool {
+    let mut rest = source.trim_start_matches('\u{feff}').trim_start();
+    while let Some((_, after)) = [("<!--", "-->"), ("<?", "?>")]
+        .into_iter()
+        .find_map(|(open, close)| rest.strip_prefix(open)?.split_once(close))
+    {
+        rest = after.trim_start();
+    }
+    rest.strip_prefix("<entity").is_some_and(|tail| {
+        tail.starts_with(|character: char| {
+            character.is_whitespace() || matches!(character, '>' | '/')
+        })
+    })
+}
+
 fn category_of(path: &str, source: &str) -> Option<CreativeLintCategory> {
-    if path.ends_with(".xml") {
-        Some(CreativeLintCategory::Prompt)
-    } else {
+    if !path.ends_with(".xml") {
         CreativeLintCategory::of_document(source)
+    } else if path.starts_with("entities/") || has_entity_root(source) {
+        Some(CreativeLintCategory::Entity)
+    } else {
+        Some(CreativeLintCategory::Prompt)
     }
 }
 
-fn project_scripts(snapshot: &SemanticSnapshot) -> Vec<(&SymbolRow, &str)> {
+pub(crate) fn project_scripts(snapshot: &SemanticSnapshot) -> Vec<(&SymbolRow, &str)> {
     snapshot
         .global_rows()
         .filter(|row| row.category() == SymbolCategory::Document)
@@ -112,18 +129,23 @@ fn check_document(
     snapshot: &SemanticSnapshot,
     limits: &LintLimits,
 ) -> Result<CreativeLintReport, ToolError> {
+    let scripts = project_scripts(snapshot);
+    let script_texts = scripts
+        .iter()
+        .map(|(_, text)| *text)
+        .chain(script)
+        .collect::<Vec<_>>();
     match category_of(path, source) {
         Some(CreativeLintCategory::Script) => {
-            let peers = project_scripts(snapshot)
-                .into_iter()
+            let peers = scripts
+                .iter()
                 .filter(|(row, _)| row.file() != path)
-                .map(|(_, text)| text)
+                .map(|(_, text)| *text)
                 .collect::<Vec<_>>();
             Ok(lint_script(source, &peers))
         }
         Some(CreativeLintCategory::Storyboard) => {
-            let script =
-                script.or_else(|| referenced_script(source, &project_scripts(snapshot)));
+            let script = script.or_else(|| referenced_script(source, &scripts));
             Ok(lint_storyboard(
                 source,
                 Some(snapshot),
@@ -131,8 +153,14 @@ fn check_document(
                 &limits.storyboard,
             ))
         }
-        Some(CreativeLintCategory::Prompt) => {
-            Ok(lint_prompt(source, Some(snapshot), &limits.prompt))
+        Some(CreativeLintCategory::Prompt) => Ok(lint_prompt_with_scripts(
+            source,
+            Some(snapshot),
+            &script_texts,
+            &limits.prompt,
+        )),
+        Some(CreativeLintCategory::Entity) => {
+            Ok(lint_entity(source, Some(snapshot), &script_texts))
         }
         Some(_) | None => Err(ToolError::InvalidArguments(
             UNSUPPORTED_DOCUMENT_HINT.to_owned(),
@@ -144,13 +172,13 @@ impl Tool for CheckCreativeDocumentTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "check_creative_document",
-            "Check a script, a storyboard or the prompt of a generation node for mechanical errors, and get each one with its line. Scripts: scene headers and numbering, cast lists, line lengths, camera and post-production tags, names spelled two ways. Storyboards: columns, durations, clip length, joins, references, and scripted dialogue left out or repeated. Prompts: character names outside dialogue, wording that points to another clip, cut times, trigger words, length. It changes nothing and does not judge the writing. `unchecked` lists the checks that lacked input.",
+            "Check a script, a storyboard, an entity file or the prompt of a generation node for mechanical errors, and get each one with its line. Scripts: scene headers and numbering, cast lists, line lengths, camera and post-production tags, names spelled two ways. Storyboards: columns, durations, clip length, joins, references, and scripted dialogue left out or repeated. Prompts: character names outside dialogue, wording that points to another clip, cut times, trigger words, length. Entity files under entities/: character names in the descriptions of locations, props and styles, and style defaults that are too long. It changes nothing and does not judge the writing. `unchecked` lists the checks that lacked input.",
             json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Project-relative path of the script or storyboard under docs/, or of the generation node .xml." },
-                    "text": { "type": "string", "description": "Unsaved content to check in place of the file at path: the whole document, or the prompt of the node." },
-                    "script": { "type": "string", "description": "Storyboards: path of the script it breaks down. Defaults to the first script the storyboard references." },
+                    "path": { "type": "string", "description": "Project-relative path of the script or storyboard under docs/, of the entity .xml under entities/, or of the generation node .xml." },
+                    "text": { "type": "string", "description": "Unsaved content to check in place of the file at path: the whole document or entity file, or the prompt of the node." },
+                    "script": { "type": "string", "description": "Storyboards: path of the script it breaks down. Defaults to the first script the storyboard references. Entity files and prompts: one more script whose cast lists supply character names, in addition to the scripts of the project." },
                     "targetDurationSeconds": { "type": "number", "minimum": 1, "description": "Storyboards: target length. Defaults to the target duration line of the document, such as `目标时长：50 秒`." },
                     "clipLimitSeconds": { "type": "number", "minimum": 1, "description": "Storyboards: longest clip the chosen video model can generate, default 15." },
                     "maxCharacters": { "type": "integer", "minimum": 1, "description": "Prompts: length limit of the active format file or model." }
@@ -161,7 +189,7 @@ impl Tool for CheckCreativeDocumentTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("Run check_creative_document on a script, storyboard or prompt before handing it off, instead of counting characters or searching for names by hand. Fix the errors, judge the warnings, and check it again after a fix.")
+        .with_guideline("Run check_creative_document on a script, storyboard, entity file or prompt before handing it off, instead of counting characters or searching for names by hand. Fix the errors, judge the warnings, and check it again after a fix.")
     }
 
     fn execute(
@@ -209,8 +237,8 @@ mod tests {
     use std::sync::Weak;
 
     use project_model::{
-        MarkdownField, MarkdownFrontMatter, MarkdownSourceView, ProjectId, SemanticUpdate,
-        SourceFile, parse_source, update_snapshot,
+        DiagnosticCode, MarkdownField, MarkdownFrontMatter, MarkdownSourceView, ProjectId,
+        STYLE_DEFAULT_MAX_CHARS, SemanticUpdate, SourceFile, parse_source, update_snapshot,
     };
     use types::RunId;
 
@@ -322,5 +350,84 @@ mod tests {
             Err(ToolError::InvalidArguments(_))
         ));
         assert!(LintLimits::parse(&json!({ "clipLimitSeconds": 0 })).is_err());
+    }
+
+    #[test]
+    fn entity_files_are_recognized_by_folder_or_root_element() {
+        let entity = "<entity id=\"pier\" kind=\"location\" name=\"码头\"/>";
+        for (path, source, expected) in [
+            ("entities/pier.xml", "", CreativeLintCategory::Entity),
+            ("drafts/pier.xml", entity, CreativeLintCategory::Entity),
+            (
+                "drafts/pier.xml",
+                "\u{feff}<?xml version=\"1.0\"?>\n<!-- <prompt> -->\n<entity\n id=\"pier\"/>",
+                CreativeLintCategory::Entity,
+            ),
+            (
+                "canvases/main/nodes/shot01.xml",
+                "<!-- <entity> --><image-gen/>",
+                CreativeLintCategory::Prompt,
+            ),
+            (
+                "canvases/main/nodes/shot01.xml",
+                "<entity-list/>",
+                CreativeLintCategory::Prompt,
+            ),
+        ] {
+            assert_eq!(category_of(path, source), Some(expected), "{path}: {source}");
+        }
+        assert_eq!(category_of("entities/notes.md", entity), None);
+    }
+
+    #[test]
+    fn entity_files_are_checked_against_script_casts_and_the_style_limit() {
+        let limits = LintLimits::default();
+        let entity = |kind: &str, description: &str| {
+            format!(
+                "<entity id=\"sample\" kind=\"{kind}\" name=\"样本\">\n  <variant id=\"default\" name=\"默认\">\n    <desc>{description}</desc>\n  </variant>\n</entity>\n"
+            )
+        };
+        let check = |source: &str, script: Option<&str>| {
+            check_document("entities/sample.xml", source, script, &snapshot(), &limits)
+                .expect("entity report")
+        };
+        let names = |report: &CreativeLintReport, name: &str| {
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.message.contains(name))
+        };
+
+        let clean = check(&entity("location", "旧木板栈桥，铁灯柱。"), None);
+        assert_eq!(clean.category, CreativeLintCategory::Entity);
+        assert!(!names(&clean, "小周"));
+
+        let cast = check(&entity("location", "小周常来的旧木板栈桥。"), None);
+        assert!(names(&cast, "小周"));
+
+        let unknown = entity("location", "老吴常来的旧木板栈桥。");
+        assert!(!names(&check(&unknown, None), "老吴"));
+        let script = SCRIPT.replace("小周", "老吴");
+        assert!(names(&check(&unknown, Some(&script)), "老吴"));
+
+        let style = check(
+            &entity("style", &"墨".repeat(STYLE_DEFAULT_MAX_CHARS + 1)),
+            None,
+        );
+        assert!(style.findings.iter().any(|finding| {
+            finding.code == DiagnosticCode::STYLE_DEFAULT_LONG.as_str()
+        }));
+    }
+
+    #[test]
+    fn prompts_are_checked_against_script_casts() {
+        let name = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
+        assert_eq!(
+            codes("canvases/main/nodes/shot01.xml", "小周推门。", json!({})),
+            [name]
+        );
+        assert!(
+            codes("canvases/main/nodes/shot01.xml", "他说：“小周。”", json!({})).is_empty()
+        );
     }
 }
