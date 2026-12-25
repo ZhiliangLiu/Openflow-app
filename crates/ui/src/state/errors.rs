@@ -259,6 +259,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("providers.invalid_cost_reminder", ErrorClass::Program),
     ("providers.request_too_large", ErrorClass::Program),
     ("providers.result_unknown", ErrorClass::Program),
+    ("providers.connection_interrupted", ErrorClass::Program),
     ("providers.unsupported", ErrorClass::Program),
     ("providers.mutually_exclusive_roles", ErrorClass::Program),
     ("providers.source_disabled", ErrorClass::Program),
