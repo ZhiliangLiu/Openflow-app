@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::document::{CanvasDocument, CanvasNode, CanvasNodeData, MediaNodeKind, NodeId, Point, Size};
@@ -503,35 +503,49 @@ fn place_keeping_film_order(
             })
     };
     let base = top_left(local);
-    let mut anchors = vec![top_left(&world)];
-    anchors.extend(videos.iter().filter_map(|video| {
-        let (world_x, world_y) = world.get(*video)?;
-        let (local_x, local_y) = local.get(*video)?;
-        Some((world_x - (local_x - base.0), world_y - (local_y - base.1)))
-    }));
+    let place_at = |anchor: (f64, f64)| -> Result<Vec<(NodeId, Point)>, CanvasError> {
+        let left = snap_coordinate(anchor.0, input.snap_grid);
+        let top = snap_coordinate(anchor.1, input.snap_grid);
+        input
+            .roots
+            .iter()
+            .zip(local)
+            .map(|(root, (local_x, local_y))| {
+                let x = snap_coordinate(left + (local_x - base.0), input.snap_grid);
+                let y = snap_coordinate(top + (local_y - base.1), input.snap_grid);
+                Ok((root.clone(), Point::new(x, y)?))
+            })
+            .collect()
+    };
     let current_order = canvas_film_order(input, &HashMap::new());
+    let keeps_film_order = |positions: &[(NodeId, Point)]| {
+        let moved: HashMap<&NodeId, Point> = positions
+            .iter()
+            .map(|(id, position)| (id, *position))
+            .collect();
+        canvas_film_order(input, &moved) == current_order
+    };
+    let preferred = place_at(top_left(&world))?;
+    if keeps_film_order(&preferred) {
+        return Ok(Arrangement {
+            positions: preferred,
+            film_order_conflict: false,
+        });
+    }
     let mut allowed_overlaps = None;
-    for (anchor_x, anchor_y) in anchors {
-        let left = snap_coordinate(anchor_x, input.snap_grid);
-        let top = snap_coordinate(anchor_y, input.snap_grid);
-        let mut positions = Vec::with_capacity(input.roots.len());
-        for (root, (local_x, local_y)) in input.roots.iter().zip(local) {
-            let x = snap_coordinate(left + (local_x - base.0), input.snap_grid);
-            let y = snap_coordinate(top + (local_y - base.1), input.snap_grid);
-            positions.push((root.clone(), Point::new(x, y)?));
-        }
-        let (keeps_film_order, overlaps) = {
-            let moved: HashMap<&NodeId, Point> = positions
-                .iter()
-                .map(|(id, position)| (id, *position))
-                .collect();
-            (
-                canvas_film_order(input, &moved) == current_order,
-                overlapped_unselected_cards(input, &moved),
-            )
+    for &video in videos {
+        let (Some((world_x, world_y)), Some((local_x, local_y))) =
+            (world.get(video), local.get(video))
+        else {
+            continue;
         };
-        let allowed = *allowed_overlaps.get_or_insert(overlaps);
-        if keeps_film_order && overlaps <= allowed {
+        let positions = place_at((world_x - (local_x - base.0), world_y - (local_y - base.1)))?;
+        if !keeps_film_order(&positions) {
+            continue;
+        }
+        let allowed = *allowed_overlaps
+            .get_or_insert_with(|| overlapped_unselected_cards(input, &preferred));
+        if overlapped_unselected_cards(input, &positions) <= allowed {
             return Ok(Arrangement {
                 positions,
                 film_order_conflict: false,
@@ -544,22 +558,29 @@ fn place_keeping_film_order(
     })
 }
 
-fn overlapped_unselected_cards(input: &LayoutInput, moved: &HashMap<&NodeId, Point>) -> usize {
-    let size_of = |id: &NodeId, stored: Option<Size>| input.measured.get(id).copied().or(stored);
+fn overlapped_unselected_cards(input: &LayoutInput, positions: &[(NodeId, Point)]) -> usize {
+    let selected: HashSet<&NodeId> = positions.iter().map(|(id, _)| id).collect();
+    let selected_cards: Vec<(Point, Size)> = positions
+        .iter()
+        .filter_map(|(id, position)| Some((*position, *input.measured.get(id)?)))
+        .collect();
     input
         .nodes
         .iter()
-        .filter(|node| !moved.contains_key(&node.id))
-        .filter_map(|node| Some((node.position, size_of(&node.id, node.size)?)))
+        .filter(|node| !selected.contains(&node.id))
+        .filter_map(|node| {
+            let size = input.measured.get(&node.id).copied().or(node.size)?;
+            Some((node.position, size))
+        })
         .filter(|(position, size)| {
-            moved.iter().any(|(id, moved_position)| {
-                size_of(id, None).is_some_and(|moved_size| {
-                    position.x() < moved_position.x() + moved_size.width()
-                        && moved_position.x() < position.x() + size.width()
-                        && position.y() < moved_position.y() + moved_size.height()
-                        && moved_position.y() < position.y() + size.height()
+            selected_cards
+                .iter()
+                .any(|(selected_position, selected_size)| {
+                    position.x() < selected_position.x() + selected_size.width()
+                        && selected_position.x() < position.x() + size.width()
+                        && position.y() < selected_position.y() + selected_size.height()
+                        && selected_position.y() < position.y() + size.height()
                 })
-            })
         })
         .count()
 }
