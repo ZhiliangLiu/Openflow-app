@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use app::WorkspacePath;
 
+use super::file_tree::is_canvas_path;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CenterMode {
     Canvas,
@@ -47,16 +49,16 @@ pub fn tab_labels(targets: &[WorkspaceTabTarget], root_label: &str) -> Vec<Strin
 }
 
 pub fn tab_label(target: &WorkspaceTabTarget, show_parent: bool, root_label: &str) -> String {
+    let path = target.path().as_str();
     let name = tab_file_name(target);
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let parent = parent.rsplit('/').next().unwrap_or(parent);
+    if target.is_canvas() && is_canvas_path(path) {
+        return parent.to_owned();
+    }
     if !show_parent {
         return name.to_owned();
     }
-    let parent = target
-        .path()
-        .as_str()
-        .rsplit_once('/')
-        .map_or("", |(parent, _)| parent);
-    let parent = parent.rsplit('/').next().unwrap_or(parent);
     let parent = if parent.is_empty() {
         root_label
     } else {
@@ -404,6 +406,27 @@ mod tests {
             vec![
                 "Workspace/readme.md".to_owned(),
                 "notes/readme.md".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn canvas_tabs_are_labeled_with_the_canvas_name() {
+        let tabs = [
+            canvas_target("canvases/main/canvas.json"),
+            canvas_target("canvases/ep02/canvas.json"),
+            canvas_target("drafts/canvas.json"),
+        ];
+        assert_eq!(
+            super::tab_labels(&tabs[..1], "Workspace"),
+            vec!["main".to_owned()]
+        );
+        assert_eq!(
+            super::tab_labels(&tabs, "Workspace"),
+            vec![
+                "main".to_owned(),
+                "ep02".to_owned(),
+                "drafts/canvas.json".to_owned(),
             ]
         );
     }

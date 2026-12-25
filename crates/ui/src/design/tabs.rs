@@ -4,22 +4,28 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{ElementExt as _, StyledExt as _};
+use gpui_kit::base::{self, ElementExt as _, StyledExt as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{
+    ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem,
+};
 use gpui_kit::component::tab::{Tab, TabBar, TabVariant as KitTabVariant};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, ElementId, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Interaction, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction, TypographyRole};
 
 use super::icons::{Concept, concept};
-use super::{DragPreview, button_state, projected_kit_size, scaled, typography};
+use super::{
+    DragPreview, IconButton, StatusDot, StatusTone, button_state, projected_kit_size, scaled,
+    typography,
+};
 
 type TabClick = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type TabSelect = dyn Fn(usize, &mut Window, &mut App);
@@ -33,10 +39,19 @@ pub enum TabsVariant {
     Underline,
 }
 
+struct TabClose {
+    id: ElementId,
+    label: SharedString,
+    on_click: Box<TabClick>,
+}
+
 pub struct TabItem {
     label: SharedString,
     icon: Option<Icon>,
+    tooltip: Option<SharedString>,
     suffix: Option<AnyElement>,
+    close: Option<TabClose>,
+    modified: bool,
     disabled: bool,
     on_click: Option<Rc<TabClick>>,
 }
@@ -46,7 +61,10 @@ impl TabItem {
         Self {
             label: label.into(),
             icon: None,
+            tooltip: None,
             suffix: None,
+            close: None,
+            modified: false,
             disabled: false,
             on_click: None,
         }
@@ -59,6 +77,30 @@ impl TabItem {
 
     pub fn suffix(mut self, suffix: impl IntoElement) -> Self {
         self.suffix = Some(suffix.into_any_element());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn closable(
+        mut self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.close = Some(TabClose {
+            id: id.into(),
+            label: label.into(),
+            on_click: Box::new(handler),
+        });
+        self
+    }
+
+    pub fn modified(mut self, modified: bool) -> Self {
+        self.modified = modified;
         self
     }
 
@@ -225,7 +267,7 @@ struct TabsOverflowState {
 
 fn tab_strip_gap(variant: TabsVariant, theme: &AppTheme) -> Pixels {
     match variant {
-        TabsVariant::Solid => Pixels::ZERO,
+        TabsVariant::Solid => theme.style.layout.workspace_tab_strip_gap,
         TabsVariant::Underline => theme.style.space.section_gap,
     }
 }
@@ -347,6 +389,142 @@ fn activate_tab(
     }
 }
 
+fn close_control(
+    close: TabClose,
+    group: SharedString,
+    selected: bool,
+    modified: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let focus = window
+        .use_keyed_state((close.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let show_dot = modified && !focus.is_focused(window);
+    let on_click = close.on_click;
+    let button = IconButton::new(
+        close.id,
+        Icon::new(concept(Concept::Close)).text_color(theme.colors.text.muted),
+        close.label,
+    )
+    .with_size(Size::Small)
+    .track_focus(&focus)
+    .when(modified || !selected, |button| {
+        button.reveal_on_hover(group.clone())
+    })
+    .on_click(move |event, window, cx| {
+        cx.stop_propagation();
+        on_click(event, window, cx);
+    });
+    div()
+        .relative()
+        .flex_shrink_0()
+        .when(show_dot, |slot| {
+            slot.child(
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .justify_center()
+                    .group_hover(group, |style| style.opacity(0.))
+                    .child(StatusDot::new(StatusTone::Warning)),
+            )
+        })
+        .child(button)
+        .into_any_element()
+}
+
+fn solid_tab_surface(
+    tab: base::Tab,
+    selected: bool,
+    disabled: bool,
+    theme: &AppTheme,
+) -> base::Tab {
+    let hover = theme.colors.state.hover;
+    let hover_text = theme.colors.text.primary;
+    tab.rounded(theme.style.radius.md)
+        .border(theme.style.border.width)
+        .border_color(theme.transparent())
+        .text_color(if disabled {
+            theme.colors.text.muted
+        } else if selected {
+            theme.colors.text.primary
+        } else {
+            theme.colors.text.secondary
+        })
+        .when(selected, |tab| {
+            tab.bg(theme.colors.surface.raised)
+                .border_color(theme.colors.border.default)
+                .shadow(theme.shadow(Elevation::Control))
+        })
+        .hover(move |style| {
+            if selected || disabled {
+                style
+            } else {
+                style.bg(hover).text_color(hover_text)
+            }
+        })
+        .focus_visible(|style| {
+            style.shadow(theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.panel))
+        })
+}
+
+struct TabBehavior {
+    theme: AppTheme,
+    variant: TabsVariant,
+    reorder: Option<Rc<TabReorder>>,
+    overflow: Option<Rc<RefCell<TabsOverflowState>>>,
+    border_x: Pixels,
+}
+
+impl TabBehavior {
+    fn apply<T>(
+        &self,
+        mut tab: T,
+        index: usize,
+        key: TabWidthKey,
+        selected: bool,
+        disabled: bool,
+    ) -> T
+    where
+        T: StatefulInteractiveElement + Styled + ParentElement,
+    {
+        if disabled {
+            tab = tab.opacity(self.theme.style.disabled_opacity());
+        } else {
+            tab = tab.cursor_default();
+            if let Some(pressed) = tab_pressed_background(&self.theme, self.variant, selected) {
+                tab = tab.active(move |style| style.bg(pressed));
+            }
+        }
+        if let Some(reorder) = self.reorder.clone().filter(|_| !disabled) {
+            let theme = self.theme.clone();
+            let drag_label = key.label.clone();
+            tab = tab
+                .on_drag(TabDrag { from: index }, move |_, _, _, cx| {
+                    cx.new(|_| DragPreview::new(drag_label.clone()))
+                })
+                .drag_over::<TabDrag>(move |style, drag, _, _| {
+                    match insertion_line(index, drag.from, &theme) {
+                        Some(line) => style.shadow(vec![line]),
+                        None => style,
+                    }
+                })
+                .on_drop(move |drag: &TabDrag, window, cx| {
+                    reorder(drag.from, index, window, cx);
+                });
+        }
+        if let Some(state) = self.overflow.clone() {
+            let border_x = self.border_x;
+            tab = tab.on_prepaint(move |bounds, window, _| {
+                record_tab_size(&state, &key, bounds.size.width + border_x, window);
+            });
+        }
+        tab
+    }
+}
+
 struct MenuTab {
     label: SharedString,
     icon: Option<Icon>,
@@ -362,7 +540,7 @@ impl RenderOnce for Tabs {
         let metrics = theme.style.size_metrics(size);
         let tab_variant = self.variant;
         let select = self.on_select.clone();
-        let reorder = self.on_reorder.clone();
+        let reorder = self.on_reorder;
         let selected_index = self.selected_index;
         let menu = self.menu;
         let keys = self
@@ -371,7 +549,7 @@ impl RenderOnce for Tabs {
             .map(|item| TabWidthKey {
                 label: item.label.clone(),
                 icon: item.icon.is_some(),
-                suffix: item.suffix.is_some(),
+                suffix: item.suffix.is_some() || item.close.is_some(),
             })
             .collect::<Vec<_>>();
         let overflow = window
@@ -432,98 +610,125 @@ impl RenderOnce for Tabs {
                 on_click: item.on_click.clone(),
             })
             .collect::<Vec<_>>();
-        let item_tabs = self
+        let item_count = keys.len();
+        let behavior = TabBehavior {
+            theme: theme.clone(),
+            variant: tab_variant,
+            reorder,
+            overflow: menu.then(|| overflow.clone()),
+            border_x,
+        };
+        let context_menu = self.context_menu;
+        let mut solid_tabs = Vec::new();
+        let mut underline_tabs = Vec::new();
+        for ((index, item), key) in self
             .items
             .into_iter()
             .enumerate()
-            .filter(move |(index, _)| (visible_start..visible_end).contains(index))
-            .map(|(index, item)| {
-                let TabItem {
-                    label,
-                    icon,
-                    suffix,
-                    disabled,
-                    on_click,
-                } = item;
-                let mut content = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(theme.style.space.control_gap)
-                    .min_w_0();
-                if let Some(icon) = icon {
-                    content = content.child(
+            .zip(keys)
+            .filter(|((index, _), _)| (visible_start..visible_end).contains(index))
+        {
+            let TabItem {
+                label,
+                icon,
+                tooltip,
+                suffix,
+                close,
+                modified,
+                disabled,
+                on_click,
+            } = item;
+            let selected = selected_index == Some(index);
+            let group = SharedString::from(format!("{}-tab-{index}", self.id));
+            let content = h_flex()
+                .id("tab-content")
+                .flex_auto()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .min_w_0()
+                .when_some(tooltip, |content, tooltip| {
+                    content.tooltip(move |window, cx| {
+                        Tooltip::new(tooltip.clone()).build(window, cx)
+                    })
+                })
+                .when_some(icon, |content, icon| {
+                    content.child(
                         icon.with_size(Size::Size(scaled(metrics.icon, cx)))
                             .flex_shrink_0(),
-                    );
-                }
-                content = content.child(
-                    typography(
-                        div().min_w_0().truncate(),
-                        tab_label_role(),
-                        size,
-                        cx,
                     )
-                    .child(label.clone()),
+                })
+                .child(
+                    typography(div().min_w_0().truncate(), tab_label_role(), size, cx)
+                        .child(label.clone()),
                 );
-                let drag_label = label.clone();
-                let mut tab = Tab::new()
-                    .aria_label(label)
-                    .disabled(disabled)
-                    .min_h(tab_height)
-                    .child(content)
-                    .when_some(suffix, |tab, suffix| tab.suffix(suffix));
-                let selected = selected_index == Some(index);
-                if disabled {
-                    tab = tab.opacity(theme.style.disabled_opacity());
-                } else {
-                    tab = tab.cursor_default();
-                    if let Some(pressed) =
-                        tab_pressed_background(&theme, tab_variant, selected)
-                    {
-                        tab = tab.active(move |style| style.bg(pressed));
-                    }
-                }
-                let select_for_tab = select.clone();
-                if !disabled && (on_click.is_some() || select_for_tab.is_some()) {
-                    tab = tab.on_click(move |event, window, cx| {
-                        activate_tab(
-                            on_click.as_ref(),
-                            select_for_tab.as_ref(),
-                            index,
-                            event,
-                            window,
-                            cx,
-                        );
+            let close = close
+                .map(|close| close_control(close, group.clone(), selected, modified, window, cx));
+            let trailing = (suffix.is_some() || close.is_some()).then(|| {
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(theme.style.space.field_detail_gap)
+                    .children(suffix)
+                    .children(close)
+            });
+            let select = select.clone();
+            let click = (!disabled && (on_click.is_some() || select.is_some())).then_some(
+                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    activate_tab(
+                        on_click.as_ref(),
+                        select.as_ref(),
+                        index,
+                        event,
+                        window,
+                        cx,
+                    );
+                },
+            );
+            match tab_variant {
+                TabsVariant::Solid => {
+                    let trailing_padding = if trailing.is_some() {
+                        theme.style.border.width
+                    } else {
+                        theme.style.space.control_padding_x
+                    };
+                    let tab = base::Tab::new(index - visible_start)
+                        .group(group)
+                        .selected(selected)
+                        .disabled(disabled)
+                        .accessibility_label(label)
+                        .set_position(index + 1, item_count)
+                        .relative()
+                        .flex_shrink_0()
+                        .h(tab_height)
+                        .when_some(tab_max_width, |tab, width| tab.max_w(width))
+                        .pl(theme.style.space.control_padding_x)
+                        .pr(trailing_padding)
+                        .gap(theme.style.space.field_detail_gap)
+                        .child(content)
+                        .children(trailing)
+                        .when_some(click, |tab, click| tab.on_click(click));
+                    let tab = solid_tab_surface(tab, selected, disabled, &theme);
+                    let tab = behavior.apply(tab, index, key, selected, disabled);
+                    solid_tabs.push(match context_menu.clone() {
+                        Some(build) => tab
+                            .context_menu(move |menu, window, cx| build(index, menu, window, cx))
+                            .into_any_element(),
+                        None => tab.into_any_element(),
                     });
                 }
-                if let Some(reorder) = reorder.clone().filter(|_| !disabled) {
-                    let drag_theme = theme.clone();
-                    tab = tab
-                        .on_drag(TabDrag { from: index }, move |_, _, _, cx| {
-                            cx.new(|_| DragPreview::new(drag_label.clone()))
-                        })
-                        .drag_over::<TabDrag>(move |style, drag, _, _| {
-                            match insertion_line(index, drag.from, &drag_theme) {
-                                Some(line) => style.shadow(vec![line]),
-                                None => style,
-                            }
-                        })
-                        .on_drop(move |drag: &TabDrag, window, cx| {
-                            reorder(drag.from, index, window, cx);
-                        });
+                TabsVariant::Underline => {
+                    let tab = Tab::new()
+                        .group(group)
+                        .aria_label(label)
+                        .disabled(disabled)
+                        .min_h(tab_height)
+                        .child(content)
+                        .when_some(trailing, |tab, trailing| tab.suffix(trailing))
+                        .when_some(click, |tab, click| tab.on_click(click));
+                    underline_tabs.push(behavior.apply(tab, index, key, selected, disabled));
                 }
-                if menu {
-                    let state = overflow.clone();
-                    let key = keys[index].clone();
-                    tab = tab.on_prepaint(move |bounds, window, _| {
-                        let width = bounds.size.width + border_x;
-                        record_tab_size(&state, &key, width, window);
-                    });
-                }
-                tab
-            })
-            .collect::<Vec<_>>();
+            }
+        }
         let menu_trigger = menu.then(|| {
             let label: SharedString = self
                 .menu_label
@@ -586,55 +791,83 @@ impl RenderOnce for Tabs {
             (None, Some(menu_trigger)) => Some(menu_trigger.into_any_element()),
             (None, None) => None,
         };
-        let variant = match tab_variant {
-            TabsVariant::Solid => KitTabVariant::Tab,
-            TabsVariant::Underline => KitTabVariant::Underline,
+        let bleed = match tab_variant {
+            TabsVariant::Solid => gap,
+            TabsVariant::Underline => Pixels::ZERO,
         };
-        let bar = TabBar::new(self.id.clone())
-            .with_variant(variant)
-            .with_size(size)
-            .flex_shrink_0()
-            .when(tab_variant == TabsVariant::Solid, |bar| {
-                bar.bg(theme.colors.surface.panel)
-            })
-            .when_some(self.prefix, |bar, prefix| bar.prefix(prefix))
-            .when_some(suffix, |bar, suffix| bar.suffix(suffix))
-            .when(menu, |bar| {
-                let state = overflow.clone();
-                bar.last_empty_space(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .on_prepaint(move |bounds, window, _| {
-                            let width = bounds.size.width;
-                            let changed = {
-                                let mut state = state.borrow_mut();
-                                if state.available == Some(width) {
-                                    false
-                                } else {
-                                    state.available = Some(width);
-                                    true
-                                }
-                            };
-                            if changed {
-                                let view = window.current_view();
-                                window.on_next_frame(move |_, cx| cx.notify(view));
-                            }
-                        }),
-                )
-            })
-            .when_some(tab_max_width, |bar, width| bar.max_width(width))
-            .when_some(self.context_menu, |bar, build| {
-                bar.context_menu(move |index, menu, window, cx| {
-                    (build.as_ref())(visible_start + index, menu, window, cx)
+        let measure = menu.then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_prepaint(move |bounds, window, _| {
+                    let width = bounds.size.width - bleed * 2.;
+                    let changed = {
+                        let mut state = overflow.borrow_mut();
+                        if state.available == Some(width) {
+                            false
+                        } else {
+                            state.available = Some(width);
+                            true
+                        }
+                    };
+                    if changed {
+                        let view = window.current_view();
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    }
                 })
-            })
-            .selected_index(selected_position)
-            .children(item_tabs)
-            .refine_style(&style);
-        bar
+        });
+        match tab_variant {
+            TabsVariant::Solid => base::Tabs::new(self.id)
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .px(theme.style.layout.workspace_tab_strip_padding_x - bleed)
+                .gap(gap)
+                .bg(theme.colors.surface.panel)
+                .border_b(theme.style.border.width)
+                .border_color(theme.colors.border.subtle)
+                .refine_style(&style)
+                .children(self.prefix)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .children(measure)
+                        .child(
+                            h_flex()
+                                .id("tabs-inner")
+                                .items_center()
+                                .px(bleed)
+                                .py(theme.style.space.field_label_gap)
+                                .gap(gap)
+                                .overflow_x_scroll()
+                                .children(solid_tabs),
+                        ),
+                )
+                .children(suffix)
+                .into_any_element(),
+            TabsVariant::Underline => TabBar::new(self.id)
+                .with_variant(KitTabVariant::Underline)
+                .with_size(size)
+                .flex_shrink_0()
+                .when_some(self.prefix, |bar, prefix| bar.prefix(prefix))
+                .when_some(suffix, |bar, suffix| bar.suffix(suffix))
+                .when_some(measure, |bar, measure| bar.last_empty_space(measure))
+                .when_some(tab_max_width, |bar, width| bar.max_width(width))
+                .when_some(context_menu, |bar, build| {
+                    bar.context_menu(move |index, menu, window, cx| {
+                        (build.as_ref())(visible_start + index, menu, window, cx)
+                    })
+                })
+                .selected_index(selected_position)
+                .children(underline_tabs)
+                .refine_style(&style)
+                .into_any_element(),
+        }
     }
 }
 
@@ -773,6 +1006,72 @@ mod tests {
         });
         window.run_until_parked();
         assert_eq!(events.borrow().as_slice(), [1]);
+    }
+
+    struct ClosableHost {
+        closed: Rc<RefCell<Vec<usize>>>,
+        selections: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for ClosableHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selections = self.selections.clone();
+            let close = |index: usize| {
+                let closed = self.closed.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {
+                    closed.borrow_mut().push(index)
+                }
+            };
+            div().size_full().p(px(8.)).child(
+                Tabs::new("tabs-closable")
+                    .selected_index(Some(0))
+                    .item(TabItem::new("First").closable("close-first", "Close first", close(0)))
+                    .item(TabItem::new("Second").closable("close-second", "Close second", close(1)))
+                    .item(
+                        TabItem::new("Second")
+                            .modified(true)
+                            .closable("close-third", "Close third", close(2)),
+                    )
+                    .on_select(move |index, _, _| selections.borrow_mut().push(index)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn close_buttons_close_without_selecting_and_keep_a_reserved_slot(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let selections = Rc::new(RefCell::new(Vec::new()));
+        let (host_closed, host_selections) = (closed.clone(), selections.clone());
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let host = cx.new(|_| ClosableHost {
+                closed: host_closed,
+                selections: host_selections,
+            });
+            Root::new(host, window, cx)
+        });
+        let gap = theme().style.layout.workspace_tab_strip_gap;
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let [first, second, third] = [0usize, 1, 2].map(|index| window.find(index).bounds());
+            assert_eq!(second.left() - first.right(), gap);
+            assert_eq!(third.left() - second.right(), gap);
+            assert_eq!(second.size.width, third.size.width);
+            assert!(window.find("close-first").visible());
+            assert!(!window.find("close-second").visible());
+            assert!(!window.find("close-third").visible());
+        });
+        for (index, id) in [(1usize, "close-second"), (2, "close-third")] {
+            window.update(|window, cx| {
+                window.hover(index, cx);
+                window.render_frame(cx);
+                assert!(window.find(id).visible());
+                window.click(id, cx);
+            });
+        }
+        window.run_until_parked();
+        assert_eq!(closed.borrow().as_slice(), [1, 2]);
+        assert!(selections.borrow().is_empty());
     }
 
     struct ReorderHost {

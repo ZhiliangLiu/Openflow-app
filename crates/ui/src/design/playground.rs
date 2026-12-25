@@ -2889,12 +2889,26 @@ impl ComponentGalleryView {
                     TabItem::new("Canvas")
                 };
                 let document = if p.tabs_icons {
-                    TabItem::new("Document")
-                        .icon(Icon::new(concept(Concept::Document)))
-                        .suffix(StatusDot::new(StatusTone::Warning))
+                    TabItem::new("Document").icon(Icon::new(concept(Concept::Document)))
                 } else {
-                    TabItem::new("Document").suffix(StatusDot::new(StatusTone::Warning))
+                    TabItem::new("Document")
                 };
+                let close = |id: &'static str| {
+                    cx.listener(move |this, _, _, cx| {
+                        this.props.last_event = SharedString::from(id);
+                        cx.notify();
+                    })
+                };
+                let canvas = canvas.tooltip("canvases/main/canvas.json").closable(
+                    "demo-tab-close-canvas",
+                    "Close Canvas",
+                    close("close Canvas"),
+                );
+                let document = document.modified(true).closable(
+                    "demo-tab-close-document",
+                    "Close Document",
+                    close("close Document"),
+                );
                 let split = if p.tabs_icons {
                     TabItem::new("Split").icon(Icon::new(concept(Concept::Group)))
                 } else {

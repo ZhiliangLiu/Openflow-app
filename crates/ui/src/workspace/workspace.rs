@@ -3931,29 +3931,22 @@ impl WorkspaceShell {
                     WorkspaceTabTarget::Canvas(_) => "canvas",
                     WorkspaceTabTarget::Document(_) => "document",
                 };
-                let close = IconButton::new(
-                    format!(
-                        "workspace-tab-close-{target_kind}-{}",
-                        target.path().as_str()
-                    ),
-                    concept(Concept::Close),
-                    t!("workspace.tab.close"),
-                )
-                .with_size(ControlSize::Small)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_tab(close_target.clone(), window, cx);
-                }));
+                let path = target.path().as_str();
+                let tooltip = if modified {
+                    format!("{path}{STATUS_SEPARATOR}{}", t!("workspace.status.unsaved"))
+                } else {
+                    path.to_owned()
+                };
                 TabItem::new(SharedString::from(label))
                     .icon(Icon::new(icon))
-                    .suffix(
-                        h_flex()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .when(modified, |row| {
-                                row.child(StatusDot::new(StatusTone::Warning))
-                            })
-                            .child(close),
+                    .tooltip(tooltip)
+                    .modified(modified)
+                    .closable(
+                        SharedString::from(format!("workspace-tab-close-{target_kind}-{path}")),
+                        t!("workspace.tab.close"),
+                        cx.listener(move |this, _, window, cx| {
+                            this.close_tab(close_target.clone(), window, cx);
+                        }),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.is_middle_click() {
@@ -3977,12 +3970,10 @@ impl WorkspaceShell {
                 .max_width(px(232.))
                 .selected_index(self.tabs.active_index())
                 .min_h(layout.workspace_tab_strip_height)
-                .h(layout.workspace_top_bar_height)
+                .h_full()
                 .flex_1()
                 .min_w_0()
-                .px(layout.workspace_tab_strip_padding_x)
-                .gap(layout.workspace_tab_strip_gap)
-                .bg(theme.colors.surface.panel)
+                .border_b_0()
                 .on_select(cx.processor(move |this, index: usize, window, cx| {
                     if let Some(target) = select_targets.get(index) {
                         this.open_target(target.clone(), window, cx);
@@ -6001,9 +5992,10 @@ impl Render for WorkspaceShell {
                 cx,
             )
             + scaled(theme.style.size_metrics(theme.style.default_size).icon, cx)
-            + theme.style.space.field_gap * 2.
-            + theme.style.space.control_gap * 2.
+            + theme.style.space.control_padding_x
+            + theme.style.space.control_gap
             + theme.style.space.field_detail_gap
+            + theme.style.border.width * 3.
             + tab_label_reserve;
         let title_bar = h_flex()
             .h(theme.style.layout.workspace_top_bar_height)
@@ -6928,7 +6920,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_tabs_use_shared_tabs_with_labeled_menu_and_item_suffixes() {
+    fn workspace_tabs_use_shared_tabs_with_labeled_menu_and_close_buttons() {
         let source = include_str!("workspace.rs");
         let workspace_tabs = concat!("Tabs::new(\"workspace-", "tabs\")");
         assert_eq!(source.matches(workspace_tabs).count(), 1);
@@ -6942,12 +6934,9 @@ mod tests {
         assert!(source.contains(tab_item));
         let icon = concat!(".icon(Icon::new(", "icon))");
         assert!(source.contains(icon));
-        assert!(source.contains(".suffix("));
-        assert!(source.contains(".with_size(ControlSize::Small)"));
+        assert!(source.contains(concat!(".closable", "(")));
+        assert!(source.contains(concat!(".modified", "(modified)")));
         assert!(source.contains(".min_h(layout.workspace_tab_strip_height)"));
-        assert!(source.contains(".h(layout.workspace_top_bar_height)"));
-        assert!(source.contains(".px(layout.workspace_tab_strip_padding_x)"));
-        assert!(source.contains(".gap(layout.workspace_tab_strip_gap)"));
         assert_eq!(
             source
                 .matches(concat!(".child(self.tab", "_bar(cx))"))

@@ -115,7 +115,7 @@ shows = "Workspace 文件删除确认对话框：标题为 `Delete “canvas.jso
 id = "workspace-tab-context-menu"
 overlay = "workspace-tab-context-menu"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 顶部栏标签页右键菜单：关闭当前标签（`Close “canvas.json” ⌘W`）、关闭其他标签、全部关闭、Move left（禁用）/ Move right 以及重新打开已关闭标签（Reopen closed tab ⇧⌘T）。"
+shows = "Workspace 顶部栏标签页右键菜单：关闭当前标签（`Close “main” ⌘W`）、关闭其他标签、全部关闭、Move left（禁用）/ Move right 以及重新打开已关闭标签（Reopen closed tab ⇧⌘T）。"
 
 [[screenshot]]
 id = "workspace-version-history"
