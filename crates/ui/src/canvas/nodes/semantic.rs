@@ -927,8 +927,14 @@ fn derive_rail_cards(
             .then_with(|| left_index.cmp(right_index))
     });
     let core = snapshot.core();
-    let mut entries: HashMap<String, (usize, SemanticCard)> = HashMap::new();
-    for (rank, (_, consumer)) in consumers.into_iter().enumerate() {
+    let mut entries: BTreeMap<String, (SemanticCard, Vec<(usize, f64)>)> = BTreeMap::new();
+    let mut row_tops: Vec<f64> = Vec::new();
+    for (_, consumer) in consumers {
+        let top = consumer.position().y();
+        if row_tops.last() != Some(&top) {
+            row_tops.push(top);
+        }
+        let user = (row_tops.len() - 1, top);
         let Some(address) = consumer.address() else {
             continue;
         };
@@ -948,7 +954,10 @@ fn derive_rail_cards(
             let Some(address) = rail_address_for_resolved(&resolved) else {
                 continue;
             };
-            if entries.contains_key(&address) {
+            if let Some((_, users)) = entries.get_mut(&address) {
+                if users.last() != Some(&user) {
+                    users.push(user);
+                }
                 continue;
             }
             let Some(row) = snapshot.resolve_row_in_scope(scope, &address) else {
@@ -957,18 +966,34 @@ fn derive_rail_cards(
             let Some(card) = rail_card(snapshot, &address, row, anchor.position()) else {
                 continue;
             };
-            entries.insert(address, (rank, card));
+            entries.insert(address, (card, vec![user]));
         }
     }
-    let mut ordered: Vec<(usize, SemanticCard)> = entries.into_values().collect();
-    ordered.sort_by(|(left_rank, left), (right_rank, right)| {
-        left_rank
-            .cmp(right_rank)
-            .then_with(|| left.title().as_ref().cmp(right.title().as_ref()))
-            .then_with(|| left.address().cmp(&right.address()))
+    let mut ordered: Vec<(SemanticNodeRole, usize, f64, SemanticCard)> = entries
+        .into_values()
+        .filter_map(|(card, users)| {
+            let (row, top) = *users.get(users.len().saturating_sub(1) / 2)?;
+            Some((semantic_card_role(&card, Some(snapshot)), row, top, card))
+        })
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| {
+                app::natural_compare(
+                    &left.3.title().to_string().to_lowercase(),
+                    &right.3.title().to_string().to_lowercase(),
+                )
+            })
+            .then_with(|| left.3.address().cmp(&right.3.address()))
     });
-    let mut cards: Vec<SemanticCard> = ordered.into_iter().map(|(_, card)| card).collect();
-    position_rail_cards(stored_cards, &mut cards);
+    let rows: Vec<app::RowCard> = ordered
+        .iter()
+        .map(|(_, row, top, _)| app::RowCard::new(*row, *top, RAIL_CARD_HEIGHT))
+        .collect();
+    let mut cards: Vec<SemanticCard> = ordered.into_iter().map(|(_, _, _, card)| card).collect();
+    position_rail_cards(stored_cards, &rows, &mut cards);
     cards
 }
 
@@ -1077,7 +1102,11 @@ fn entity_thumbnail_source(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Opti
         .and_then(|candidate| candidate.media_source().map(str::to_owned))
 }
 
-fn position_rail_cards(stored_cards: &[SemanticCard], rail_cards: &mut [SemanticCard]) {
+fn position_rail_cards(
+    stored_cards: &[SemanticCard],
+    rows: &[app::RowCard],
+    rail_cards: &mut [SemanticCard],
+) {
     let Some(min_x) = stored_cards
         .iter()
         .map(|card| card.position().x())
@@ -1085,20 +1114,16 @@ fn position_rail_cards(stored_cards: &[SemanticCard], rail_cards: &mut [Semantic
     else {
         return;
     };
-    let Some(min_y) = stored_cards
-        .iter()
-        .map(|card| card.position().y())
-        .reduce(f64::min)
-    else {
-        return;
-    };
-    let rail_x = min_x - RAIL_CARD_WIDTH - RAIL_COLUMN_GAP;
-    let mut y = min_y;
-    for card in rail_cards {
-        if let Ok(position) = Point::new(rail_x, y) {
-            card.position = position;
+    let mut x = min_x - RAIL_CARD_WIDTH - RAIL_COLUMN_GAP;
+    for column in app::stack_in_columns(rows, RAIL_ITEM_GAP).into_iter().rev() {
+        for (index, y) in column {
+            if let Some(card) = rail_cards.get_mut(index)
+                && let Ok(position) = Point::new(x, y)
+            {
+                card.position = position;
+            }
         }
-        y += RAIL_CARD_HEIGHT + RAIL_ITEM_GAP;
+        x -= RAIL_CARD_WIDTH + RAIL_ITEM_GAP;
     }
 }
 
@@ -1509,7 +1534,10 @@ fn semantic_card_role(
     snapshot: Option<&SemanticSnapshot>,
 ) -> SemanticNodeRole {
     match card.card_type() {
-        SemanticCardType::Media => SemanticNodeRole::Media,
+        SemanticCardType::Media => match card.media_kind() {
+            Some(MediaNodeKind::Audio) => SemanticNodeRole::MediaAudio,
+            Some(MediaNodeKind::Image | MediaNodeKind::Video) | None => SemanticNodeRole::Media,
+        },
         SemanticCardType::Note => SemanticNodeRole::Note,
         SemanticCardType::Reference => {
             if let Some(generation) = card.generation() {
@@ -6225,10 +6253,6 @@ impl SemanticCanvasPanel {
         } else {
             canvas_after_patches(document, &placement_patches).unwrap_or_else(|| document.clone())
         };
-        let available = self
-            .surface_size
-            .get()
-            .and_then(|(width, height)| app::Size::new(f64::from(width), f64::from(height)).ok());
         let lines = projection
             .lines()
             .iter()
@@ -6241,10 +6265,17 @@ impl SemanticCanvasPanel {
                         .is_some_and(|card| !card.derived())
             })
             .map(|line| {
+                let has_role = |name: &str| line.roles().iter().any(|role| role == name);
                 app::CanvasProjectionLine::new(
                     line.source().clone(),
                     line.target().clone(),
                     match line.purpose() {
+                        ProjectionPurpose::Input if has_role("first-frame") => {
+                            app::CanvasProjectionPurpose::FirstFrame
+                        }
+                        ProjectionPurpose::Input if has_role("last-frame") => {
+                            app::CanvasProjectionPurpose::LastFrame
+                        }
                         ProjectionPurpose::Input => app::CanvasProjectionPurpose::StructuralInput,
                         ProjectionPurpose::Prompt => app::CanvasProjectionPurpose::Prompt,
                         ProjectionPurpose::Sequence => app::CanvasProjectionPurpose::Sequence,
@@ -6263,7 +6294,7 @@ impl SemanticCanvasPanel {
             })
             .collect::<Vec<_>>();
         let arrangement = arrangement_document
-            .arrangement_input(scope, &measured, available, &lines)
+            .arrangement_input(scope, &measured, &lines)
             .map(|input| {
                 input
                     .with_node_hints(&hints)
@@ -12018,12 +12049,12 @@ mod tests {
         let (flow_b_x, _, _, _) = rectangle(&flow_b);
         let (hero_x, hero_y, _, _) = rectangle(&hero);
         let (hero_two_x, hero_two_y, _, _) = rectangle(&hero_two);
-        let (plate_x, _, _, _) = rectangle(&plate);
+        let (_, plate_y, _, _) = rectangle(&plate);
         assert!(flow_a_x < flow_b_x);
         assert!(hero_y > flow_a_y + height);
         assert_eq!(hero_y, hero_two_y);
         assert!(hero_x < hero_two_x);
-        assert!(plate_x > hero_two_x);
+        assert!(plate_y > hero_y + height);
         let boxes = [
             rectangle(&flow_a),
             rectangle(&flow_b),

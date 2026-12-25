@@ -5,6 +5,7 @@ mod film;
 mod layout;
 mod session;
 mod structure;
+mod zones;
 
 pub mod contracts;
 

@@ -374,7 +374,57 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
 }
 
 #[test]
-fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
+fn reference_rail_groups_by_type_and_lines_up_with_the_cards_that_use_it() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    for (id, entity_type) in [("inn", "location"), ("cook10", "character"), ("cook2", "character")]
+    {
+        write(
+            &handle,
+            &runtime,
+            &format!("entities/{id}.xml"),
+            &format!(
+                "<entity id=\"{id}\" kind=\"{entity_type}\" name=\"{id}\">\n  <summary>{id}</summary>\n  <variant id=\"default\" name=\"base\">\n    <desc>{id}</desc>\n  </variant>\n</entity>\n"
+            ),
+        );
+    }
+    for (id, prompt) in [("top", "@{inn}"), ("bottom", "@{cook10} @{cook2}")] {
+        write(
+            &handle,
+            &runtime,
+            &format!("canvases/main/nodes/{id}.xml"),
+            &format!(
+                "<image-gen id=\"{id}\" name=\"{id}\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
+            ),
+        );
+    }
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let document = canvas_with_layout(&[("top", 420.0, 0.0), ("bottom", 420.0, 320.0)]);
+    let projection = project_semantic_canvas(&document, &snapshot(&handle));
+    let rail: Vec<(&str, f64, f64)> = projection
+        .cards()
+        .iter()
+        .filter(|card| card.derived())
+        .map(|card| (card.id().as_str(), card.position().x(), card.position().y()))
+        .collect();
+    assert_eq!(
+        rail,
+        [
+            ("rail:cook2", -20.0, 320.0),
+            ("rail:cook10", -20.0, 696.0),
+            ("rail:inn", -20.0, 1072.0),
+        ]
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn reference_rail_derives_global_objects_with_lines() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();

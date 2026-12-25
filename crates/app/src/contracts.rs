@@ -35,7 +35,8 @@ pub use canvas::{
     CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, FilmShot, MediaContent,
     MediaNodeKind, NodeId, NodeLayoutHint, NoteContent, Point,
     ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
-    NodeLayout, SemanticNodeRole, Size, ViewPatch, Viewport, film_order,
+    NodeLayout, RowCard, SemanticNodeRole, Size, ViewPatch, Viewport, film_order, natural_compare,
+    stack_in_columns,
 };
 pub use connectors::{
     ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,

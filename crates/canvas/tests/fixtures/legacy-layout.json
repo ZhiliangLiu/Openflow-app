@@ -25,6 +25,5 @@
     { "id": "b", "width": 120, "height": 60 },
     { "id": "c", "width": 80, "height": 40 },
     { "id": "child", "width": 50, "height": 50 }
-  ],
-  "available": { "width": 1400, "height": 900 }
+  ]
 }
