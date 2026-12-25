@@ -3195,7 +3195,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn software_edge_red(edges: &[EdgeInstance], edge_dim_params: [f32; 4], zoom: f32) -> u8 {
         let mut uniforms = test_uniforms(64.0, 64.0, zoom, 1.0);
         uniforms.show_grid = 0;
