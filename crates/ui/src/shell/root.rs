@@ -1078,6 +1078,16 @@ impl AppShell {
                 );
                 Ok(())
             }
+            SnapshotOverlay::NewProjectModels => {
+                crate::home::new_project::show_new_project_dialog(
+                    None,
+                    self.app_state.clone(),
+                    window,
+                    cx,
+                )
+                .update(cx, |dialog, cx| dialog.snapshot_show_models(cx));
+                Ok(())
+            }
             SnapshotOverlay::CommandPalette => {
                 self.open_palette(PaletteMode::All, window, cx);
                 Ok(())

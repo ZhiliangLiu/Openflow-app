@@ -3067,6 +3067,7 @@ impl WorkspaceShell {
                 Ok(())
             }
             SnapshotOverlay::NewProject
+            | SnapshotOverlay::NewProjectModels
             | SnapshotOverlay::CommandPalette
             | SnapshotOverlay::QuickOpen
             | SnapshotOverlay::CanvasContextMenu

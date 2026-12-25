@@ -102,6 +102,7 @@ impl SnapshotFixture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotOverlay {
     NewProject,
+    NewProjectModels,
     CommandPalette,
     QuickOpen,
     CanvasContextMenu,
@@ -137,7 +138,7 @@ pub enum SnapshotOverlay {
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 33] = [
+    pub const ALL: [SnapshotOverlay; 34] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -148,6 +149,7 @@ impl SnapshotOverlay {
         SnapshotOverlay::WorkspaceFilesDeleteConfirm,
         SnapshotOverlay::HoverPrimaryButton,
         SnapshotOverlay::NewProject,
+        SnapshotOverlay::NewProjectModels,
         SnapshotOverlay::CommandPalette,
         SnapshotOverlay::QuickOpen,
         SnapshotOverlay::SettingsAddConnector,
@@ -176,6 +178,7 @@ impl SnapshotOverlay {
     pub fn slug(self) -> &'static str {
         match self {
             SnapshotOverlay::NewProject => "new-project",
+            SnapshotOverlay::NewProjectModels => "new-project-models",
             SnapshotOverlay::CommandPalette => "command-palette",
             SnapshotOverlay::QuickOpen => "quick-open",
             SnapshotOverlay::CanvasContextMenu => "canvas-context-menu",
@@ -221,7 +224,9 @@ impl SnapshotOverlay {
 
     pub fn route(self) -> Route {
         match self {
-            SnapshotOverlay::NewProject | SnapshotOverlay::CommandPalette => Route::Home,
+            SnapshotOverlay::NewProject
+            | SnapshotOverlay::NewProjectModels
+            | SnapshotOverlay::CommandPalette => Route::Home,
             SnapshotOverlay::HoverPrimaryButton => Route::Welcome,
             SnapshotOverlay::ProjectsRename | SnapshotOverlay::ProjectsDelete => Route::Projects,
             SnapshotOverlay::LegacyMigration | SnapshotOverlay::LegacyMigrationResult => {

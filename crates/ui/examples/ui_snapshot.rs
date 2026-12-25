@@ -139,8 +139,6 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
 }
 "#;
 const SPINE_SHARED_CHARACTER_CARD: &str = "semantic-card-rail:hero";
-const SPINE_FIRST_SHOT_CARD: &str = "semantic-card-shot-01";
-const SPINE_THIRD_SHOT_CARD: &str = "semantic-card-shot-03";
 const SPINE_SAMPLE_DIRECTORY: &str = "openflow-spine-sample";
 const ASSISTANT_REFERENCES_LONG_ENTITY: &str = r#"<entity id="rainy-night-inn-keeper" kind="character" name="雨夜客栈老板娘年轻时的秘密手稿与旧照收藏档案">
   <summary>雨夜客栈的旧日记录</summary>
@@ -813,13 +811,6 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     RouteSpec {
         route: Route::Workspace,
         slug: "canvas-arrange-spine-far",
-        aliases: &[],
-        fixture: FixtureState::CanvasArrangeSpine,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "canvas-arrange-spine-refused",
         aliases: &[],
         fixture: FixtureState::CanvasArrangeSpine,
         window_height: None,
@@ -2291,6 +2282,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::PluginDeleteData
         | SnapshotOverlay::PluginActionPermission
         | SnapshotOverlay::NewProject
+        | SnapshotOverlay::NewProjectModels
         | SnapshotOverlay::CommandPalette
         | SnapshotOverlay::QuickOpen
         | SnapshotOverlay::SettingsAddConnector
@@ -2871,17 +2863,6 @@ fn prepare_spine_snapshot_state(
     slug: &str,
     cx: &mut HeadlessAppContext,
 ) -> Result<(f32, f32), String> {
-    if slug == "canvas-arrange-spine-refused" {
-        click_spine_card(window_handle, SPINE_FIRST_SHOT_CARD, Modifiers::default(), cx)?;
-        click_spine_card(window_handle, SPINE_THIRD_SHOT_CARD, Modifiers::shift(), cx)?;
-        cx.update_window(window_handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("semantic-canvas-arrange", cx);
-            window.render_frame(cx);
-        })
-        .map_err(|error| format!("window unavailable while arranging two shots: {error}"))?;
-        return Ok(POINTER_AWAY);
-    }
     arrange_spine_snapshot_canvas(window_handle, environment, cx)?;
     match slug {
         "canvas-arrange-spine-hover" => {
@@ -2891,12 +2872,7 @@ fn prepare_spine_snapshot_state(
             Ok(pointer)
         }
         "canvas-arrange-spine-selected" => {
-            click_spine_card(
-                window_handle,
-                SPINE_SHARED_CHARACTER_CARD,
-                Modifiers::default(),
-                cx,
-            )?;
+            click_spine_card(window_handle, SPINE_SHARED_CHARACTER_CARD, cx)?;
             cx.update(|cx| {
                 if let Some(workspace) = shell.read(cx).workspace().cloned() {
                     workspace.update(cx, |workspace, cx| workspace.close_inspector(cx));
@@ -2935,7 +2911,6 @@ fn spine_card_header(
 fn click_spine_card(
     window_handle: AnyWindowHandle,
     card: &'static str,
-    modifiers: Modifiers,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     let header = spine_card_header(window_handle, card, cx)?;
@@ -2945,7 +2920,7 @@ fn click_spine_card(
             PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left,
                 position,
-                modifiers,
+                modifiers: Modifiers::default(),
                 click_count: 1,
                 ..MouseDownEvent::default()
             }),
@@ -2955,7 +2930,7 @@ fn click_spine_card(
             PlatformInput::MouseUp(MouseUpEvent {
                 button: MouseButton::Left,
                 position,
-                modifiers,
+                modifiers: Modifiers::default(),
                 click_count: 1,
                 ..MouseUpEvent::default()
             }),

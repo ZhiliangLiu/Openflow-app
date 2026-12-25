@@ -1111,6 +1111,12 @@ struct ModelChoiceInputs {
 impl EventEmitter<Navigate> for NewProjectDialog {}
 
 impl NewProjectDialog {
+    pub(crate) fn snapshot_show_models(&mut self, cx: &mut Context<Self>) {
+        self.models_expanded = true;
+        self.body_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     fn new(
         initial_prompt: Option<String>,
         app_state: Entity<AppState>,
