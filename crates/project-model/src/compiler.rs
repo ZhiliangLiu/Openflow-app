@@ -4098,13 +4098,11 @@ fn role_for_media(
     consumer: &Consumer,
     media: &ResolvedMedia,
     selector: Option<SelectorValue>,
-    model: &ModelSchema,
 ) -> Option<InputRole> {
     role_for_media_type(
         consumer,
         media.media_type(),
         selector.or_else(|| media.selector()),
-        model,
     )
 }
 
@@ -4112,7 +4110,6 @@ fn role_for_media_type(
     consumer: &Consumer,
     media_type: MediaType,
     selector: Option<SelectorValue>,
-    model: &ModelSchema,
 ) -> Option<InputRole> {
     match consumer {
         Consumer::ImagePrompt => {
@@ -4261,7 +4258,6 @@ fn pending_candidate(
 fn pending_generation_candidates(
     target: &ResolvedTarget,
     consumer: &Consumer,
-    model: &ModelSchema,
     kind: GenerationKind,
 ) -> Vec<CandidateSlot> {
     let media_type = generation_media_type(kind);
@@ -4269,7 +4265,7 @@ fn pending_generation_candidates(
         pending_candidate(role, target, transform, false, true, priority)
     };
     match kind {
-        GenerationKind::Image => role_for_media_type(consumer, media_type, None, model)
+        GenerationKind::Image => role_for_media_type(consumer, media_type, None)
             .and_then(|role| candidate(role, media_transform_for(role, None, media_type), 2))
             .into_iter()
             .collect(),
@@ -4283,7 +4279,7 @@ fn pending_generation_candidates(
                 .flatten()
                 .collect()
             } else {
-                role_for_media_type(consumer, media_type, None, model)
+                role_for_media_type(consumer, media_type, None)
                     .and_then(|role| candidate(role, SlotTransform::FirstFrame, 2))
                     .into_iter()
                     .collect()
@@ -4316,7 +4312,7 @@ fn pending_media_effect(
     mode: CompileMode,
     kind: GenerationKind,
 ) -> bool {
-    let candidates = pending_generation_candidates(target, consumer, model, kind);
+    let candidates = pending_generation_candidates(target, consumer, kind);
     push_pending_candidates(effect, target, model, mode, candidates)
 }
 
@@ -4367,7 +4363,7 @@ fn media_generation_effect(
     match kind {
         GenerationKind::Image => {
             match target.media() {
-                Some(media) => match role_for_media(consumer, media, None, model) {
+                Some(media) => match role_for_media(consumer, media, None) {
                     Some(role) => {
                         let accepted = role_capacity(model, role);
                         effect.push_slot(media_candidate(
@@ -4414,7 +4410,7 @@ fn media_generation_effect(
                             true,
                             1,
                         ));
-                    } else if let Some(role) = role_for_media(consumer, media, None, model) {
+                    } else if let Some(role) = role_for_media(consumer, media, None) {
                         candidates.push(media_candidate(
                             role,
                             &image_fallback,
@@ -4862,7 +4858,7 @@ fn reference_effect_with_mode(
         }
         if selector == SelectorValue::Output {
             if let Some(media) = target.media() {
-                match role_for_media(&consumer, media, None, model) {
+                match role_for_media(&consumer, media, None) {
                     Some(role) => {
                         effect.push_slot(media_candidate(
                             role,
@@ -4901,7 +4897,7 @@ fn reference_effect_with_mode(
                 );
                 return effect;
             };
-            let Some(role) = role_for_media_type(&consumer, media_type, Some(selector), model)
+            let Some(role) = role_for_media_type(&consumer, media_type, Some(selector))
                 .map(|role| style_aware_role(role, target, &consumer, model))
             else {
                 effect.push_diagnostic(
@@ -5162,7 +5158,7 @@ fn reference_effect_with_mode(
         }
         SymbolCategory::Media => {
             if let Some(media) = target.media() {
-                match role_for_media(&consumer, media, selector, model)
+                match role_for_media(&consumer, media, selector)
                     .map(|role| style_aware_role(role, target, &consumer, model))
                 {
                     Some(role) => {

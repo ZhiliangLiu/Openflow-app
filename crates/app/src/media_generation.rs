@@ -17,7 +17,7 @@ use providers::{
     TaskCheckpointSink, json_number_from_f64,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tokio::sync::Mutex as AsyncMutex;
 use types::{AppError, CancellationToken, TaskEvent, TaskId};
 use uuid::Uuid;
@@ -6283,6 +6283,7 @@ mod semantic_candidate_tests {
     use crate::adoption_binding::{
         ADOPTION_BINDING_VERSION, AdoptedNodeBinding, encode_adoption_binding,
     };
+    use serde_json::json;
 
     async fn write_candidate_file(workspace: &Workspace, path: &WorkspacePath) {
         let directory = WorkspacePath::parse(

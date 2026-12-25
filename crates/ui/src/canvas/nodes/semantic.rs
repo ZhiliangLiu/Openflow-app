@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use app::{
     AppError, AppHandle, ArrangeScope, CanvasDocument, CanvasNode, CanvasNodeData, CanvasPatch,
-    CanvasSessionV2, ErrorCode, GenerationKind, MediaNodeKind, NodeId, NodeKey, NodeLayoutHint,
+    CanvasSessionV2, ErrorCode, MediaNodeKind, NodeId, NodeKey, NodeLayoutHint,
     NodeState, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };

@@ -1773,18 +1773,18 @@ impl ModelParameterSchema {
             self.provider_id,
             self.model,
             self.family,
-            self.media_type.map(MediaType::as_str).unwrap_or("")
+            self.media_type.as_str()
         )
         .to_lowercase();
         match self.media_type {
-            Some(MediaType::Image) => {
+            MediaType::Image => {
                 if haystack.contains("qwen-image") || haystack.contains("qwen_image") {
                     PromptSlotSyntax::qwen_image_tag()
                 } else {
                     PromptSlotSyntax::image_index()
                 }
             }
-            Some(MediaType::Video) => {
+            MediaType::Video => {
                 if haystack.contains("veo")
                     || haystack.contains("gemini-omni")
                     || haystack.contains("gemini_omni")
@@ -1801,7 +1801,7 @@ impl ModelParameterSchema {
                     PromptSlotSyntax::ref_brace()
                 }
             }
-            Some(MediaType::Audio) | None => PromptSlotSyntax::semantic_omit(),
+            MediaType::Audio => PromptSlotSyntax::semantic_omit(),
         }
     }
 
