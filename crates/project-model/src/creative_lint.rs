@@ -7,9 +7,10 @@ use std::slice::from_ref;
 use roxmltree::{Document, Node};
 use serde::Serialize;
 
-use crate::compiler::resolve_in_scope;
+use crate::compiler::{ResolvedTarget, field_text, resolve_in_scope};
 use crate::contracts::{
-    DiagnosticCode, SemanticSnapshot, SymbolCategory, SymbolId, SymbolScope, Target,
+    DiagnosticCode, STYLE_DEFAULT_MAX_CHARS, SemanticSnapshot, SymbolCategory, SymbolId,
+    SymbolScope, Target,
 };
 use crate::schema::{EntityKind, transliterate};
 use crate::storyboard::{
@@ -125,6 +126,7 @@ pub enum CreativeLintCategory {
     Script,
     Storyboard,
     Prompt,
+    Entity,
 }
 
 impl CreativeLintCategory {
@@ -133,6 +135,7 @@ impl CreativeLintCategory {
             "script" => Some(Self::Script),
             "storyboard" => Some(Self::Storyboard),
             "prompt" => Some(Self::Prompt),
+            "entity" => Some(Self::Entity),
             _ => None,
         }
     }
@@ -156,6 +159,7 @@ impl CreativeLintCategory {
             Self::Script => "script",
             Self::Storyboard => "storyboard",
             Self::Prompt => "prompt",
+            Self::Entity => "entity",
         }
     }
 }
@@ -1468,6 +1472,15 @@ pub fn lint_prompt(
     snapshot: Option<&SemanticSnapshot>,
     options: &PromptLintOptions,
 ) -> CreativeLintReport {
+    lint_prompt_with_scripts(prompt_xml_or_text, snapshot, &[], options)
+}
+
+pub fn lint_prompt_with_scripts(
+    prompt_xml_or_text: &str,
+    snapshot: Option<&SemanticSnapshot>,
+    scripts: &[&str],
+    options: &PromptLintOptions,
+) -> CreativeLintReport {
     let mut report = CreativeLintReport::new(CreativeLintCategory::Prompt);
     let source = prompt_xml_or_text.trim_start_matches('\u{feff}');
     let prompts = match Document::parse(source) {
@@ -1499,31 +1512,137 @@ pub fn lint_prompt(
             "The file has no `<prompt>` element".to_owned(),
         );
     }
-    let names = snapshot.map(character_names);
-    if names.is_none() {
-        report
-            .unchecked
-            .push("character names: no project snapshot".to_owned());
-    }
+    let names = character_names(snapshot, scripts, &mut report);
     for prompt in &prompts {
-        check_prompt(
-            prompt,
-            snapshot,
-            names.as_deref().unwrap_or_default(),
-            options,
-            &mut report,
+        check_prompt(prompt, snapshot, &names, options, &mut report);
+    }
+    report.in_line_order()
+}
+
+pub fn lint_entity(
+    entity_xml: &str,
+    snapshot: Option<&SemanticSnapshot>,
+    scripts: &[&str],
+) -> CreativeLintReport {
+    let mut report = CreativeLintReport::new(CreativeLintCategory::Entity);
+    let source = entity_xml.trim_start_matches('\u{feff}');
+    let document = match Document::parse(source) {
+        Ok(document) => document,
+        Err(error) => {
+            report.error(
+                DiagnosticCode::INVALID_XML.as_str(),
+                usize::try_from(error.pos().row).unwrap_or(1),
+                "",
+                format!("The entity file is not valid XML: {error}"),
+            );
+            return report;
+        }
+    };
+    let root = document.root_element();
+    if !root.has_tag_name("entity") {
+        report.error(
+            DiagnosticCode::INVALID_XML.as_str(),
+            1 + line_breaks_before(source, root.range().start),
+            root.tag_name().name(),
+            "The file has no `<entity>` root element".to_owned(),
         );
+        return report;
+    }
+    let names = character_names(snapshot, scripts, &mut report);
+    let descriptions = root
+        .children()
+        .filter(|node| node.has_tag_name("variant"))
+        .flat_map(|variant| {
+            variant
+                .children()
+                .filter(|node| node.has_tag_name("desc"))
+                .map(move |description| (variant.attribute("id"), description))
+        })
+        .map(|(variant, description)| (variant, PromptSource::from_node(source, description)))
+        .collect::<Vec<_>>();
+    match root.attribute("kind").and_then(EntityKind::parse) {
+        Some(EntityKind::Location | EntityKind::Prop) => {
+            if let Some(name) = root.attribute_node("name") {
+                let name = PromptSource {
+                    line: 1 + line_breaks_before(source, name.range_value().start),
+                    text: name.value().to_owned(),
+                    medium: PromptMedium::Visual,
+                };
+                check_character_names(&name, &[], &names, &mut report);
+            }
+            for (_, description) in &descriptions {
+                let hidden = dialogue_ranges(&description.text);
+                let folded = description.text.to_ascii_lowercase();
+                check_cross_clip_phrases(description, &folded, &hidden, &mut report);
+                check_trigger_words(description, &folded, &hidden, &mut report);
+                check_character_names(description, &hidden, &names, &mut report);
+            }
+        }
+        Some(EntityKind::Style) => {
+            for (variant, description) in &descriptions {
+                let length = description.text.chars().count();
+                if *variant == Some(SymbolId::DEFAULT_VARIANT) && length > STYLE_DEFAULT_MAX_CHARS {
+                    report.warning(
+                        DiagnosticCode::STYLE_DEFAULT_LONG.as_str(),
+                        description.line,
+                        "",
+                        format!(
+                            "The `default` style description has {length} characters; the limit is {STYLE_DEFAULT_MAX_CHARS}. Keep a cue of at most 40 characters in `default` and move the detailed axes to a `bible` variant"
+                        ),
+                    );
+                }
+                let hidden = dialogue_ranges(&description.text);
+                check_character_names(description, &hidden, &names, &mut report);
+            }
+        }
+        Some(EntityKind::Character | EntityKind::Voice | EntityKind::Other) | None => {}
     }
     report.in_line_order()
 }
 
 struct CharacterName {
     text: String,
-    entity: String,
-    is_alias: bool,
+    origin: String,
 }
 
-fn character_names(snapshot: &SemanticSnapshot) -> Vec<CharacterName> {
+fn character_names(
+    snapshot: Option<&SemanticSnapshot>,
+    scripts: &[&str],
+    report: &mut CreativeLintReport,
+) -> Vec<CharacterName> {
+    if snapshot.is_none() {
+        report
+            .unchecked
+            .push("character names: no project snapshot".to_owned());
+    }
+    let mut seen = BTreeSet::new();
+    snapshot
+        .map(entity_character_names)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(script_character_names(scripts))
+        .filter(|name| name.text.chars().count() >= 2 && seen.insert(name.text.clone()))
+        .collect()
+}
+
+fn script_character_names(scripts: &[&str]) -> Vec<CharacterName> {
+    scripts
+        .iter()
+        .flat_map(|script| parse_script(script))
+        .flat_map(|scene| {
+            scene
+                .character_names()
+                .into_iter()
+                .map(|(_, name)| CharacterName {
+                    text: name.to_owned(),
+                    origin: "a character in the script".to_owned(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn entity_character_names(snapshot: &SemanticSnapshot) -> Vec<CharacterName> {
     snapshot
         .global_rows()
         .filter(|row| {
@@ -1532,15 +1651,13 @@ fn character_names(snapshot: &SemanticSnapshot) -> Vec<CharacterName> {
                 && row.entity_kind() == Some(EntityKind::Character)
         })
         .flat_map(|row| {
-            iter::once((row.display_name(), false))
-                .chain(row.aliases().iter().map(|alias| (alias.as_str(), true)))
-                .map(|(text, is_alias)| CharacterName {
+            iter::once((row.display_name(), "the name"))
+                .chain(row.aliases().iter().map(|alias| (alias.as_str(), "an alias")))
+                .map(|(text, role)| CharacterName {
                     text: text.to_owned(),
-                    entity: row.root().as_str().to_owned(),
-                    is_alias,
+                    origin: format!("{role} of entity `{}`", row.root()),
                 })
         })
-        .filter(|name| name.text.chars().count() >= 2)
         .collect()
 }
 
@@ -1636,7 +1753,112 @@ fn check_prompt(
     }
     let mut hidden = dialogue_ranges(text);
     let folded = text.to_ascii_lowercase();
-    for (_, range) in phrase_matches(&folded, &CROSS_CLIP_PHRASES, &hidden) {
+    check_cross_clip_phrases(prompt, &folded, &hidden, report);
+    if prompt.medium == PromptMedium::Audio {
+        return;
+    }
+    check_cut_times(prompt, &folded, &hidden, report);
+    check_trigger_words(prompt, &folded, &hidden, report);
+    let whole = 0..text.len();
+    let mut references = Vec::new();
+    let mut reported = BTreeSet::new();
+    for reference in scan_references(text, from_ref(&whole)) {
+        let span = reference.span();
+        if !overlaps(&hidden, &span)
+            && let Ok(target) = Target::parse(reference.text())
+        {
+            let line = prompt.line_at(span.start);
+            if target.selector() == Some(SelectorValue::Name) && names_character(snapshot, &target)
+            {
+                report.warning(
+                    DiagnosticCode::PROMPT_CHARACTER_NAME.as_str(),
+                    line,
+                    reference.text(),
+                    format!(
+                        "`{}` writes a character name outside dialogue; use `#image` and a visual role",
+                        reference.text()
+                    ),
+                );
+            } else if let Some(resolved) = snapshot.and_then(|snapshot| {
+                resolve_in_scope(snapshot, &SymbolScope::Global, &target).ok()
+            }) {
+                for name in expanded_character_names(&resolved, names) {
+                    if reported.insert((line, resolved.address().to_owned(), name.text.as_str())) {
+                        report.warning(
+                            DiagnosticCode::PROMPT_CHARACTER_NAME.as_str(),
+                            line,
+                            &name.text,
+                            format!(
+                                "`{}` is {}; `{}` expands to text with it, from `{}` in {}; write a visual role there",
+                                name.text,
+                                name.origin,
+                                reference.text(),
+                                resolved.address(),
+                                resolved.definition().path()
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        references.push(span);
+    }
+    hidden.extend(references);
+    check_character_names(prompt, &hidden, names, report);
+}
+
+fn expanded_character_names<'a>(
+    resolved: &ResolvedTarget,
+    names: &'a [CharacterName],
+) -> Vec<&'a CharacterName> {
+    let mut texts = Vec::new();
+    let expands_description = match resolved.category() {
+        SymbolCategory::Entity | SymbolCategory::Variant => true,
+        SymbolCategory::Project
+        | SymbolCategory::Media
+        | SymbolCategory::Document
+        | SymbolCategory::Section
+        | SymbolCategory::GenerationNode
+        | SymbolCategory::TimeMarker => false,
+    };
+    match resolved.target().selector() {
+        Some(selector) => texts.extend(field_text(resolved, selector)),
+        None if expands_description => {
+            let description = resolved.description().unwrap_or_default();
+            let checks_name = match resolved.entity_kind() {
+                Some(EntityKind::Prop | EntityKind::Voice | EntityKind::Other) | None => true,
+                Some(EntityKind::Location | EntityKind::Style) => description.is_empty(),
+                Some(EntityKind::Character) => {
+                    description.is_empty() && resolved.media().is_none()
+                }
+            };
+            if checks_name {
+                texts.push(resolved.display_name().to_owned());
+            }
+            texts.push(description.to_owned());
+        }
+        None => {}
+    }
+    let phrases = name_texts(names);
+    texts
+        .iter()
+        .flat_map(|text| phrase_matches(text, &phrases, &dialogue_ranges(text)))
+        .filter_map(|(index, _)| names.get(index))
+        .collect()
+}
+
+fn name_texts(names: &[CharacterName]) -> Vec<&str> {
+    names.iter().map(|name| name.text.as_str()).collect()
+}
+
+fn check_cross_clip_phrases(
+    prompt: &PromptSource,
+    folded: &str,
+    hidden: &[Range<usize>],
+    report: &mut CreativeLintReport,
+) {
+    let text = prompt.text.as_str();
+    for (_, range) in phrase_matches(folded, &CROSS_CLIP_PHRASES, hidden) {
         let subject = text.get(range.clone()).unwrap_or_default();
         report.error(
             "prompt.cross_clip_reference",
@@ -1647,13 +1869,18 @@ fn check_prompt(
             ),
         );
     }
-    if prompt.medium == PromptMedium::Audio {
-        return;
-    }
-    check_cut_times(prompt, &folded, &hidden, report);
+}
+
+fn check_trigger_words(
+    prompt: &PromptSource,
+    folded: &str,
+    hidden: &[Range<usize>],
+    report: &mut CreativeLintReport,
+) {
+    let text = prompt.text.as_str();
     let triggers = TRIGGER_WORDS.map(|(phrase, _)| phrase);
     let mut reported = BTreeSet::new();
-    for (index, range) in phrase_matches(&folded, &triggers, &hidden) {
+    for (index, range) in phrase_matches(folded, &triggers, hidden) {
         let line = prompt.line_at(range.start);
         let subject = text.get(range).unwrap_or_default();
         if let Some((_, replacement)) = TRIGGER_WORDS.get(index)
@@ -1667,46 +1894,27 @@ fn check_prompt(
             );
         }
     }
-    let whole = 0..text.len();
-    let mut references = Vec::new();
-    for reference in scan_references(text, from_ref(&whole)) {
-        let span = reference.span();
-        if !overlaps(&hidden, &span)
-            && let Ok(target) = Target::parse(reference.text())
-            && target.selector() == Some(SelectorValue::Name)
-            && names_character(snapshot, &target)
-        {
-            report.warning(
-                DiagnosticCode::PROMPT_CHARACTER_NAME.as_str(),
-                prompt.line_at(span.start),
-                reference.text(),
-                format!(
-                    "`{}` writes a character name outside dialogue; use `#image` and a visual role",
-                    reference.text()
-                ),
-            );
-        }
-        references.push(span);
-    }
-    hidden.extend(references);
-    let texts = names
-        .iter()
-        .map(|name| name.text.as_str())
-        .collect::<Vec<_>>();
+}
+
+fn check_character_names(
+    prompt: &PromptSource,
+    hidden: &[Range<usize>],
+    names: &[CharacterName],
+    report: &mut CreativeLintReport,
+) {
     let mut reported = BTreeSet::new();
-    for (index, range) in phrase_matches(text, &texts, &hidden) {
+    for (index, range) in phrase_matches(&prompt.text, &name_texts(names), hidden) {
         let line = prompt.line_at(range.start);
         if let Some(name) = names.get(index)
             && reported.insert((line, index))
         {
-            let role = if name.is_alias { "an alias" } else { "the name" };
             report.warning(
                 DiagnosticCode::PROMPT_CHARACTER_NAME.as_str(),
                 line,
                 &name.text,
                 format!(
-                    "`{}` is {role} of entity `{}`; outside dialogue write a visual role",
-                    name.text, name.entity
+                    "`{}` is {}; outside dialogue write a visual role",
+                    name.text, name.origin
                 ),
             );
         }
@@ -2036,5 +2244,115 @@ mod tests {
             &PromptLintOptions::default(),
         );
         assert_eq!(located(&broken), [(2, DiagnosticCode::INVALID_XML.as_str())]);
+    }
+
+    const CAST_SCRIPT: &str = "1-1 日 · 内 码头\n人物：周小舟\n周小舟：走。\n";
+
+    #[test]
+    fn prompts_are_checked_for_script_cast_and_names_in_expanded_text() {
+        let room = r#"<entity id="room" kind="location" name="候车室">
+  <variant id="default" name="默认">
+    <desc>墙上贴着林月和老陈的合影，周小舟的帽子挂在门后，牌子写着“苏晴”。</desc>
+  </variant>
+</entity>"#;
+        let cat = r#"<entity id="cat" kind="other" name="林月的猫">
+  <variant id="default" name="默认">
+    <desc>橘色短毛猫。</desc>
+  </variant>
+</entity>"#;
+        let update = [("entities/room.xml", room), ("entities/cat.xml", cat)]
+            .into_iter()
+            .fold(SemanticUpdate::new(), |update, (path, source)| {
+                update.with_file(parse_source(
+                    SourceFile::new(
+                        path.to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(source.as_bytes()),
+                    ),
+                    None,
+                ))
+            });
+        let snapshot = update_snapshot(Some(&fixture_snapshot()), update);
+        let name = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
+        let prompt = "周小舟推门。\n“周小舟，走。”\n@{room}\n“@{room#desc}”";
+        let report = lint_prompt_with_scripts(
+            prompt,
+            Some(&snapshot),
+            &[CAST_SCRIPT],
+            &PromptLintOptions::default(),
+        );
+        assert_eq!(
+            located(&report),
+            [(1, name), (3, name), (3, name), (3, name)],
+            "{report:?}"
+        );
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .map(|finding| finding.subject.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("周小舟"), Some("林月"), Some("老陈"), Some("周小舟")]
+        );
+        assert!(report.findings.iter().skip(1).all(|finding| {
+            finding.message.contains("`room`") && finding.message.contains("entities/room.xml")
+        }));
+        let without_scripts = lint_prompt(prompt, Some(&snapshot), &PromptLintOptions::default());
+        assert_eq!(located(&without_scripts), [(3, name), (3, name)]);
+        let named = lint_prompt("@{cat}", Some(&snapshot), &PromptLintOptions::default());
+        assert_eq!(located(&named), [(1, name)]);
+        assert!(named.findings[0].message.contains("entities/cat.xml"));
+    }
+
+    #[test]
+    fn entities_are_checked_for_character_names_wording_and_long_styles() {
+        assert_eq!(
+            CreativeLintCategory::parse(CreativeLintCategory::Entity.as_str()),
+            Some(CreativeLintCategory::Entity)
+        );
+        let snapshot = fixture_snapshot();
+        let name = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
+        for kind in ["location", "prop"] {
+            let entity = format!(
+                "<entity id=\"thing\" kind=\"{kind}\"\n  name=\"林月的旧物\">\n  <variant id=\"default\" name=\"默认\">\n    <desc>同上。\n老陈留下的，\n周小舟用过，带光晕。</desc>\n  </variant>\n  <variant id=\"clean\" name=\"干净\">\n    <desc>木质表面。</desc>\n  </variant>\n</entity>"
+            );
+            let report = lint_entity(&entity, Some(&snapshot), &[CAST_SCRIPT]);
+            assert_eq!(report.category, CreativeLintCategory::Entity);
+            assert_eq!(
+                located(&report),
+                [
+                    (2, name),
+                    (4, "prompt.cross_clip_reference"),
+                    (5, name),
+                    (6, "prompt.trigger_word"),
+                    (6, name),
+                ],
+                "{report:?}"
+            );
+        }
+        let style = |default: &str| {
+            format!(
+                "<entity id=\"ink\" kind=\"style\" name=\"水墨\">\n  <variant id=\"default\" name=\"默认\">\n    <desc>{default}</desc>\n  </variant>\n  <variant id=\"bible\" name=\"细则\">\n    <desc>{}林月</desc>\n  </variant>\n</entity>",
+                "墨".repeat(STYLE_DEFAULT_MAX_CHARS)
+            )
+        };
+        let long = style(&"墨".repeat(STYLE_DEFAULT_MAX_CHARS + 1));
+        assert_eq!(
+            located(&lint_entity(&long, Some(&snapshot), &[])),
+            [
+                (3, DiagnosticCode::STYLE_DEFAULT_LONG.as_str()),
+                (6, name),
+            ]
+        );
+        assert_eq!(
+            located(&lint_entity(&style("淡墨"), Some(&snapshot), &[])),
+            [(6, name)]
+        );
+        for (source, line) in [("<entity>\n<desc></entity>", 2), ("<style />", 1)] {
+            assert_eq!(
+                located(&lint_entity(source, Some(&snapshot), &[])),
+                [(line, DiagnosticCode::INVALID_XML.as_str())]
+            );
+        }
     }
 }

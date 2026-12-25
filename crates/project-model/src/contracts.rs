@@ -48,6 +48,7 @@ impl DiagnosticCode {
     pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");
     pub const ANCHOR_MISSING: Self = Self::new("project_model.ref.anchor_missing");
     pub const PROMPT_CHARACTER_NAME: Self = Self::new("project_model.prompt.character_name");
+    pub const STYLE_DEFAULT_LONG: Self = Self::new("project_model.style.default_long");
     pub const STALE_PLAN: Self = Self::new("stale_plan");
 
     pub const IDENTITY_CHANGED: Self = Self::new("manifest.identity_changed");
@@ -342,6 +343,11 @@ impl Diagnostic {
 
     pub fn with_range(mut self, range: Range<usize>) -> Self {
         self.range = range;
+        self
+    }
+
+    pub(crate) fn with_revision(mut self, revision: impl Into<String>) -> Self {
+        self.revision = revision.into();
         self
     }
 
@@ -1076,6 +1082,7 @@ impl std::error::Error for ManifestValueError {}
 pub const MAX_PROMPT_CHARACTERS: usize = 100_000;
 pub const MAX_SLOT_COUNT: usize = 256;
 pub const MAX_REFERENCE_COUNT: usize = 4096;
+pub const STYLE_DEFAULT_MAX_CHARS: usize = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]

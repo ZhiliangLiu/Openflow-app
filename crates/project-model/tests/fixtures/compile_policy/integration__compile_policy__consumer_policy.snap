@@ -23,7 +23,7 @@ character text
   parameters=
   diagnostics=
 location image
-  fragments=客栈: 雨夜里透出暖黄灯光的木质客栈。|slot:0
+  fragments=雨夜里透出暖黄灯光的木质客栈。|slot:0
   slots=reference-image:whole:media:imports/inn.png
   parameters=
   diagnostics=

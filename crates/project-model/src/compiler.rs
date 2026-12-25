@@ -1,18 +1,21 @@
 use crate::contracts::{
     Diagnostic, DiagnosticCode, FileDelta, MANIFEST_FILE_NAME, MAX_PROMPT_CHARACTERS,
     MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, NodeKey, ProjectManifest,
-    RelatedLocation, SemanticSnapshot, SemanticUpdate, Severity, SourceFile, SourceLocation,
-    StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, SymbolScope, Target, Usage,
-    UsageOrigin, is_valid_scratch_session, media_address, selector_text,
+    RelatedLocation, STYLE_DEFAULT_MAX_CHARS, SemanticSnapshot, SemanticUpdate, Severity,
+    SourceFile, SourceLocation, StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow,
+    SymbolScope, Target, Usage, UsageOrigin, is_valid_scratch_session, media_address,
+    selector_text,
 };
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
 use crate::manifest;
 use crate::schema::{self, EntityKind, GenerationKind, MarkerTime};
+use crate::storyboard::is_han;
 use crate::syntax::{self, Address, ReferenceDiagnosticCode, SelectorValue, TimeMilliseconds};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::slice::from_ref;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -4066,16 +4069,33 @@ impl ReferenceEffect {
         self.push_diagnostic_detail(code, severity, None, Some(expected));
     }
 
-    fn push_character_name_warning(&mut self, name: &str) {
-        self.diagnostics.push(
-            Diagnostic::new(
-                DiagnosticCode::PROMPT_CHARACTER_NAME,
-                Severity::Warning,
-                0..0,
-                String::new(),
-            )
-            .with_value(name.to_owned()),
-        );
+    fn push_character_name_warning(&mut self, target: &ResolvedTarget) {
+        self.diagnostics.push(expanded_character_name_warning(
+            target,
+            target.display_name(),
+            0..0,
+            "",
+        ));
+    }
+
+    fn push_long_style_default(&mut self, target: &ResolvedTarget) {
+        let length = target.description().unwrap_or_default().chars().count();
+        if target.entity_kind() == Some(EntityKind::Style)
+            && target.category() == SymbolCategory::Entity
+            && length > STYLE_DEFAULT_MAX_CHARS
+        {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::STYLE_DEFAULT_LONG,
+                    Severity::Info,
+                    0..0,
+                    String::new(),
+                )
+                .with_field(target.address().to_owned())
+                .with_value(length.to_string())
+                .with_related(definition_location(target)),
+            );
+        }
     }
 
     fn push_diagnostic_detail(
@@ -4094,6 +4114,32 @@ impl ReferenceEffect {
         }
         self.diagnostics.push(diagnostic);
     }
+}
+
+fn definition_location(target: &ResolvedTarget) -> RelatedLocation {
+    let definition = target.definition();
+    RelatedLocation::in_file(
+        definition.path().to_owned(),
+        definition.range().clone(),
+        definition.revision().to_owned(),
+    )
+}
+
+fn expanded_character_name_warning(
+    target: &ResolvedTarget,
+    name: &str,
+    range: Range<usize>,
+    revision: &str,
+) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::PROMPT_CHARACTER_NAME,
+        Severity::Warning,
+        range,
+        revision.to_owned(),
+    )
+    .with_value(name.to_owned())
+    .with_field(target.address().to_owned())
+    .with_related(definition_location(target))
 }
 
 fn media_transform(
@@ -4256,6 +4302,51 @@ fn role_for_media_type(
         | Consumer::EntityDescription
         | Consumer::Chat
         | Consumer::Display => None,
+    }
+}
+
+const IMPLICIT_STYLE_SLOT_PRIORITY: u32 = 1;
+const IMPLICIT_REFERENCE_PRIORITY: u32 = 2;
+const IMPLICIT_STYLE_FALLBACK_PRIORITY: u32 = 10;
+
+fn is_visual_prompt(consumer: &Consumer) -> bool {
+    match consumer {
+        Consumer::ImagePrompt | Consumer::VideoPrompt => true,
+        Consumer::AudioPrompt(_)
+        | Consumer::TextPrompt(_)
+        | Consumer::Input(_)
+        | Consumer::ExpandedDocument
+        | Consumer::EntityDescription
+        | Consumer::Chat
+        | Consumer::Display => false,
+    }
+}
+
+fn style_aware_role(
+    role: InputRole,
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+) -> InputRole {
+    if role == InputRole::ReferenceImage
+        && target.entity_kind() == Some(EntityKind::Style)
+        && is_visual_prompt(consumer)
+        && model.style_slots() > 0
+        && model.accepts(InputRole::StyleReference)
+    {
+        InputRole::StyleReference
+    } else {
+        role
+    }
+}
+
+fn implicit_media_priority(role: InputRole, target: &ResolvedTarget) -> u32 {
+    if role == InputRole::StyleReference {
+        IMPLICIT_STYLE_SLOT_PRIORITY
+    } else if role == InputRole::ReferenceImage && target.entity_kind() == Some(EntityKind::Style) {
+        IMPLICIT_STYLE_FALLBACK_PRIORITY
+    } else {
+        IMPLICIT_REFERENCE_PRIORITY
     }
 }
 
@@ -4600,7 +4691,7 @@ fn append_visual_text(
         effect.push_text(description.to_owned());
     } else if !marker_expected {
         effect.push_text(target.display_name().to_owned());
-        effect.push_character_name_warning(target.display_name());
+        effect.push_character_name_warning(target);
     }
 }
 
@@ -4634,35 +4725,37 @@ fn character_visual_marker_expected(
     role.is_some_and(|role| model.accepts(role) && role_capacity(model, role))
 }
 
-fn entity_text(target: &ResolvedTarget) -> String {
+fn entity_text(
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    character_names: &[String],
+) -> String {
     let name = target.display_name();
     let description = target.description().unwrap_or_default();
-    match target.entity_kind() {
-        Some(EntityKind::Style) => {
-            if description.is_empty() {
-                name.to_owned()
-            } else {
-                format!("style: {description}")
+    if description.is_empty() {
+        return name.to_owned();
+    }
+    let name_hidden = is_visual_prompt(consumer)
+        && match target.entity_kind() {
+            Some(EntityKind::Location) => true,
+            Some(EntityKind::Prop) => {
+                !character_names_in_display_name(target, character_names).is_empty()
             }
-        }
-        Some(
-            EntityKind::Character
-            | EntityKind::Location
-            | EntityKind::Prop
-            | EntityKind::Voice
-            | EntityKind::Other,
-        )
-        | None => {
-            if description.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}: {description}")
-            }
-        }
+            Some(
+                EntityKind::Character | EntityKind::Style | EntityKind::Voice | EntityKind::Other,
+            )
+            | None => false,
+        };
+    if name_hidden {
+        description.to_owned()
+    } else if target.entity_kind() == Some(EntityKind::Style) {
+        format!("style: {description}")
+    } else {
+        format!("{name}: {description}")
     }
 }
 
-fn field_text(target: &ResolvedTarget, selector: SelectorValue) -> Option<String> {
+pub(crate) fn field_text(target: &ResolvedTarget, selector: SelectorValue) -> Option<String> {
     match selector {
         SelectorValue::Name => Some(target.display_name().to_owned()),
         SelectorValue::Summary => Some(target.summary().unwrap_or_default().to_owned()),
@@ -4887,7 +4980,15 @@ pub fn reference_effect(
     consumer: Consumer,
     model: &ModelSchema,
 ) -> ReferenceEffect {
-    reference_effect_with_mode(target, form, consumer, model, CompileMode::Execution, false)
+    reference_effect_with_mode(
+        target,
+        form,
+        consumer,
+        model,
+        CompileMode::Execution,
+        false,
+        &[],
+    )
 }
 
 fn reference_effect_with_mode(
@@ -4897,6 +4998,7 @@ fn reference_effect_with_mode(
     model: &ModelSchema,
     mode: CompileMode,
     suppress_implicit_visual: bool,
+    character_names: &[String],
 ) -> ReferenceEffect {
     let selector = form.selector().or_else(|| target.target().selector());
     let mut effect = ReferenceEffect::default();
@@ -4969,6 +5071,9 @@ fn reference_effect_with_mode(
     if let Some(selector) = selector {
         if selector_is_text(selector) {
             push_field_text(&mut effect, target, selector);
+            if selector == SelectorValue::Desc && is_visual_prompt(&consumer) {
+                effect.push_long_style_default(target);
+            }
             return effect;
         }
         if selector == SelectorValue::Output {
@@ -5017,6 +5122,7 @@ fn reference_effect_with_mode(
                 return effect;
             };
             let Some(role) = role_for_media_type(&consumer, media_type, Some(selector), model)
+                .map(|role| style_aware_role(role, target, &consumer, model))
             else {
                 effect.push_diagnostic(
                     DiagnosticCode::new("project_model.ref.slot_unavailable"),
@@ -5026,12 +5132,21 @@ fn reference_effect_with_mode(
                 return effect;
             };
             let transform = transform_for_type(Some(selector), media_type);
+            let priority = implicit_media_priority(role, target);
             match target.media() {
                 Some(media) => {
-                    effect.push_slot(media_candidate(role, media, transform, false, true, 2));
+                    effect.push_slot(media_candidate(
+                        role,
+                        media,
+                        transform,
+                        false,
+                        true,
+                        priority,
+                    ));
                 }
                 None => {
-                    let candidate = pending_candidate(role, target, transform, false, true, 2);
+                    let candidate =
+                        pending_candidate(role, target, transform, false, true, priority);
                     let candidates = candidate.into_iter().collect();
                     push_pending_candidates(&mut effect, target, model, mode, candidates);
                 }
@@ -5041,7 +5156,6 @@ fn reference_effect_with_mode(
     }
     match target.category() {
         SymbolCategory::Entity | SymbolCategory::Variant => {
-            let style = target.entity_kind() == Some(EntityKind::Style);
             if consumer.is_audio() {
                 match target.entity_kind() {
                     Some(EntityKind::Character) => {
@@ -5055,7 +5169,9 @@ fn reference_effect_with_mode(
                     Some(EntityKind::Location) => {
                         effect.push_text(description_or_name(target));
                     }
-                    Some(EntityKind::Style) => effect.push_text(entity_text(target)),
+                    Some(EntityKind::Style) => {
+                        effect.push_text(entity_text(target, &consumer, character_names));
+                    }
                     Some(EntityKind::Prop | EntityKind::Other) | None => {
                         effect.push_text(target.display_name());
                     }
@@ -5063,12 +5179,15 @@ fn reference_effect_with_mode(
                 return effect;
             }
             let character_visual = selector.is_none()
-                && matches!(consumer, Consumer::ImagePrompt | Consumer::VideoPrompt)
+                && is_visual_prompt(&consumer)
                 && target.entity_kind() == Some(EntityKind::Character);
             let english_anchor = preferred_english_anchor(target, &consumer, model);
             let text_after_marker = character_visual || english_anchor.is_some();
             if !text_after_marker {
-                effect.push_text(entity_text(target));
+                effect.push_text(entity_text(target, &consumer, character_names));
+                if is_visual_prompt(&consumer) {
+                    effect.push_long_style_default(target);
+                }
             }
             if !implicit_media_allowed(&consumer, model) {
                 if text_after_marker {
@@ -5095,34 +5214,29 @@ fn reference_effect_with_mode(
                     suppress_implicit_visual,
                 );
             if let Some(media) = target.media() {
-                let use_style_slot = style
-                    && model.style_slots() > 0
-                    && matches!(consumer, Consumer::ImagePrompt | Consumer::VideoPrompt);
                 let role = if media.media_type().is_audio() {
                     if matches!(consumer, Consumer::VideoPrompt) {
                         Some(InputRole::AudioReference)
                     } else {
                         None
                     }
-                } else if use_style_slot {
-                    Some(InputRole::StyleReference)
                 } else {
-                    Some(InputRole::ReferenceImage)
+                    Some(style_aware_role(
+                        InputRole::ReferenceImage,
+                        target,
+                        &consumer,
+                        model,
+                    ))
                 };
                 match role {
                     Some(role) if model.accepts(role) => {
-                        let priority = if role == InputRole::StyleReference {
-                            1
-                        } else {
-                            2
-                        };
                         effect.push_slot(media_candidate(
                             role,
                             media,
                             media_transform(role, None, media),
                             false,
                             true,
-                            priority,
+                            implicit_media_priority(role, target),
                         ));
                     }
                     Some(role) => effect.push_diagnostic(
@@ -5299,10 +5413,19 @@ fn reference_effect_with_mode(
             if implicit_media_allowed(&consumer, model)
                 && let Some(media) = target.media()
             {
-                match role_for_media(&consumer, media, selector, model) {
+                match role_for_media(&consumer, media, selector, model)
+                    .map(|role| style_aware_role(role, target, &consumer, model))
+                {
                     Some(role) => {
                         let transform = media_transform(role, selector, media);
-                        effect.push_slot(media_candidate(role, media, transform, false, true, 2));
+                        effect.push_slot(media_candidate(
+                            role,
+                            media,
+                            transform,
+                            false,
+                            true,
+                            implicit_media_priority(role, target),
+                        ));
                     }
                     None => effect.push_diagnostic(
                         DiagnosticCode::new("project_model.ref.slot_unavailable"),
@@ -5452,6 +5575,7 @@ enum CompiledFragment {
     Text(String),
     Language(String),
     Slot(u32),
+    SlotOrText(u32, String),
 }
 
 struct PendingGroup {
@@ -5745,7 +5869,14 @@ fn assign_slots(
             ),
         }
     }
-    assigned.sort_by_key(|slot| (!slot.required, slot.sequence));
+    assigned.sort_by_key(|slot| {
+        (
+            !slot.required,
+            slot.candidate.role == InputRole::ReferenceImage
+                && slot.candidate.priority >= IMPLICIT_STYLE_FALLBACK_PRIORITY,
+            slot.sequence,
+        )
+    });
     let mut bound: Vec<BoundSlot> = Vec::new();
     let mut group_indexes: BTreeMap<u32, usize> = BTreeMap::new();
     for slot in assigned {
@@ -5790,9 +5921,92 @@ fn prompt_parts(
                     parts.push(PromptPart::Slot(*index));
                 }
             }
+            CompiledFragment::SlotOrText(group, text) => {
+                parts.push(match group_indexes.get(group) {
+                    Some(index) => PromptPart::Slot(*index),
+                    None => PromptPart::Text(text.clone()),
+                });
+            }
         }
     }
     parts
+}
+
+fn first_slot_group(fragments: &[CompiledFragment]) -> Option<u32> {
+    fragments.iter().find_map(|fragment| match fragment {
+        CompiledFragment::Slot(group) => Some(*group),
+        CompiledFragment::Text(_)
+        | CompiledFragment::Language(_)
+        | CompiledFragment::SlotOrText(..) => None,
+    })
+}
+
+fn repeated_reference_fragment(
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+    first_group: Option<u32>,
+    character_names: &[String],
+) -> Option<CompiledFragment> {
+    if let Some(anchor) = preferred_english_anchor(target, consumer, model) {
+        return Some(CompiledFragment::Text(anchor.to_owned()));
+    }
+    let name = target.display_name().to_owned();
+    if !is_visual_prompt(consumer) {
+        return Some(CompiledFragment::Text(name));
+    }
+    let marker = first_group.filter(|_| {
+        target
+            .media()
+            .is_some_and(|media| model.prompt_markers(media.media_type()))
+    });
+    let names_character = || !character_names_in_display_name(target, character_names).is_empty();
+    match target.entity_kind() {
+        Some(EntityKind::Character) => match marker {
+            Some(group) => Some(CompiledFragment::Slot(group)),
+            None => target
+                .description()
+                .unwrap_or_default()
+                .is_empty()
+                .then_some(CompiledFragment::Text(name)),
+        },
+        Some(EntityKind::Location) => match (marker, names_character()) {
+            (Some(group), true) => Some(CompiledFragment::Slot(group)),
+            (Some(group), false) => Some(CompiledFragment::SlotOrText(group, name)),
+            (None, true) => None,
+            (None, false) => Some(CompiledFragment::Text(name)),
+        },
+        Some(EntityKind::Prop) if names_character() => marker.map(CompiledFragment::Slot),
+        Some(EntityKind::Prop | EntityKind::Style | EntityKind::Voice | EntityKind::Other)
+        | None => Some(CompiledFragment::Text(name)),
+    }
+}
+
+const STYLE_IMAGE_ANCHOR_HAN: &str = "（参考图仅提供色调与材质笔触）";
+const STYLE_IMAGE_ANCHOR: &str = " (reference image supplies only palette, texture and finish)";
+
+fn append_style_image_anchors(
+    fragments: &mut [CompiledFragment],
+    style_references: &[(usize, u32)],
+    slots: &[BoundSlot],
+    group_indexes: &BTreeMap<u32, usize>,
+) {
+    for (fragment, group) in style_references {
+        let binds_reference_image = group_indexes
+            .get(group)
+            .and_then(|index| slots.get(*index))
+            .is_some_and(|slot| slot.role == InputRole::ReferenceImage);
+        if binds_reference_image
+            && let Some(CompiledFragment::Text(text)) = fragments.get_mut(*fragment)
+        {
+            let anchor = if text.chars().any(is_han) {
+                STYLE_IMAGE_ANCHOR_HAN
+            } else {
+                STYLE_IMAGE_ANCHOR
+            };
+            text.push_str(anchor);
+        }
+    }
 }
 
 const SLOT_TRANSFORM_VERSION: &str = "openflow.slot-transform.v1";
@@ -6312,7 +6526,7 @@ fn out_of_bounds(range: Range<usize>, revision: &str, expected: &str) -> Diagnos
     .with_expected(expected.to_owned())
 }
 
-const MAX_CHARACTER_NAMES_CHECKED: usize = 64;
+const MAX_CHARACTER_NAMES_CHECKED: usize = 512;
 
 fn quoted_prompt_ranges(text: &str, literal_ranges: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut quoted = Vec::new();
@@ -6412,7 +6626,7 @@ fn whole_name_boundary(text: &str, start: usize, end: usize, name: &str) -> bool
     left_bounded && right_bounded
 }
 
-fn character_display_names_in_scope(
+fn character_names_in_scope(
     snapshot: &SemanticSnapshot,
     scope: &SymbolScope,
 ) -> Vec<String> {
@@ -6430,10 +6644,12 @@ fn character_display_names_in_scope(
         if row.category() == SymbolCategory::Entity
             && row.entity_kind() == Some(EntityKind::Character)
         {
-            let name = row.display_name();
-            if name.chars().count() >= 2 {
-                names.insert(name.to_owned());
-            }
+            names.extend(
+                std::iter::once(row.display_name())
+                    .chain(row.aliases().iter().map(String::as_str))
+                    .filter(|name| name.chars().count() >= 2)
+                    .map(str::to_owned),
+            );
         }
     }
     names
@@ -6468,13 +6684,12 @@ fn character_name_occurrences(
     occurrences
 }
 
-fn plain_character_name_warnings(
+fn character_name_matches(
     text: &str,
     literal_ranges: &[Range<usize>],
     blocked: &[Range<usize>],
     names: &[String],
-    revision: &str,
-) -> Vec<Diagnostic> {
+) -> Vec<(String, Range<usize>)> {
     let mut ordered: Vec<&String> = names.iter().collect();
     ordered.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
     let mut protected: Vec<Range<usize>> = Vec::new();
@@ -6502,21 +6717,58 @@ fn plain_character_name_warnings(
         }
         cursor = end;
     }
-    names
-        .iter()
-        .filter_map(|name| {
-            let range = selected.get(name)?.clone();
-            Some(
-                Diagnostic::new(
-                    DiagnosticCode::PROMPT_CHARACTER_NAME,
-                    Severity::Warning,
-                    range,
-                    revision.to_owned(),
-                )
-                .with_value(name.clone()),
+    selected.into_iter().collect()
+}
+
+fn character_names_in_display_name(
+    target: &ResolvedTarget,
+    character_names: &[String],
+) -> Vec<String> {
+    let name = target.display_name();
+    character_name_matches(name, from_ref(&(0..name.len())), &[], character_names)
+        .into_iter()
+        .map(|(matched, _)| matched)
+        .collect()
+}
+
+fn plain_character_name_warnings(
+    text: &str,
+    literal_ranges: &[Range<usize>],
+    blocked: &[Range<usize>],
+    names: &[String],
+    revision: &str,
+) -> Vec<Diagnostic> {
+    character_name_matches(text, literal_ranges, blocked, names)
+        .into_iter()
+        .map(|(name, range)| {
+            Diagnostic::new(
+                DiagnosticCode::PROMPT_CHARACTER_NAME,
+                Severity::Warning,
+                range,
+                revision.to_owned(),
             )
+            .with_value(name)
         })
         .collect()
+}
+
+fn expanded_character_names(
+    fragments: &[CompiledFragment],
+    character_names: &[String],
+) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for fragment in fragments {
+        if let CompiledFragment::Text(text) = fragment {
+            let whole = 0..text.len();
+            let quoted = quoted_prompt_ranges(text, from_ref(&whole));
+            found.extend(
+                character_name_matches(text, from_ref(&whole), &quoted, character_names)
+                    .into_iter()
+                    .map(|(name, _)| name),
+            );
+        }
+    }
+    found
 }
 
 pub fn compile(
@@ -6938,7 +7190,8 @@ fn compile_with_prompt(
     let mut fragments: Vec<CompiledFragment> = Vec::new();
     let mut requests: Vec<MediaFactRequest> = Vec::new();
     let mut glossary: Vec<(String, String)> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut seen: BTreeMap<String, Option<u32>> = BTreeMap::new();
+    let mut style_references: Vec<(usize, u32)> = Vec::new();
     let mut upstream_reported: BTreeSet<String> = BTreeSet::new();
     let mut parameters = Vec::new();
     let mut input_usages = raw_usages
@@ -7003,9 +7256,15 @@ fn compile_with_prompt(
             schema,
             compile_mode,
             false,
+            &[],
         );
         for diagnostic in &effect.diagnostics {
-            diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
+            diagnostics.push(
+                diagnostic
+                    .clone()
+                    .with_range(usage.range.clone())
+                    .with_revision(revision.clone()),
+            );
         }
         if matches!(role, InputRole::SystemContext | InputRole::ControlPose) {
             for fragment in expand_effect_fragments(snapshot, &effect, &mut glossary) {
@@ -7053,20 +7312,25 @@ fn compile_with_prompt(
     } else {
         Vec::new()
     };
+    let character_names = if image_or_video {
+        character_names_in_scope(snapshot, row.scope())
+    } else {
+        Vec::new()
+    };
     if image_or_video && !prompt_ranges.is_empty() {
         let mut blocked = prompt_quoted.clone();
         blocked.extend(prompt_usages.iter().map(|usage| usage.range.clone()));
         let blocked = merge_ranges(blocked);
-        let names = character_display_names_in_scope(snapshot, row.scope());
         diagnostics.extend(plain_character_name_warnings(
             literal_text,
             &prompt_ranges,
             &blocked,
-            &names,
+            &character_names,
             &revision,
         ));
     }
-    let mut character_fallback_warned: BTreeSet<String> = BTreeSet::new();
+    let mut expanded_names_warned: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut long_styles_reported: BTreeSet<String> = BTreeSet::new();
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, (usage, resolved)) in prompt_usages.iter().zip(prompt_resolved).enumerate() {
         if !prompt_ranges.is_empty() {
@@ -7106,11 +7370,10 @@ fn compile_with_prompt(
             }
         }
         let selector = usage.target.selector();
-        if image_or_video
-            && resolved.entity_kind() == Some(EntityKind::Character)
-            && selector == Some(SelectorValue::Name)
-            && !range_inside_quotes(&prompt_quoted, &usage.range)
-        {
+        let quoted = range_inside_quotes(&prompt_quoted, &usage.range);
+        let selects_character_name = resolved.entity_kind() == Some(EntityKind::Character)
+            && selector == Some(SelectorValue::Name);
+        if image_or_video && selects_character_name && !quoted {
             diagnostics.push(
                 Diagnostic::new(
                     DiagnosticCode::PROMPT_CHARACTER_NAME,
@@ -7149,78 +7412,103 @@ fn compile_with_prompt(
                     | SymbolCategory::Document
                     | SymbolCategory::Section
             );
-        if dedupe_bare_text && !seen.insert(resolved.address().to_owned()) {
-            if let Some(anchor) = preferred_english_anchor(&resolved, &consumer, schema) {
-                fragments.push(CompiledFragment::Text(anchor.to_owned()));
-            } else if image_or_video && resolved.entity_kind() == Some(EntityKind::Character) {
-                if let Some(description) = resolved
-                    .description()
-                    .filter(|description| !description.is_empty())
-                {
-                    fragments.push(CompiledFragment::Text(description.to_owned()));
-                } else if !character_visual_marker_expected(
-                    &resolved,
-                    &consumer,
-                    schema,
-                    suppress_implicit_visual,
-                ) {
-                    fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
-                    if !range_inside_quotes(&prompt_quoted, &usage.range)
-                        && character_fallback_warned.insert(resolved.address().to_owned())
-                    {
-                        diagnostics.push(
-                            Diagnostic::new(
-                                DiagnosticCode::PROMPT_CHARACTER_NAME,
-                                Severity::Warning,
-                                usage.range.clone(),
-                                revision.clone(),
-                            )
-                            .with_value(resolved.display_name().to_owned()),
-                        );
-                    }
-                }
-            } else {
-                fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
+        let fragment_start = fragments.len();
+        let repeated = if dedupe_bare_text {
+            seen.get(resolved.address()).copied()
+        } else {
+            None
+        };
+        if let Some(first_group) = repeated {
+            fragments.extend(repeated_reference_fragment(
+                &resolved,
+                &consumer,
+                schema,
+                first_group,
+                &character_names,
+            ));
+        } else {
+            if let Some(media) = resolved.media() {
+                validate_frame_media(
+                    snapshot,
+                    facts,
+                    media,
+                    &mut requests,
+                    &mut diagnostics,
+                    usage
+                        .segments
+                        .selector
+                        .clone()
+                        .unwrap_or_else(|| usage.range.clone()),
+                    &revision,
+                );
             }
-            continue;
-        }
-        if let Some(media) = resolved.media() {
-            validate_frame_media(
-                snapshot,
-                facts,
-                media,
-                &mut requests,
-                &mut diagnostics,
-                usage
-                    .segments
-                    .selector
-                    .clone()
-                    .unwrap_or_else(|| usage.range.clone()),
-                &revision,
+            let effect = reference_effect_with_mode(
+                &resolved,
+                &usage.target,
+                consumer.clone(),
+                schema,
+                compile_mode,
+                suppress_implicit_visual,
+                &character_names,
             );
-        }
-        let effect = reference_effect_with_mode(
-            &resolved,
-            &usage.target,
-            consumer.clone(),
-            schema,
-            compile_mode,
-            suppress_implicit_visual,
-        );
-        for diagnostic in &effect.diagnostics {
-            if diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME {
-                if image_or_video && range_inside_quotes(&prompt_quoted, &usage.range) {
+            for diagnostic in &effect.diagnostics {
+                if diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME
+                    && (quoted
+                        || !expanded_names_warned.insert((
+                            resolved.address().to_owned(),
+                            diagnostic.value().unwrap_or_default().to_owned(),
+                        )))
+                {
                     continue;
                 }
-                if !character_fallback_warned.insert(resolved.address().to_owned()) {
+                if diagnostic.code() == DiagnosticCode::STYLE_DEFAULT_LONG
+                    && !long_styles_reported.insert(resolved.address().to_owned())
+                {
                     continue;
+                }
+                diagnostics.push(
+                    diagnostic
+                        .clone()
+                        .with_range(usage.range.clone())
+                        .with_revision(revision.clone()),
+                );
+            }
+            parameters.extend(effect.parameters.iter().cloned());
+            let effect_fragments = expand_effect_fragments(snapshot, &effect, &mut glossary);
+            collector.import(&effect, &effect_fragments, sequence, false, &mut fragments);
+            if dedupe_bare_text {
+                let group = first_slot_group(fragments.get(fragment_start..).unwrap_or_default());
+                seen.insert(resolved.address().to_owned(), group);
+                if let Some(group) = group
+                    && consumer == Consumer::ImagePrompt
+                    && resolved.entity_kind() == Some(EntityKind::Style)
+                {
+                    style_references.push((fragment_start, group));
                 }
             }
-            diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
-        parameters.extend(effect.parameters.iter().cloned());
-        let effect_fragments = expand_effect_fragments(snapshot, &effect, &mut glossary);
-        collector.import(&effect, &effect_fragments, sequence, false, &mut fragments);
+        if image_or_video && !quoted && !selects_character_name {
+            let mut names = expanded_character_names(
+                fragments.get(fragment_start..).unwrap_or_default(),
+                &character_names,
+            );
+            if dedupe_bare_text
+                && resolved.entity_kind() == Some(EntityKind::Prop)
+                && preferred_english_anchor(&resolved, &consumer, schema).is_none()
+            {
+                names.extend(character_names_in_display_name(&resolved, &character_names));
+            }
+            for name in names {
+                if expanded_names_warned.insert((resolved.address().to_owned(), name.clone())) {
+                    diagnostics.push(expanded_character_name_warning(
+                        &resolved,
+                        &name,
+                        usage.range.clone(),
+                        &revision,
+                    ));
+                }
+            }
+        }
     }
     if let Some(last_end) = prompt_ranges.last().map(|range| range.end) {
         push_literal_prompt_ranges(
@@ -7285,6 +7573,7 @@ fn compile_with_prompt(
         &revision,
         definition.clone(),
     );
+    append_style_image_anchors(&mut fragments, &style_references, &slots, &group_indexes);
     for slot in &mut slots {
         if let Some(path) = slot_media_path(snapshot, &slot.source) {
             slot.digest = facts
