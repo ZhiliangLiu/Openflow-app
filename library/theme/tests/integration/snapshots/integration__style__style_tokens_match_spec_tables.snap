@@ -179,7 +179,7 @@ StyleTokens {
         edge_active_width: 2px,
         edge_quiet_width: 1px,
         edge_quiet_strength: 0.75,
-        edge_dimmed_strength: 0.55,
+        edge_dimmed_strength: 0.7,
     },
 }
 Tactile
@@ -359,6 +359,6 @@ StyleTokens {
         edge_active_width: 2.5px,
         edge_quiet_width: 1.5px,
         edge_quiet_strength: 0.75,
-        edge_dimmed_strength: 0.55,
+        edge_dimmed_strength: 0.7,
     },
 }
