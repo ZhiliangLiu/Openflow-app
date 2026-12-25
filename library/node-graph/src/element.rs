@@ -87,6 +87,7 @@ use crate::data::GraphData;
 use crate::edge_path::EdgeGeometry;
 use crate::edge_path::cubic_pieces;
 use crate::edge_path::cubics;
+use crate::edge_path::piece_arc_length;
 use crate::edge_path::port_anchor;
 use crate::interaction::FrameInputs;
 use crate::interaction::Interaction;
@@ -126,6 +127,7 @@ use crate::wgpu_canvas::SharedInitPoll;
 use crate::wgpu_canvas::SoftwareCanvasRenderer;
 use crate::wgpu_canvas::WgpuCanvasFrameInput;
 use crate::wgpu_canvas::WgpuCanvasRenderer;
+use crate::wgpu_canvas::edge_dash_style;
 use crate::wgpu_canvas::hsla_to_rgba_array;
 use crate::wgpu_canvas::resolve_env_backend_override;
 use crate::wgpu_canvas::select_canvas_backend;
@@ -3884,10 +3886,19 @@ fn push_world_edge_instances(
         EdgeLayer::Dynamic => 2.0,
     };
     match geometry.style {
-        crate::contracts::EdgeStyle::Bezier => {
+        crate::contracts::EdgeStyle::Bezier | crate::contracts::EdgeStyle::Dashed => {
+            let is_dashed = geometry.style == crate::contracts::EdgeStyle::Dashed;
+            let mut arc_length = 0.0;
             let first = out.len();
-            for [start, control_a, control_b, end] in cubics(&geometry.points).flat_map(cubic_pieces)
-            {
+            for piece in cubics(&geometry.points).flat_map(cubic_pieces) {
+                let [start, control_a, control_b, end] = piece;
+                let dash = if is_dashed {
+                    let start = arc_length;
+                    arc_length += piece_arc_length(piece);
+                    edge_dash_style(start)
+                } else {
+                    0.0
+                };
                 let joins_start = if out.len() > first {
                     EDGE_JOINS_START
                 } else {
@@ -3902,7 +3913,7 @@ fn push_world_edge_instances(
                     point2: [control_b.x, control_b.y],
                     point3: [end.x, end.y],
                     color,
-                    width_and_style: [width, 1.0 + dynamic_offset + joins_start],
+                    width_and_style: [width, 1.0 + dynamic_offset + joins_start + dash],
                 });
             }
         }
@@ -3922,85 +3933,6 @@ fn push_world_edge_instances(
                 }
             }
         }
-        crate::contracts::EdgeStyle::Dashed => {
-            push_dashed_edge_instances(out, geometry, color, width, dynamic_offset);
-        }
-    }
-}
-
-fn push_dashed_edge_instances(
-    out: &mut Vec<EdgeInstance>,
-    geometry: &EdgeGeometry,
-    color: [f32; 4],
-    width: f32,
-    dynamic_offset: f32,
-) {
-    const DASH_LENGTH: f32 = 8.0;
-    const GAP_LENGTH: f32 = 6.0;
-    const MAX_DASH_INSTANCES: usize = 4096;
-    let Some(first) = geometry.samples.first() else {
-        return;
-    };
-    let mut cursor = *first;
-    let mut pen_down = true;
-    let mut remaining = DASH_LENGTH;
-    let mut emitted = 0usize;
-    for sample in geometry.samples.iter().skip(1) {
-        if emitted >= MAX_DASH_INSTANCES {
-            break;
-        }
-        let target = *sample;
-        let dx = target.x - cursor.x;
-        let dy = target.y - cursor.y;
-        let length = dx.hypot(dy);
-        if !length.is_finite() || length <= 0.0001 {
-            cursor = target;
-            continue;
-        }
-        let mut consumed = 0.0_f32;
-        while consumed < length && emitted < MAX_DASH_INSTANCES {
-            let step = remaining.min(length - consumed);
-            if !step.is_finite() || step <= 0.0001 {
-                break;
-            }
-            let next_consumed = consumed + step;
-            if next_consumed <= consumed {
-                break;
-            }
-            if pen_down {
-                let start_ratio = consumed / length;
-                let end_ratio = (next_consumed / length).min(1.0);
-                let start = [cursor.x + dx * start_ratio, cursor.y + dy * start_ratio];
-                let end = [cursor.x + dx * end_ratio, cursor.y + dy * end_ratio];
-                let tangent = [dx / length * DASH_LENGTH, dy / length * DASH_LENGTH];
-                let continues_dash = remaining < DASH_LENGTH;
-                if continues_dash && let Some(previous) = out.last_mut() {
-                    previous.point2 = [start[0] - tangent[0], start[1] - tangent[1]];
-                    previous.width_and_style[1] += EDGE_JOINS_END;
-                }
-                let joins_start = if continues_dash {
-                    EDGE_JOINS_START
-                } else {
-                    0.0
-                };
-                out.push(EdgeInstance {
-                    point0: start,
-                    point1: [start[0] + tangent[0], start[1] + tangent[1]],
-                    point2: [end[0] - tangent[0], end[1] - tangent[1]],
-                    point3: end,
-                    color,
-                    width_and_style: [width, dynamic_offset + joins_start],
-                });
-                emitted += 1;
-            }
-            consumed = next_consumed;
-            remaining -= step;
-            if remaining <= 0.0001 {
-                pen_down = !pen_down;
-                remaining = if pen_down { DASH_LENGTH } else { GAP_LENGTH };
-            }
-        }
-        cursor = target;
     }
 }
 
@@ -4819,89 +4751,49 @@ mod tests {
     }
 
     #[test]
-    fn dash_crossing_a_sample_is_flagged_as_joined() {
-        let geometry = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(0.0, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(5.0, 15.0),
-            to_side: PortSide::Left,
-            points: Vec::new(),
-            samples: vec![
+    fn dashed_edges_use_one_instance_per_piece_with_its_start_arc_length() {
+        let instances_of = |style: crate::EdgeStyle, to: Point| {
+            let geometry = EdgeGeometry::compute(
+                style,
                 Point::new(0.0, 0.0),
-                Point::new(5.0, 0.0),
-                Point::new(5.0, 15.0),
-            ],
-            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(5.0, 15.0)),
-            obstacle_area: None,
+                PortSide::Right,
+                to,
+                PortSide::Left,
+            );
+            let mut instances = Vec::new();
+            push_world_edge_instances(
+                &mut instances,
+                &geometry,
+                [1.0; 4],
+                2.0,
+                EdgeLayer::Static,
+            );
+            (geometry, instances)
         };
-        let mut out = Vec::new();
-        push_dashed_edge_instances(&mut out, &geometry, [1.0, 1.0, 1.0, 0.5], 2.0, 0.0);
-        let styles: Vec<f32> = out.iter().map(|dash| dash.width_and_style[1]).collect();
-        assert_eq!(styles, vec![EDGE_JOINS_END, EDGE_JOINS_START, 0.0]);
-        assert_eq!(out[0].point3, out[1].point0);
-        assert_eq!(out[0].point2, [5.0, -8.0]);
-        assert_eq!(out[1].point1, [5.0, 8.0]);
-    }
+        let target = Point::new(900.0, 300.0);
+        let (geometry, dashed) = instances_of(crate::EdgeStyle::Dashed, target);
+        let (_, solid) = instances_of(crate::EdgeStyle::Bezier, target);
+        assert!(solid.len() > 1);
+        assert_eq!(dashed.len(), solid.len());
+        let mut arc_length = 0.0;
+        for ((dash, solid), piece) in dashed
+            .iter()
+            .zip(&solid)
+            .zip(cubics(&geometry.points).flat_map(cubic_pieces))
+        {
+            assert_eq!(dash.point0, solid.point0);
+            assert_eq!(dash.point3, solid.point3);
+            assert_eq!(
+                dash.width_and_style[1],
+                solid.width_and_style[1] + edge_dash_style(arc_length)
+            );
+            arc_length += piece_arc_length(piece);
+        }
 
-    #[test]
-    fn push_dashed_edge_instances_terminates_and_caps_huge_or_overflowing_segments() {
-        let huge = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(0.0, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(1.0e8, 0.0),
-            to_side: PortSide::Left,
-            points: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
-            samples: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
-            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0e8, 1.0)),
-            obstacle_area: None,
-        };
-        let mut out = Vec::new();
-        push_dashed_edge_instances(&mut out, &huge, [1.0, 1.0, 1.0, 1.0], 2.0, 0.0);
-        assert_eq!(out.len(), 4096);
-
-        let overflowing = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(-1.0e20, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(1.0e20, 0.0),
-            to_side: PortSide::Left,
-            points: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
-            samples: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
-            bounds: Rect::new(Point::new(-1.0e20, 0.0), Size::new(2.0e20, 1.0)),
-            obstacle_area: None,
-        };
-        let mut out_overflow = Vec::new();
-        push_dashed_edge_instances(
-            &mut out_overflow,
-            &overflowing,
-            [1.0, 1.0, 1.0, 1.0],
-            2.0,
-            0.0,
-        );
-        assert!(out_overflow.len() <= 4096);
-
-        let non_finite = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(0.0, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(f32::INFINITY, 0.0),
-            to_side: PortSide::Left,
-            points: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
-            samples: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
-            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
-            obstacle_area: None,
-        };
-        let mut out_non_finite = Vec::new();
-        push_dashed_edge_instances(
-            &mut out_non_finite,
-            &non_finite,
-            [1.0, 1.0, 1.0, 1.0],
-            2.0,
-            0.0,
-        );
-        assert!(out_non_finite.is_empty());
+        for far in [1.0e8, 1.0e20, f32::INFINITY] {
+            let (_, instances) = instances_of(crate::EdgeStyle::Dashed, Point::new(far, 0.0));
+            assert!(instances.len() <= 8);
+        }
     }
 
     #[expect(

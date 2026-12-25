@@ -12,6 +12,7 @@ const ENDPOINT_STEP: f32 = 4.0;
 const MAX_ENDPOINT_SPREAD: f32 = 24.0;
 const PIECE_LENGTH: f32 = 160.0;
 const MAX_PIECES: usize = 8;
+const PIECE_SEGMENTS: usize = 12;
 pub(crate) const ROUTE_REACH: f32 = 480.0;
 
 pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPort) -> Point {
@@ -640,6 +641,18 @@ pub(crate) fn cubic_pieces(cubic: [Point; 4]) -> impl Iterator<Item = [Point; 4]
         rest = [join, middle_last, last, end];
         [start, first, first_middle, join]
     })
+}
+
+pub(crate) fn piece_arc_length([start, control_a, control_b, end]: [Point; 4]) -> f32 {
+    let mut previous = start;
+    let mut length = 0.0;
+    for step in 1..=PIECE_SEGMENTS {
+        let t = step as f32 / PIECE_SEGMENTS as f32;
+        let next = cubic_point(start, control_a, control_b, end, t);
+        length += point_distance(previous, next);
+        previous = next;
+    }
+    length
 }
 
 fn piece_count(cubic: [Point; 4]) -> usize {

@@ -40,6 +40,11 @@ const MAX_SOFTWARE_CURVE_SEGMENTS: usize = 32;
 pub(crate) const EDGE_ARROW: f32 = 4.0;
 pub(crate) const EDGE_JOINS_START: f32 = 8.0;
 pub(crate) const EDGE_JOINS_END: f32 = 16.0;
+const EDGE_DASHED: f32 = 32.0;
+const DASH_LENGTH: f32 = 8.0;
+const DASH_PERIOD: f32 = 14.0;
+const DASH_STEPS_PER_UNIT: f32 = 256.0;
+const MAX_SEGMENT_DASHES: f32 = 4096.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CanvasBackendKind {
@@ -1866,7 +1871,8 @@ fn draw_software_edge(
     uniforms: &CanvasUniforms,
     previous_stamp: StrokeStamp,
 ) -> StrokeStamp {
-    let packed_style = edge.width_and_style[1];
+    let dash_start = edge_dash_start(edge.width_and_style[1]);
+    let packed_style = edge.width_and_style[1] % EDGE_DASHED;
     let joins_end = packed_style >= EDGE_JOINS_END - 0.5;
     let start_and_style = if joins_end {
         packed_style - EDGE_JOINS_END
@@ -1945,6 +1951,7 @@ fn draw_software_edge(
         .sqrt()
         .ceil() as usize)
         .clamp(1, MAX_SOFTWARE_CURVE_SEGMENTS);
+    let mut dash_position = dash_start.map(|start| start * uniforms.zoom);
     let mut prev = p0;
     for step in 1..=segments {
         let t = step as f32 / segments as f32;
@@ -1959,20 +1966,68 @@ fn draw_software_edge(
             w0 * p0[0] + w1 * p1[0] + w2 * p2[0] + w3 * p3[0],
             w0 * p0[1] + w1 * p1[1] + w2 * p2[1] + w3 * p3[1],
         ];
-        draw_software_segment(
-            pixels,
-            width,
-            height,
-            clip,
-            prev,
-            next,
-            stroke_width,
-            color,
-            &mut stamp,
-        );
+        let mut draw = |start: [f32; 2], end: [f32; 2], stamp: &mut StrokeStamp| {
+            draw_software_segment(
+                pixels,
+                width,
+                height,
+                clip,
+                start,
+                end,
+                stroke_width,
+                color,
+                stamp,
+            );
+        };
+        match dash_position.as_mut() {
+            Some(position) => {
+                let length = (next[0] - prev[0]).hypot(next[1] - prev[1]);
+                let at = |distance: f32| {
+                    let ratio = distance / length;
+                    [
+                        prev[0] + (next[0] - prev[0]) * ratio,
+                        prev[1] + (next[1] - prev[1]) * ratio,
+                    ]
+                };
+                for [start, end] in segment_dashes(*position, length, uniforms.zoom) {
+                    if start > 0.0 {
+                        stamp = EMPTY_STAMP;
+                    }
+                    draw(at(start), at(end), &mut stamp);
+                }
+                *position = (*position + length) % (DASH_PERIOD * uniforms.zoom);
+            }
+            None => draw(prev, next, &mut stamp),
+        }
         prev = next;
     }
     stamp
+}
+
+pub(crate) fn edge_dash_style(arc_length: f32) -> f32 {
+    let steps = ((arc_length % DASH_PERIOD) * DASH_STEPS_PER_UNIT) as u32;
+    EDGE_DASHED * (steps + 1) as f32
+}
+
+fn edge_dash_start(packed_style: f32) -> Option<f32> {
+    let steps = (packed_style / EDGE_DASHED).floor();
+    (steps >= 1.0).then_some((steps - 1.0) / DASH_STEPS_PER_UNIT)
+}
+
+fn segment_dashes(position: f32, length: f32, zoom: f32) -> impl Iterator<Item = [f32; 2]> {
+    let period = DASH_PERIOD * zoom;
+    let count = (position + length) / period;
+    let is_solid = !count.is_finite() || count > MAX_SEGMENT_DASHES;
+    let last = if is_solid { 0 } else { count as usize };
+    (0..=last).filter_map(move |index| {
+        if is_solid {
+            return Some([0.0, length]);
+        }
+        let start = index as f32 * period - position;
+        let end = (start + DASH_LENGTH * zoom).min(length);
+        let start = start.max(0.0);
+        (end > start).then_some([start, end])
+    })
 }
 
 #[expect(
@@ -3301,6 +3356,58 @@ mod tests {
         uniforms.show_grid = 0;
         uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
         uniforms
+    }
+
+    #[test]
+    fn dashes_continue_across_pieces_without_brighter_dots() {
+        let piece = |start: f32, end: f32, style: f32| {
+            let third = (end - start) / 3.0;
+            EdgeInstance {
+                point0: [start, 32.0],
+                point1: [start + third, 32.0],
+                point2: [end - third, 32.0],
+                point3: [end, 32.0],
+                color: [1.0, 1.0, 1.0, 0.4],
+                width_and_style: [2.0, style],
+            }
+        };
+        let edges = [
+            piece(8.0, 54.0, 3.0 + EDGE_JOINS_END + edge_dash_style(0.0)),
+            piece(54.0, 120.0, 3.0 + EDGE_JOINS_START + edge_dash_style(46.0)),
+        ];
+        let mut uniforms = test_uniforms(128.0, 64.0, 1.0, 1.0);
+        uniforms.show_grid = 0;
+        uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
+        let input = WgpuCanvasFrameInput {
+            width: 128,
+            height: 64,
+            scene_key: 1,
+            uniforms,
+            edges: &edges,
+            cards: &[],
+            circles: &[],
+        };
+        let software = render_software_canvas(&input).expect("software image");
+        let hardware = WgpuCanvasRenderer::try_new(None, true)
+            .map(|mut renderer| renderer.render(&input).expect("hardware image"));
+        for image in std::iter::once(software).chain(hardware) {
+            let bytes = image.as_bytes(0).expect("frame bytes");
+            let brightness = |x: usize| bytes[(32 * 128 + x) * 4];
+            for dash in 0..8 {
+                assert!((92..=112).contains(&brightness(12 + dash * 14)));
+                assert_eq!(brightness(19 + dash * 14), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn segment_dashes_stay_bounded_on_huge_segments() {
+        let dashes: Vec<[f32; 2]> = segment_dashes(4.0, 20.0, 1.0).collect();
+        assert_eq!(dashes, vec![[0.0, 4.0], [10.0, 18.0]]);
+        for length in [1.0e8, f32::INFINITY, f32::NAN] {
+            assert_eq!(segment_dashes(0.0, length, 1.0).count(), 1);
+        }
+        assert_eq!(segment_dashes(0.0, 0.0, 1.0).count(), 0);
     }
 
     #[test]
