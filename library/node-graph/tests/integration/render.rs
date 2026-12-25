@@ -384,6 +384,17 @@ fn hovered_or_focused_card_lights_its_edges_only_while_the_canvas_rests(cx: &mut
                 .iter()
                 .any(|(name, value)| name == "lit_card" && value == "false")
     }));
+
+    let (_, events) = capture(|| {
+        for _ in 0..2 {
+            cx.background_executor.advance_clock(wait);
+            cx.run_until_parked();
+        }
+    });
+    assert_eq!(
+        last_field(&events, "node graph frame", "lit_card"),
+        Some("true")
+    );
 }
 
 #[gpui_kit::test]

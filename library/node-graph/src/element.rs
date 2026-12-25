@@ -505,17 +505,13 @@ impl<'a> EdgeActivity<'a> {
             || self.lit_node.is_some()
     }
 
-    fn stroke(
+    fn active_stroke(
         &self,
         edge: &GraphEdge,
-        geometry: &EdgeGeometry,
+        resting: EdgeStroke,
         tokens: &CanvasStyleTokens,
         card_edge_count: usize,
     ) -> EdgeStroke {
-        let resting = render::resting_edge_stroke(edge, geometry, tokens);
-        if !self.contains(edge) {
-            return resting;
-        }
         let active_width = f32::from(tokens.edge_active_width);
         EdgeStroke {
             width: if self.contains_directly(&edge.id) {
@@ -540,9 +536,14 @@ impl<'a> EdgeActivity<'a> {
         }
         let geometry = preview_edge_geometry(data, edge, self.preview)
             .or_else(|| data.edge_geometry(&edge.id))?;
+        let resting = render::resting_edge_stroke(edge, &geometry, tokens);
         Some(PaintedEdge {
             id: edge.id.clone(),
-            stroke: self.stroke(edge, &geometry, tokens, card_edge_count),
+            stroke: if active {
+                self.active_stroke(edge, resting, tokens, card_edge_count)
+            } else {
+                resting
+            },
             geometry,
             active,
             running: self.presentation.running_edges().contains(&edge.id),
@@ -1642,12 +1643,14 @@ impl GraphCanvas {
                 self.edge_presentation.visible()
                     && !self.graph.read(cx).edges_of_node(id).is_empty()
             });
+        let light_returns = viewport_moving && !gesture_active && light_target.is_some();
         if state.lit_card.update(
             light_target,
             gesture_active || viewport_moving,
             now,
             light_delay,
-        ) {
+        ) || light_returns
+        {
             let window_handle = window.window_handle();
             let timer = cx.background_executor().timer(light_delay);
             state.lit_card.timer = Some(cx.spawn(async move |cx| {
@@ -3644,7 +3647,9 @@ fn rebuild_dynamic_overlay(
             running_geometries.push(geometry.clone());
         }
         let progress = progress_by_edge.get(edge_id).copied();
-        let stroke = activity.stroke(edge, &geometry, &theme.style.canvas, card_edge_count);
+        let tokens = &theme.style.canvas;
+        let resting = render::resting_edge_stroke(edge, &geometry, tokens);
+        let stroke = activity.active_stroke(edge, resting, tokens, card_edge_count);
         active_geometries.push((geometry, stroke.width, progress));
     }
 
