@@ -31,6 +31,7 @@ const HUB_COLUMN_SPACING: f64 = 400.0;
 const HUB_ROW_SPACING: f64 = 260.0;
 const HUB_GRIP_X: f32 = 140.0;
 const HUB_GRIP_Y: f32 = 16.0;
+const HUB_PROBE_STEP: usize = 1;
 const HUB_PRESS_STEP: usize = 2;
 const HUB_TRAVEL_STEPS: usize = 20;
 const HUB_STEP_X_PX: f32 = 4.0;
@@ -165,15 +166,9 @@ fn schedule_frame(
             }
         };
         if let Some((recorded, first_frame_ms, percentiles, check)) = finished {
-            let (finished_mode, last_step) = {
-                let state = state.borrow();
-                (state.mode, state.step.saturating_sub(1))
-            };
-            if finished_mode == BenchMode::DragHub && !release_hub(last_step, &canvas, window, cx) {
-                eprintln!(
-                    "canvas-bench drag-hub failed: the hub card did not move, so the frames do not measure a drag"
-                );
-                std::process::exit(1);
+            let finished_mode = state.borrow().mode;
+            if finished_mode == BenchMode::DragHub && !release_hub(&canvas, window, cx) {
+                fail_hub_drag("the drag was cancelled, so the frames do not measure a drag");
             }
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
@@ -307,45 +302,66 @@ fn dispatch_hub_drag(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(position) = hub_pointer(step, canvas, cx) else {
-        return;
+    let Some(position) = hub_pointer(hub_travel_offset(step), canvas, cx) else {
+        fail_hub_drag("the hub card is not on the canvas");
     };
+    if step == HUB_PROBE_STEP {
+        probe_hub(position, canvas, window, cx);
+    }
     match step.cmp(&HUB_PRESS_STEP) {
         Ordering::Less => {}
-        Ordering::Equal => {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    click_count: 1,
-                    ..MouseDownEvent::default()
-                }),
-                cx,
-            );
-        }
-        Ordering::Greater => {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    pressed_button: Some(MouseButton::Left),
-                    modifiers: Modifiers::default(),
-                }),
-                cx,
-            );
-        }
+        Ordering::Equal => press_hub(position, window, cx),
+        Ordering::Greater => move_hub(position, window, cx),
     }
 }
 
-fn release_hub(
-    step: usize,
+fn probe_hub(
+    position: gpui_kit::Point<Pixels>,
     canvas: &Entity<SemanticCanvasPanel>,
     window: &mut Window,
     cx: &mut App,
-) -> bool {
-    let start = hub_position(canvas, cx);
-    let Some(position) = hub_pointer(step, canvas, cx) else {
-        return false;
-    };
+) {
+    if !Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()).contains(&position) {
+        fail_hub_drag("the hub card is outside the window, use a smaller --zoom");
+    }
+    press_hub(position, window, cx);
+    lift_pointer(position, window, cx);
+    let selected = canvas.read(cx).selected_node_ids();
+    if !selected.iter().any(|id| id.as_str() == HUB_IDENTIFIER) {
+        fail_hub_drag("a press does not reach the hub card, so no drag can start");
+    }
+    canvas.update(cx, |panel, cx| panel.clear_selection(cx));
+}
+
+fn fail_hub_drag(reason: &str) -> ! {
+    eprintln!("canvas-bench drag-hub failed: {reason}");
+    std::process::exit(1);
+}
+
+fn press_hub(position: gpui_kit::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+        cx,
+    );
+}
+
+fn move_hub(position: gpui_kit::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
+fn lift_pointer(position: gpui_kit::Point<Pixels>, window: &mut Window, cx: &mut App) {
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             button: MouseButton::Left,
@@ -355,6 +371,15 @@ fn release_hub(
         }),
         cx,
     );
+}
+
+fn release_hub(canvas: &Entity<SemanticCanvasPanel>, window: &mut Window, cx: &mut App) -> bool {
+    let start = hub_position(canvas, cx);
+    let full_travel = hub_travel_offset(HUB_PRESS_STEP + HUB_TRAVEL_STEPS);
+    let Some(position) = hub_pointer(full_travel, canvas, cx) else {
+        return false;
+    };
+    lift_pointer(position, window, cx);
     hub_position(canvas, cx) != start
 }
 
@@ -369,19 +394,24 @@ fn hub_position(canvas: &Entity<SemanticCanvasPanel>, cx: &App) -> Option<Point>
 }
 
 fn hub_pointer(
-    step: usize,
+    offset: gpui_kit::Point<Pixels>,
     canvas: &Entity<SemanticCanvasPanel>,
     cx: &App,
 ) -> Option<gpui_kit::Point<Pixels>> {
     let start = hub_position(canvas, cx)?;
     let viewport = canvas.read(cx).viewport();
-    let travel = hub_travel(step) as f32;
     let world_x = start.x() as f32 + HUB_GRIP_X;
     let world_y = start.y() as f32 + HUB_GRIP_Y;
-    Some(point(
-        px(world_x * viewport.zoom + viewport.offset.x + travel * HUB_STEP_X_PX),
-        px(world_y * viewport.zoom + viewport.offset.y + travel * HUB_STEP_Y_PX),
-    ))
+    let grip = point(
+        px(world_x * viewport.zoom + viewport.offset.x),
+        px(world_y * viewport.zoom + viewport.offset.y),
+    );
+    Some(grip + offset)
+}
+
+fn hub_travel_offset(step: usize) -> gpui_kit::Point<Pixels> {
+    let travel = hub_travel(step) as f32;
+    point(px(travel * HUB_STEP_X_PX), px(travel * HUB_STEP_Y_PX))
 }
 
 fn hub_travel(step: usize) -> usize {
