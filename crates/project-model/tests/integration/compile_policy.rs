@@ -4,7 +4,7 @@ use project_model::{
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
     ModelSchema, NodeState, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
-    SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile, compile_for_preview,
+    STYLE_DEFAULT_MAX_CHARS, SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile, compile_for_preview,
     compile_prompt_for_preview, complete,
     definition, hover, parse_source, parse_source_in_scope, plan_reference_repair, plan_rename, plan_run,
     reference_effect, resolve, update_snapshot,
@@ -1124,7 +1124,7 @@ fn compile_deduplicates_references_and_falls_back_on_capacity() {
     );
     let text = plan_text(&plan);
     assert!(text.contains(
-        "[slot 0]黑发微乱，穿青色布衣。 与 黑发微乱，穿青色布衣。，还有 黑发微乱，穿青色布衣。。"
+        "[slot 0]黑发微乱，穿青色布衣。 与 [slot 0]，还有 [slot 0]。"
     ));
     let narrow = ModelSchema::new("studio", "image-preview")
         .with_capacity(0, 0, 0)
@@ -1347,7 +1347,7 @@ fn character_reference_on_model_without_inline_markers_keeps_description_only() 
 }
 
 #[test]
-fn location_and_prop_bare_references_keep_name_and_description() {
+fn bare_location_drops_its_name_and_a_neutral_prop_keeps_it() {
     let prop = r#"<entity id="lantern" kind="prop" name="纸灯">
   <variant id="default" name="默认">
     <desc>暖红光。</desc>
@@ -1371,8 +1371,337 @@ fn location_and_prop_bare_references_keep_name_and_description() {
     assert_eq!(plan.slots().len(), 2);
     assert_eq!(
         compiled_prompt_text(&plan),
-        "客栈: 雨夜里透出暖黄灯光的木质客栈。{slot:0} 与 纸灯: 暖红光。{slot:1}"
+        "雨夜里透出暖黄灯光的木质客栈。{slot:0} 与 纸灯: 暖红光。{slot:1}"
     );
+    assert!(character_name_warnings(&plan).is_empty());
+}
+
+fn entity_source(id: &str, kind: &str, name: &str, description: &str, image: bool) -> String {
+    let media = if image {
+        format!("\n    <media id=\"still\" src=\"media/imports/{id}.png\" />")
+    } else {
+        String::new()
+    };
+    format!(
+        "<entity id=\"{id}\" kind=\"{kind}\" name=\"{name}\">\n  <variant id=\"default\" name=\"默认\">\n    <desc>{description}</desc>{media}\n  </variant>\n</entity>\n"
+    )
+}
+
+fn still_snapshot(entities: &[(&str, String)]) -> SemanticSnapshot {
+    let node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>Rain.</prompt>
+</image-gen>
+"#;
+    let update = entities.iter().fold(
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("canvases/main/nodes/still.xml", node)),
+        |update, (path, text)| update.with_file(file_delta(path, text)),
+    );
+    update_snapshot(None, update)
+}
+
+fn still_plan(snapshot: &SemanticSnapshot, schema: &ModelSchema, prompt: &str) -> CompilePlan {
+    match compile_prompt_for_preview(
+        snapshot,
+        &symbol("still"),
+        schema,
+        &MediaFacts::new(),
+        prompt,
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("expected a ready plan: {}", plan_text(&other)),
+    }
+}
+
+fn character_name_warnings(plan: &CompilePlan) -> Vec<(Option<&str>, Option<&str>, Option<&str>)> {
+    plan.diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .map(|diagnostic| {
+            (
+                diagnostic.value(),
+                diagnostic.field(),
+                diagnostic.related().first().and_then(|related| related.path()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn character_owned_location_and_prop_names_stay_out_of_visual_prompts() {
+    let snapshot = still_snapshot(&[
+        (
+            "entities/bedroom.xml",
+            entity_source("bedroom", "location", "林霄的卧室", "木床靠窗。", false),
+        ),
+        (
+            "entities/pendant.xml",
+            entity_source("pendant", "prop", "林霄的玉佩", "青白色圆形玉佩。", false),
+        ),
+        (
+            "entities/sword.xml",
+            entity_source("sword", "prop", "林霄的剑", "", false),
+        ),
+        (
+            "entities/attic.xml",
+            entity_source("attic", "location", "林霄的阁楼", "", false),
+        ),
+    ]);
+    let compile_prompt = |prompt: &str| still_plan(&snapshot, &image_schema(), prompt);
+    let bedroom = compile_prompt("@{bedroom}");
+    assert_eq!(compiled_prompt_text(&bedroom), "木床靠窗。");
+    assert!(character_name_warnings(&bedroom).is_empty());
+    for (prompt, text, address, path) in [
+        (
+            "看@{pendant}",
+            "看青白色圆形玉佩。",
+            "pendant",
+            "entities/pendant.xml",
+        ),
+        ("看@{sword}", "看林霄的剑", "sword", "entities/sword.xml"),
+        ("看@{attic}", "看林霄的阁楼", "attic", "entities/attic.xml"),
+    ] {
+        let plan = compile_prompt(prompt);
+        assert_eq!(compiled_prompt_text(&plan), text);
+        assert_eq!(
+            character_name_warnings(&plan),
+            [(Some("林霄"), Some(address), Some(path))],
+            "{prompt}"
+        );
+        let warning = plan
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+            .expect("the owner name emits a warning");
+        assert_eq!(warning.severity(), Severity::Warning);
+        assert_eq!(warning.range(), &("看".len()..prompt.len()));
+    }
+    let location = resolve(&snapshot, &target("@{bedroom}")).expect("the location resolves");
+    let effect = reference_effect(
+        &location,
+        &target("@{bedroom}"),
+        Consumer::TextPrompt(TextPromptPolicy::new()),
+        &text_schema(false),
+    );
+    assert!(effect.fragments().iter().any(|fragment| matches!(
+        fragment,
+        project_model::EffectFragment::Text(text) if text == "林霄的卧室: 木床靠窗。"
+    )));
+}
+
+#[test]
+fn character_names_and_aliases_in_expanded_text_point_to_the_source_entity() {
+    let snapshot = still_snapshot(&[(
+        "entities/hall.xml",
+        entity_source(
+            "hall",
+            "location",
+            "大厅",
+            "林霄的画像挂在墙上，Lin Xiao 站在门边，牌匾写着「林霄」。",
+            false,
+        ),
+    )]);
+    let compile_prompt = |prompt: &str| still_plan(&snapshot, &image_schema(), prompt);
+    let source = Some("entities/hall.xml");
+    for prompt in ["@{hall}", "@{hall#desc}", "@{hall} 与 @{hall#desc}"] {
+        assert_eq!(
+            character_name_warnings(&compile_prompt(prompt)),
+            [
+                (Some("Lin Xiao"), Some("hall"), source),
+                (Some("林霄"), Some("hall"), source),
+            ],
+            "{prompt}"
+        );
+    }
+    assert!(character_name_warnings(&compile_prompt("她说：「@{hall#desc}」")).is_empty());
+    for (prompt, name) in [
+        ("Lin Xiao 推门。", "Lin Xiao"),
+        ("@{linxiao#name} 推门。", "林霄"),
+    ] {
+        assert_eq!(
+            character_name_warnings(&compile_prompt(prompt)),
+            [(Some(name), None, None)],
+            "{prompt}"
+        );
+    }
+}
+
+#[test]
+fn long_default_style_descriptions_are_reported_once() {
+    let long = "墨".repeat(STYLE_DEFAULT_MAX_CHARS + 1);
+    let limit = "墨".repeat(STYLE_DEFAULT_MAX_CHARS);
+    let snapshot = still_snapshot(&[
+        (
+            "entities/long.xml",
+            entity_source("long", "style", "长风格", &long, false),
+        ),
+        (
+            "entities/limit.xml",
+            entity_source("limit", "style", "短风格", &limit, false),
+        ),
+    ]);
+    let findings = |prompt: &str| {
+        still_plan(&snapshot, &image_schema(), prompt)
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code() == DiagnosticCode::STYLE_DEFAULT_LONG)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for prompt in ["@{long}", "@{long/default} 与 @{long}"] {
+        let found = findings(prompt);
+        assert_eq!(found.len(), 1, "{prompt}");
+        assert_eq!(found[0].severity(), Severity::Info);
+        assert_eq!(found[0].field(), Some("long"));
+        assert_eq!(found[0].value(), Some("81"));
+        assert_eq!(found[0].range().start, 0);
+        assert_eq!(found[0].related()[0].path(), Some("entities/long.xml"));
+    }
+    assert!(findings("@{limit}").is_empty());
+}
+
+#[test]
+fn style_images_fall_back_behind_subjects_and_prefer_the_style_slot() {
+    let snapshot = still_snapshot(&[
+        ("entities/ink.xml", style_xml().to_owned()),
+        ("entities/inn.xml", location_xml().to_owned()),
+        (
+            "entities/film.xml",
+            entity_source("film", "style", "Film", "Muted grain", true),
+        ),
+    ]);
+    let slots = |plan: &CompilePlan| {
+        plan.slots()
+            .iter()
+            .map(|slot| (slot.role(), slot.source().identity()))
+            .collect::<Vec<_>>()
+    };
+    let without_style_slots = |images: usize| {
+        ModelSchema::new("studio", "image-preview")
+            .with_capacity(images, 0, 0)
+            .with_role(InputRole::ReferenceImage)
+    };
+    let prompt = "@{ink}，@{linxiao} 在 @{inn}";
+    let roomy = still_plan(&snapshot, &without_style_slots(3), prompt);
+    assert_eq!(
+        compiled_prompt_text(&roomy),
+        "style: 淡墨渲染，留白（参考图仅提供色调与材质笔触）{slot:2}，{slot:0}黑发微乱，穿青色布衣。 在 雨夜里透出暖黄灯光的木质客栈。{slot:1}"
+    );
+    assert_eq!(
+        slots(&roomy),
+        [
+            (InputRole::ReferenceImage, "media:imports/young.png".to_owned()),
+            (InputRole::ReferenceImage, "media:imports/inn.png".to_owned()),
+            (InputRole::ReferenceImage, "media:imports/ink.png".to_owned()),
+        ]
+    );
+    let tight = still_plan(&snapshot, &without_style_slots(2), prompt);
+    assert_eq!(
+        compiled_prompt_text(&tight),
+        "style: 淡墨渲染，留白，{slot:0}黑发微乱，穿青色布衣。 在 雨夜里透出暖黄灯光的木质客栈。{slot:1}"
+    );
+    assert!(tight.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::IMPLICIT_SLOT_DROPPED
+    }));
+    let english = still_plan(&snapshot, &without_style_slots(1), "@{film}");
+    assert_eq!(
+        compiled_prompt_text(&english),
+        "style: Muted grain (reference image supplies only palette, texture and finish){slot:0}"
+    );
+    let selected = still_plan(&snapshot, &image_schema(), "@{ink#image} @{linxiao}");
+    assert_eq!(
+        slots(&selected),
+        [
+            (InputRole::StyleReference, "media:imports/ink.png#image".to_owned()),
+            (InputRole::ReferenceImage, "media:imports/young.png".to_owned()),
+        ]
+    );
+    let bare = still_plan(&snapshot, &image_schema(), "@{ink}");
+    assert_eq!(compiled_prompt_text(&bare), "style: 淡墨渲染，留白{slot:0}");
+}
+
+#[test]
+fn repeated_bare_references_reuse_the_marker_without_repeating_text() {
+    let snapshot = still_snapshot(&[
+        ("entities/inn.xml", location_xml().to_owned()),
+        (
+            "entities/bedroom.xml",
+            entity_source("bedroom", "location", "林霄的卧室", "木床靠窗。", true),
+        ),
+        (
+            "entities/pendant.xml",
+            entity_source("pendant", "prop", "林霄的玉佩", "青白色圆形玉佩。", true),
+        ),
+        (
+            "entities/lantern.xml",
+            entity_source("lantern", "prop", "纸灯", "暖红光。", true),
+        ),
+    ]);
+    let marked = image_schema();
+    let unmarked = image_schema().with_prompt_markers(false, false, false);
+    let full = image_schema().with_capacity(0, 0, 0);
+    for (prompt, schema, expected) in [
+        (
+            "@{linxiao}|@{linxiao}",
+            &marked,
+            "{slot:0}黑发微乱，穿青色布衣。|{slot:0}",
+        ),
+        (
+            "@{linxiao}|@{linxiao}",
+            &unmarked,
+            "{slot:0}黑发微乱，穿青色布衣。|",
+        ),
+        (
+            "@{inn}|@{inn}",
+            &marked,
+            "雨夜里透出暖黄灯光的木质客栈。{slot:0}|{slot:0}",
+        ),
+        (
+            "@{inn}|@{inn}",
+            &unmarked,
+            "雨夜里透出暖黄灯光的木质客栈。{slot:0}|客栈",
+        ),
+        (
+            "@{inn}|@{inn}",
+            &full,
+            "雨夜里透出暖黄灯光的木质客栈。|客栈",
+        ),
+        (
+            "@{bedroom}|@{bedroom}",
+            &marked,
+            "木床靠窗。{slot:0}|{slot:0}",
+        ),
+        (
+            "@{bedroom}|@{bedroom}",
+            &unmarked,
+            "木床靠窗。{slot:0}|",
+        ),
+        (
+            "@{pendant}|@{pendant}",
+            &marked,
+            "青白色圆形玉佩。{slot:0}|{slot:0}",
+        ),
+        (
+            "@{pendant}|@{pendant}",
+            &unmarked,
+            "青白色圆形玉佩。{slot:0}|",
+        ),
+        (
+            "@{lantern}|@{lantern}",
+            &marked,
+            "纸灯: 暖红光。{slot:0}|纸灯",
+        ),
+    ] {
+        let plan = still_plan(&snapshot, schema, prompt);
+        assert_eq!(compiled_prompt_text(&plan), expected, "{prompt}");
+        assert_eq!(
+            character_name_warnings(&plan).len(),
+            usize::from(prompt.contains("pendant")),
+            "{prompt}"
+        );
+    }
 }
 
 fn anchored(entity: &str, anchor: &str) -> String {

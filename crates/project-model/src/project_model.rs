@@ -42,7 +42,8 @@ pub use continuity_ledger::{
 pub use contracts::*;
 pub use creative_lint::{
     CreativeLintCategory, CreativeLintFinding, CreativeLintReport, CreativeLintSeverity,
-    PromptLintOptions, StoryboardLintOptions, lint_prompt, lint_script, lint_storyboard,
+    PromptLintOptions, StoryboardLintOptions, lint_entity, lint_prompt, lint_prompt_with_scripts,
+    lint_script, lint_storyboard,
 };
 pub use creative_ops::CanvasSelectionPrompt;
 pub use graph::{DependencyGraph, NodeState, RunLayers, SkipReason, SkippedNode, plan_run, plan_run_in};

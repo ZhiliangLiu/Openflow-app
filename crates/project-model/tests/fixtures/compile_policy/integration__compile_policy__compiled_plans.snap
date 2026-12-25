@@ -2,7 +2,7 @@
 source: crates/project-model/tests/integration/compile_policy.rs
 expression: output
 ---
-image: ready prompt=客栈: 雨夜里透出暖黄灯光的木质客栈。[slot 0] 的雨夜定场。 slots=0:reference-image:media:imports/inn.png params=aspect-ratio=16:9,fps=24,language=en,model=image-preview,provider=studio,resolution=1080p diagnostics=
+image: ready prompt=雨夜里透出暖黄灯光的木质客栈。[slot 0] 的雨夜定场。 slots=0:reference-image:media:imports/inn.png params=aspect-ratio=16:9,fps=24,language=en,model=image-preview,provider=studio,resolution=1080p diagnostics=
 video: ready prompt=延续 
 
 老年 循声回头。
