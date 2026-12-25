@@ -576,6 +576,7 @@ struct AddVariantState {
 }
 
 struct StyleSplitState {
+    address: String,
     input: Entity<InputState>,
     full_description: SharedString,
     bible_exists: bool,
@@ -6656,13 +6657,7 @@ impl SemanticInspector {
             .iter()
             .map(|(id, _)| id.clone())
             .collect::<BTreeSet<_>>();
-        let is_style_bible = state.read(cx).entity_kind == Some(app::EntityKind::Style)
-            && name == t!("workspace.inspector.variant_suggestion.bible");
-        let base = if is_style_bible {
-            STYLE_BIBLE_VARIANT.to_owned()
-        } else {
-            slugify(&name)
-        };
+        let base = variant_id_base(state.read(cx).entity_kind, &name);
         let variant = unique_id(&base, "variant", &taken);
         let current_variant = self
             .selected_variant
@@ -6790,7 +6785,7 @@ impl SemanticInspector {
             let input_subscription = cx.subscribe_in(
                 &input,
                 window,
-                move |_: &mut StyleSplitState, _, event, window, cx| match event {
+                move |state: &mut StyleSplitState, _, event, window, cx| match event {
                     InputEvent::PressEnter { .. } => {
                         let Some(inspector) = submit_inspector.upgrade() else {
                             return;
@@ -6803,6 +6798,7 @@ impl SemanticInspector {
                         });
                     }
                     InputEvent::Change => {
+                        state.error = None;
                         window.refresh();
                         cx.notify();
                     }
@@ -6810,6 +6806,7 @@ impl SemanticInspector {
                 },
             );
             StyleSplitState {
+                address,
                 input,
                 full_description: description.trim().to_owned().into(),
                 bible_exists,
@@ -6826,9 +6823,9 @@ impl SemanticInspector {
         });
         let dialog_state = state.clone();
         window.open_app_dialog(cx, move |_, cx| {
-            let (submitting, valid) = {
+            let (submitting, cue) = {
                 let state = dialog_state.read(cx);
-                (state.submitting, style_cue_valid(&state.cue(cx)))
+                (state.submitting, state.cue(cx))
             };
             let confirm_state = dialog_state.clone();
             let confirm_inspector = inspector.clone();
@@ -6839,7 +6836,11 @@ impl SemanticInspector {
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
                         .primary(t!("workspace.inspector.style_split.confirm"))
-                        .primary_disabled(submitting || !valid),
+                        .primary_disabled(submitting || !style_cue_valid(&cue))
+                        .primary_disabled_reason(
+                            cue.is_empty()
+                                .then(|| t!("workspace.inspector.style_split.cue_required").into()),
+                        ),
                 )
                 .child(dialog_state.clone())
                 .on_confirm(move |_, window, cx| {
@@ -6901,10 +6902,15 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         let cue = state.read(cx).cue(cx);
-        if self.saving
+        if self.saving || !style_cue_valid(&cue) {
+            return;
+        }
+        if self.selected.as_deref() != Some(state.read(cx).address.as_str())
             || self.selected_variant.as_deref() != Some(SymbolId::DEFAULT_VARIANT)
-            || !style_cue_valid(&cue)
         {
+            state.update(cx, |state, cx| {
+                state.reject(t!("workspace.inspector.style_split.selection_changed").into(), cx);
+            });
             return;
         }
         let transaction = match self.style_split_transaction(&cue, cx) {
@@ -19800,6 +19806,16 @@ fn slugify(value: &str) -> String {
     slug.trim_end_matches('-').to_owned()
 }
 
+fn variant_id_base(kind: Option<app::EntityKind>, name: &str) -> String {
+    if kind == Some(app::EntityKind::Style)
+        && name == t!("workspace.inspector.variant_suggestion.bible")
+    {
+        STYLE_BIBLE_VARIANT.to_owned()
+    } else {
+        slugify(name)
+    }
+}
+
 fn unique_id(base: &str, fallback: &str, taken: &BTreeSet<String>) -> String {
     let base = if base.is_empty() { fallback } else { base };
     let base = if base
@@ -21824,6 +21840,18 @@ mod tests {
             ]),
             "@{mood#desc}"
         );
+    }
+
+    #[test]
+    fn the_art_bible_suggestion_maps_to_the_bible_id_for_styles_in_both_locales() {
+        for (locale, name) in [
+            (crate::i18n::LocalePreference::En, "Art bible"),
+            (crate::i18n::LocalePreference::ZhCn, "美术细则"),
+        ] {
+            let _locale_guard = crate::i18n::scope_locale(locale, None);
+            assert_eq!(super::variant_id_base(Some(app::EntityKind::Style), name), "bible");
+            assert_ne!(super::variant_id_base(Some(app::EntityKind::Other), name), "bible");
+        }
     }
 
     #[test]
@@ -24676,6 +24704,18 @@ summary: First episode
             inspector.update(cx, |inspector, cx| inspector.open_style_split(window, cx));
         });
         wait_for_dialog(window, &project.runtime);
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, _| inspector.selected = Some("other".to_owned()));
+            window.draw(cx).clear(cx);
+            window.click("semantic-inspector-style-split-primary", cx);
+        });
+        window.run_until_parked();
+        assert!(window.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(!window.update(|_, cx| inspector.read(cx).is_saving()));
+        assert_eq!(read_style(), source);
+        window.update(|_, cx| {
+            inspector.update(cx, |inspector, _| inspector.selected = Some("ink".to_owned()));
+        });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.click("semantic-inspector-style-split-primary", cx);

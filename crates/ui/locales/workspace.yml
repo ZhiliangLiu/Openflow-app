@@ -605,6 +605,12 @@ workspace.inspector.style_split.cue_hint:
 workspace.inspector.style_split.cue_too_long:
   en: 'Keep the cue within %{max} characters.'
   zh-CN: '短句不能超过 %{max} 个字符。'
+workspace.inspector.style_split.cue_required:
+  en: 'Enter a short style cue.'
+  zh-CN: '请输入风格短句。'
+workspace.inspector.style_split.selection_changed:
+  en: 'The Inspector selection changed. Close this dialog, select the style again, and retry.'
+  zh-CN: '检查器中的选择已变化。请关闭此对话框，重新选择该风格后再试。'
 workspace.inspector.style_split.bible_new:
   en: 'The full current description moves to a new variant. Style images stay on the base variant.'
   zh-CN: '当前的完整描述会移到新变体，风格图片仍留在基础变体。'
