@@ -25,12 +25,6 @@ const GENERATION_XML: &str = r#"<video-gen id="shot" name="街景">
 </video-gen>
 "#;
 
-const TEXT_GENERATION_XML: &str = r#"<text-gen id="talk" name="旁白">
-  <params model="text-preview" provider="studio" />
-  <prompt>@{linxiao} 推门。</prompt>
-</text-gen>
-"#;
-
 fn path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("workspace path")
 }
@@ -737,33 +731,6 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
         )
         .await;
     assert!(frame_video.is_err());
-}
-
-#[tokio::test]
-async fn text_generation_accepts_an_attachment_binding() {
-    let temp = tempfile::tempdir().expect("temp");
-    let (_app, handle) = common::start_app(&temp).await;
-    create_project(&handle, &temp).await;
-    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
-    write_bytes(
-        &handle,
-        "media/imports/portrait.png",
-        vec![0x89, b'P', b'N', b'G'],
-    )
-    .await;
-    write(&handle, "canvases/main/nodes/talk.xml", TEXT_GENERATION_XML).await;
-    refresh(&handle).await;
-    let talk = node_key("talk");
-
-    handle
-        .bind_semantic_generation_input(
-            SemanticInputBindingRequest::new(talk, "attachment", "linxiao"),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("attachment binding");
-    let text = read(&handle, "canvases/main/nodes/talk.xml").await;
-    assert!(text.contains("role=\"attachment\" target=\"linxiao\""));
 }
 
 #[tokio::test]

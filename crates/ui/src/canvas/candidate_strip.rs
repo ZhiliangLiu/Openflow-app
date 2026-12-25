@@ -143,65 +143,6 @@ pub fn now_milliseconds() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-pub fn preview_label(preview: &app::CandidateTakePreview) -> SharedString {
-    match preview {
-        app::CandidateTakePreview::Media {
-            media_type,
-            mime_type,
-            size_bytes,
-            width,
-            height,
-            duration_milliseconds,
-        } => {
-            let kind = match media_type {
-                app::MediaType::Image => t!("node.candidate.media.image"),
-                app::MediaType::Video => t!("node.candidate.media.video"),
-                app::MediaType::Audio => t!("node.candidate.media.audio"),
-                _ => t!("node.candidate.media.other"),
-            };
-            let dimensions = width.zip(*height).map(|(width, height)| {
-                t!(
-                    "node.candidate.dimensions",
-                    size = crate::format::dimensions(width, height)
-                )
-                .into_owned()
-            });
-            let length_label = duration_milliseconds.map(|milliseconds| {
-                let seconds = milliseconds / 1000;
-                let nanoseconds = ((milliseconds % 1000) * 1_000_000) as u32;
-                t!(
-                    "node.candidate.duration",
-                    length = crate::format::media_duration(std::time::Duration::new(
-                        seconds,
-                        nanoseconds
-                    ))
-                )
-                .into_owned()
-            });
-            let details = [
-                Some(mime_type.to_uppercase()),
-                dimensions,
-                length_label,
-                Some(crate::format::size(*size_bytes)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            SharedString::from(
-                t!(
-                    "node.candidate.preview",
-                    kind = kind.into_owned(),
-                    details = details
-                )
-                .into_owned(),
-            )
-        }
-        app::CandidateTakePreview::Text { excerpt, .. } => SharedString::from(excerpt.clone()),
-        _ => t!("node.candidate.media.other").into_owned().into(),
-    }
-}
-
 fn candidate_error_text(error: &app::AppError) -> SharedString {
     let code = error.code().as_str();
     if code.starts_with("project_model.") {
@@ -229,44 +170,34 @@ pub fn candidate_trash_days(take: &app::CandidateTake, now: i64) -> Option<i64> 
 }
 
 fn candidate_spec_label(preview: &app::CandidateTakePreview) -> SharedString {
-    match preview {
-        app::CandidateTakePreview::Media {
-            mime_type,
-            size_bytes,
-            width,
-            height,
-            duration_milliseconds,
-            ..
-        } => {
-            let format = mime_type
-                .rsplit('/')
-                .next()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(mime_type)
-                .to_uppercase();
-            let format = (!format.is_empty()).then_some(format);
-            let dimensions = width
-                .zip(*height)
-                .map(|(width, height)| crate::format::dimensions(width, height));
-            let length = duration_milliseconds.map(|milliseconds| {
-                let seconds = milliseconds / 1000;
-                let nanoseconds = ((milliseconds % 1000) * 1_000_000) as u32;
-                crate::format::media_duration(std::time::Duration::new(seconds, nanoseconds))
-            });
-            let parts = [
-                format,
-                dimensions,
-                length,
-                Some(crate::format::size(*size_bytes)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-            SharedString::from(parts.join(" · "))
-        }
-        _ => preview_label(preview),
-    }
+    let format = preview
+        .mime_type
+        .rsplit('/')
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&preview.mime_type)
+        .to_uppercase();
+    let format = (!format.is_empty()).then_some(format);
+    let dimensions = preview
+        .width
+        .zip(preview.height)
+        .map(|(width, height)| crate::format::dimensions(width, height));
+    let length = preview.duration_milliseconds.map(|milliseconds| {
+        let seconds = milliseconds / 1000;
+        let nanoseconds = ((milliseconds % 1000) * 1_000_000) as u32;
+        crate::format::media_duration(std::time::Duration::new(seconds, nanoseconds))
+    });
+    let parts = [
+        format,
+        dimensions,
+        length,
+        Some(crate::format::size(preview.size_bytes)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    SharedString::from(parts.join(" · "))
 }
 
 #[derive(Clone, Debug)]
@@ -293,18 +224,15 @@ fn candidate_asset_type(media_type: app::MediaType) -> app::AssetType {
 fn candidate_media_source(
     preview: &app::CandidateTakePreview,
     media_path: Option<&str>,
-) -> Option<CandidateMediaSource> {
-    let app::CandidateTakePreview::Media { media_type, .. } = preview else {
-        return None;
-    };
+) -> CandidateMediaSource {
     let source = media_path
         .and_then(|path| app::WorkspacePath::parse(path).ok())
         .map(MediaSource::ProjectFile)
         .unwrap_or(MediaSource::Placeholder(MediaState::Missing));
-    Some(CandidateMediaSource {
-        asset_type: candidate_asset_type(*media_type),
+    CandidateMediaSource {
+        asset_type: candidate_asset_type(preview.media_type),
         source,
-    })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -358,7 +286,7 @@ fn preview_media(
     label: SharedString,
     asset_type: app::AssetType,
 ) -> Option<PreviewImage> {
-    let media = candidate_media_source(preview, media_path)?;
+    let media = candidate_media_source(preview, media_path);
     if media.asset_type != asset_type || !media.is_previewable() {
         return None;
     }
@@ -455,7 +383,7 @@ fn preview_media_item(
     take: &app::CandidateTake,
     now: i64,
 ) -> Option<MediaItem> {
-    let media = candidate_media_source(take.preview(), take.media_path())?;
+    let media = candidate_media_source(take.preview(), take.media_path());
     if !media.is_previewable() {
         return None;
     }
@@ -566,8 +494,8 @@ fn candidate_thumbnail(
     theme: &AppTheme,
     previewable: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Option<AnyElement> {
-    let media = candidate_media_source(preview, media_path)?;
+) -> AnyElement {
+    let media = candidate_media_source(preview, media_path);
     let frame_id = ElementId::Name(format!("candidate-frame-{}-{take_id}", node.as_str()).into());
     let preview_id =
         ElementId::Name(format!("candidate-preview-{}-{take_id}", node.as_str()).into());
@@ -648,7 +576,7 @@ fn candidate_thumbnail(
     let on_click = Rc::new(on_click);
     let click_handler = on_click.clone();
     let key_click_handler = on_click;
-    let trigger = div()
+    div()
         .id(preview_id)
         .test_support()
         .relative()
@@ -676,8 +604,8 @@ fn candidate_thumbnail(
                 .tooltip(move |window, cx| Tooltip::new(tooltip_copy.clone()).build(window, cx))
         })
         .child(frame)
-        .when_some(play_overlay, |trigger, overlay| trigger.child(overlay));
-    Some(trigger.into_any_element())
+        .when_some(play_overlay, |trigger, overlay| trigger.child(overlay))
+        .into_any_element()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1414,9 +1342,7 @@ impl CandidateStrip {
         let Some(take) = self.candidates.get(index).cloned() else {
             return;
         };
-        let Some(media) = candidate_media_source(take.preview(), take.media_path()) else {
-            return;
-        };
+        let media = candidate_media_source(take.preview(), take.media_path());
         let handle = self.app_state.read(cx).handle().clone();
         let now = now_milliseconds();
         let result = if media.asset_type == app::AssetType::Image {
@@ -1680,7 +1606,7 @@ impl CandidateStrip {
         take: &app::CandidateTake,
         recommended: Option<RecommendedEntityTarget>,
         saves_to_entity: bool,
-        preview_enabled: Option<bool>,
+        preview_enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -1856,28 +1782,26 @@ impl CandidateStrip {
                     )
                 })
             })
-            .when_some(preview_enabled, |row, enabled| {
-                let label = if enabled {
+            .child({
+                let label = if preview_enabled {
                     t!("node.candidate.preview_media").into_owned()
                 } else {
                     t!("media.frame.missing").into_owned()
                 };
-                row.child(
-                    IconButton::new(
-                        ElementId::Name(
-                            format!("candidate-preview-button-{node_str}-{take_id}").into(),
-                        ),
-                        concept(Concept::Preview),
-                        label,
-                    )
-                    .variant(IconButtonVariant::Outline)
-                    .with_size(ComponentSize::Small)
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.preview_clicked(index, window, cx);
-                    })),
+                IconButton::new(
+                    ElementId::Name(
+                        format!("candidate-preview-button-{node_str}-{take_id}").into(),
+                    ),
+                    concept(Concept::Preview),
+                    label,
                 )
+                .variant(IconButtonVariant::Outline)
+                .with_size(ComponentSize::Small)
+                .disabled(!preview_enabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.preview_clicked(index, window, cx);
+                }))
             })
             .child({
                 let departing = self.departing.contains(take.id());
@@ -2053,137 +1977,89 @@ impl Render for CandidateStrip {
                     .map(|preview| {
                         candidate_video_thumbnail(self.extraction.read(cx), &preview.item)
                     });
-                let card_body = if let Some(media) = media {
-                    let previewable = media.is_previewable();
-                    let spec_label = candidate_spec_label(take.preview());
-                    let thumbnail_on_click = cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.preview_clicked(index, window, cx);
-                    });
-                    let has_metadata = cost.is_some() || days.is_some() || adopted;
-                    let thumbnail = candidate_thumbnail(
-                        &self.node,
-                        take.id(),
-                        take.preview(),
-                        take.media_path(),
-                        presentation,
-                        video,
-                        thumbnail_size,
-                        &theme,
-                        previewable,
-                        thumbnail_on_click,
-                    );
-                    if compact {
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .when_some(thumbnail, |row, thumbnail| {
-                                row.child(
-                                    div()
-                                        .w(thumbnail_size.width)
-                                        .flex_shrink_0()
-                                        .child(thumbnail),
+                let previewable = media.is_previewable();
+                let spec_label = candidate_spec_label(take.preview());
+                let thumbnail_on_click = cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.preview_clicked(index, window, cx);
+                });
+                let has_metadata = cost.is_some() || days.is_some() || adopted;
+                let thumbnail = candidate_thumbnail(
+                    &self.node,
+                    take.id(),
+                    take.preview(),
+                    take.media_path(),
+                    presentation,
+                    video,
+                    thumbnail_size,
+                    &theme,
+                    previewable,
+                    thumbnail_on_click,
+                );
+                let card_body = if compact {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            div()
+                                .w(thumbnail_size.width)
+                                .flex_shrink_0()
+                                .child(thumbnail),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(theme.style.space.control_gap * 0.5)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(theme.style.space.control_gap * 0.5)
+                                        .child(
+                                            typography(
+                                                div().min_w_0().truncate(),
+                                                TypographyRole::Body,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .child(spec_label),
+                                        )
+                                        .child(
+                                            typography(
+                                                div().flex_shrink_0(),
+                                                TypographyRole::Caption,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(time),
+                                        )
+                                        .when(has_metadata, |row| {
+                                            row.child(candidate_metadata(
+                                                cost, days, adopted, &theme, cx,
+                                            ))
+                                        }),
                                 )
-                            })
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(theme.style.space.control_gap * 0.5)
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(theme.style.space.control_gap * 0.5)
-                                            .child(
-                                                typography(
-                                                    div().min_w_0().truncate(),
-                                                    TypographyRole::Body,
-                                                    ComponentSize::Small,
-                                                    cx,
-                                                )
-                                                .child(spec_label),
-                                            )
-                                            .child(
-                                                typography(
-                                                    div().flex_shrink_0(),
-                                                    TypographyRole::Caption,
-                                                    ComponentSize::Small,
-                                                    cx,
-                                                )
-                                                .text_color(theme.colors.text.muted)
-                                                .child(time),
-                                            )
-                                            .when(has_metadata, |row| {
-                                                row.child(candidate_metadata(
-                                                    cost, days, adopted, &theme, cx,
-                                                ))
-                                            }),
-                                    )
-                                    .child(self.candidate_action_bar(
-                                        index,
-                                        take,
-                                        recommended.clone(),
-                                        saves_to_entity,
-                                        Some(previewable),
-                                        cx,
-                                    )),
-                            )
-                    } else {
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(theme.style.space.control_gap)
-                            .when_some(thumbnail, |card, thumbnail| card.child(thumbnail))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(theme.style.space.control_gap)
-                                    .child(
-                                        typography(
-                                            div().flex_1().min_w_0().truncate(),
-                                            TypographyRole::Body,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .child(spec_label),
-                                    )
-                                    .child(
-                                        typography(
-                                            div().flex_shrink_0(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(time),
-                                    ),
-                            )
-                            .when(has_metadata, |card| {
-                                card.child(candidate_metadata(cost, days, adopted, &theme, cx))
-                            })
-                            .child(self.candidate_action_bar(
-                                index,
-                                take,
-                                recommended.clone(),
-                                saves_to_entity,
-                                Some(previewable),
-                                cx,
-                            ))
-                    }
+                                .child(self.candidate_action_bar(
+                                    index,
+                                    take,
+                                    recommended.clone(),
+                                    saves_to_entity,
+                                    previewable,
+                                    cx,
+                                )),
+                        )
                 } else {
-                    let preview = preview_label(take.preview());
                     v_flex()
                         .w_full()
                         .min_w_0()
                         .gap(theme.style.space.control_gap)
+                        .child(thumbnail)
                         .child(
                             h_flex()
                                 .w_full()
@@ -2198,11 +2074,11 @@ impl Render for CandidateStrip {
                                         ComponentSize::Small,
                                         cx,
                                     )
-                                    .child(preview),
+                                    .child(spec_label),
                                 )
                                 .child(
                                     typography(
-                                        div(),
+                                        div().flex_shrink_0(),
                                         TypographyRole::Caption,
                                         ComponentSize::Small,
                                         cx,
@@ -2211,23 +2087,17 @@ impl Render for CandidateStrip {
                                     .child(time),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap(theme.style.space.control_gap)
-                                .child(candidate_metadata(cost, days, adopted, &theme, cx))
-                                .child(self.candidate_action_bar(
-                                    index,
-                                    take,
-                                    recommended.clone(),
-                                    saves_to_entity,
-                                    None,
-                                    cx,
-                                )),
-                        )
+                        .when(has_metadata, |card| {
+                            card.child(candidate_metadata(cost, days, adopted, &theme, cx))
+                        })
+                        .child(self.candidate_action_bar(
+                            index,
+                            take,
+                            recommended.clone(),
+                            saves_to_entity,
+                            previewable,
+                            cx,
+                        ))
                 };
                 let selected = index == selected_index;
                 Surface::new()
@@ -2549,11 +2419,12 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
+    use app::test_support::{ScriptedMediaProvider, TestAppHarness};
     use app::{
-        CandidateTakeId, CandidateTakePreview, CreativeDefaults, FinishReason, MediaType,
-        ModelConfig, NewSemanticProject, ProjectId, Protocol, ProviderConfig, SymbolId,
-        TaskId, TextProviderChange, TrashQuery, WorkspacePath,
+        CandidateTakeId, CandidateTakePreview, CreativeDefaults, GeneratedMedia, ImageRequest,
+        MediaRequest, MediaSelection, MediaType, NewSemanticProject, ProjectId,
+        ProviderDescriptor, ProviderModel, ProviderModelType, SymbolId, TaskId, TrashQuery,
+        WorkspacePath,
     };
     use gpui_kit::component::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -2567,10 +2438,10 @@ mod tests {
     use crate::design::toast::ToastLayer;
     use crate::state::AppState;
 
-    const TEXT_NODE_XML: &str = r#"<text-gen id="line" name="Line">
-  <params provider="local-test" model="test-model" />
-  <prompt>write a line</prompt>
-</text-gen>
+    const IMAGE_NODE_XML: &str = r#"<image-gen id="line" name="Line">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a line</prompt>
+</image-gen>
 "#;
 
     fn install_test_theme(cx: &mut TestAppContext) {
@@ -2642,34 +2513,24 @@ mod tests {
         let runtime = start_generation_runtime();
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         let handle = harness.handle();
-        let provider = Arc::new(ScriptedTextProvider::new());
-        provider.push_step(ScriptedTextStep::events(vec![
-            TextEvent::TextDelta {
-                block_id: "block-1".to_owned(),
-                text: "the written line".to_owned(),
-            },
-            TextEvent::Finished {
-                reason: FinishReason::Stop,
-            },
-        ]));
-        harness.install_text_provider(provider);
-        let settings = runtime.block_on(handle.settings()).expect("settings");
-        let config = ProviderConfig::new(
-            "local-test",
-            "https://example.com/v1".parse().expect("url"),
-            Protocol::OpenAiCompletions,
-        )
-        .with_label("Local Test")
-        .with_models(vec![ModelConfig::new("test-model", "Test Model")]);
-        runtime
-            .block_on(handle.apply_text_provider_settings(
-                settings.revision().clone(),
-                TextProviderChange::Upsert {
-                    config,
-                    api_key: Some("test-key".to_owned()),
-                },
-            ))
-            .expect("text provider settings");
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "image-preview",
+            "Image Preview",
+            ProviderModelType::Image,
+        )];
+        let provider = Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_empty_schema("image-preview", MediaType::Image),
+        );
+        provider.push_generation(Ok(vec![GeneratedMedia::new(
+            0,
+            MediaType::Image,
+            app::MediaSource::Bytes(b"scripted-image".to_vec()),
+            "image/png",
+        )]));
+        harness.install_media_provider(provider);
         let directory = tempfile::tempdir().expect("project directory");
         runtime
             .block_on(handle.create_semantic_project(
@@ -2680,7 +2541,7 @@ mod tests {
         let node_path =
             WorkspacePath::parse("canvases/main/nodes/line.xml").expect("node path");
         runtime
-            .block_on(handle.write_project_file(&node_path, TEXT_NODE_XML, None))
+            .block_on(handle.write_project_file(&node_path, IMAGE_NODE_XML, None))
             .expect("node written");
         runtime
             .block_on(handle.refresh_semantic_snapshot())
@@ -2690,12 +2551,13 @@ mod tests {
             SymbolId::parse("line").expect("node"),
         );
         let takes = runtime
-            .block_on(handle.semantic_generation_execute_text_for_test(
+            .block_on(handle.semantic_generation_execute_media_for_test(
                 node.clone(),
                 TaskId::new(),
-                "write a line".to_owned(),
-                "local-test".to_owned(),
-                "test-model".to_owned(),
+                MediaRequest::Image(ImageRequest::new(
+                    MediaSelection::new("studio", "image-preview"),
+                    "paint a line",
+                )),
             ))
             .expect("candidate takes");
         assert_eq!(takes.len(), 1);
@@ -2769,7 +2631,7 @@ mod tests {
             CandidateTakeId::new(TaskId::new(), 0),
             ProjectId::new(),
             node,
-            CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            CandidateTakePreview::new(MediaType::Image, "image/png", 2048),
             0,
         )
         .with_adopted(true);
@@ -2811,36 +2673,32 @@ mod tests {
                 .extraction
                 .as_ref()
                 .map(|(extraction, item)| candidate_video_thumbnail(extraction.read(cx), item));
-            div().size(px(320.)).when_some(
-                candidate_thumbnail(
-                    &self.node,
-                    &self.take_id,
-                    &self.preview,
-                    self.media_path.as_deref(),
-                    None,
-                    video,
-                    frame_size,
-                    &theme,
-                    true,
-                    |_, _, _| {},
-                ),
-                |root, thumbnail| root.child(thumbnail),
-            )
+            div().size(px(320.)).child(candidate_thumbnail(
+                &self.node,
+                &self.take_id,
+                &self.preview,
+                self.media_path.as_deref(),
+                None,
+                video,
+                frame_size,
+                &theme,
+                true,
+                |_, _, _| {},
+            ))
         }
     }
 
     #[gpui_kit::test]
-    fn image_candidate_renders_thumbnail_and_preview_trigger_while_text_has_no_image_frame(
+    fn image_candidate_renders_thumbnail_and_preview_trigger(
         cx: &mut TestAppContext,
     ) {
         install_test_theme(cx);
         let node = SymbolId::parse("shot").expect("node");
-        let task = TaskId::new();
-        let image_take = CandidateTakeId::new(task.clone(), 0);
+        let image_take = CandidateTakeId::new(TaskId::new(), 0);
         let (_, image_window) = cx.add_window_view(|_, _| ThumbnailHost {
             node: node.clone(),
             take_id: image_take.clone(),
-            preview: CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            preview: CandidateTakePreview::new(MediaType::Image, "image/png", 2048),
             media_path: Some("media/outputs/frame.png".to_owned()),
             extraction: None,
         });
@@ -2856,25 +2714,6 @@ mod tests {
             assert_eq!(trigger.role(), Some(Role::Button));
             assert!(trigger.bounds().size.width > px(0.));
             assert!(trigger.bounds().size.height > px(0.));
-        });
-
-        let text_take = CandidateTakeId::new(task, 1);
-        let (_, text_window) = cx.add_window_view(|_, _| ThumbnailHost {
-            node: node.clone(),
-            take_id: text_take.clone(),
-            preview: CandidateTakePreview::text(12, "a short excerpt"),
-            media_path: None,
-            extraction: None,
-        });
-        text_window.update(|window, cx| {
-            window.activate_window();
-            window.render_frame(cx);
-        });
-        text_window.run_until_parked();
-        text_window.update(|window, cx| {
-            window.render_frame(cx);
-            let preview_id = format!("candidate-preview-{}-{}", node.as_str(), text_take);
-            assert!(window.try_find(preview_id).is_none());
         });
     }
 
@@ -2913,7 +2752,7 @@ mod tests {
         let (_, window) = cx.add_window_view(|_, _| ThumbnailHost {
             node: node.clone(),
             take_id: take_id.clone(),
-            preview: CandidateTakePreview::media(MediaType::Video, "video/mp4", 2048),
+            preview: CandidateTakePreview::new(MediaType::Video, "video/mp4", 2048),
             media_path: Some("media/outputs/clip.mp4".to_owned()),
             extraction: Some((extraction.clone(), video_item.clone())),
         });
@@ -2995,7 +2834,7 @@ mod tests {
         let (_, failed_window) = cx.add_window_view(|_, _| ThumbnailHost {
             node: node.clone(),
             take_id: failed_take.clone(),
-            preview: CandidateTakePreview::media(MediaType::Video, "video/mp4", 2048),
+            preview: CandidateTakePreview::new(MediaType::Video, "video/mp4", 2048),
             media_path: Some("media/outputs/failed.mp4".to_owned()),
             extraction: Some((extraction.clone(), failed_item.clone())),
         });
@@ -3045,7 +2884,7 @@ mod tests {
             CandidateTakeId::new(task.clone(), 0),
             project.clone(),
             node.clone(),
-            CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            CandidateTakePreview::new(MediaType::Image, "image/png", 2048),
             0,
         )
         .with_media_path(".openflow/trash/files/trash-id/shot.png")
@@ -3058,7 +2897,7 @@ mod tests {
             CandidateTakeId::new(task, 1),
             project,
             node,
-            CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            CandidateTakePreview::new(MediaType::Image, "image/png", 2048),
             0,
         )
         .with_media_path("media/outputs/shot-0123456789ab.png")
@@ -3067,8 +2906,7 @@ mod tests {
         assert!(adopted_take.is_adopted());
         assert_eq!(adopted_take.trash_expires_at_milliseconds(), None);
         assert_eq!(candidate_trash_days(&adopted_take, now), None);
-        let media = candidate_media_source(adopted_take.preview(), adopted_take.media_path())
-            .expect("adopted media source");
+        let media = candidate_media_source(adopted_take.preview(), adopted_take.media_path());
         assert_eq!(media.asset_type, app::AssetType::Image);
         match media.source {
             MediaSource::ProjectFile(path) => {
@@ -3104,9 +2942,8 @@ mod tests {
 
     #[test]
     fn candidate_media_source_maps_types_and_falls_back_to_missing_placeholder() {
-        let image = CandidateTakePreview::media(MediaType::Image, "image/png", 1024);
-        let mapped =
-            candidate_media_source(&image, Some("media/outputs/frame.png")).expect("image source");
+        let image = CandidateTakePreview::new(MediaType::Image, "image/png", 1024);
+        let mapped = candidate_media_source(&image, Some("media/outputs/frame.png"));
         assert_eq!(mapped.asset_type, app::AssetType::Image);
         match mapped.source {
             MediaSource::ProjectFile(path) => assert_eq!(path.as_str(), "media/outputs/frame.png"),
@@ -3116,35 +2953,31 @@ mod tests {
             (MediaType::Video, app::AssetType::Video),
             (MediaType::Audio, app::AssetType::Audio),
         ] {
-            let preview = CandidateTakePreview::media(media_type, "application/octet-stream", 10);
-            let mapped = candidate_media_source(&preview, Some("media/outputs/clip.bin"))
-                .expect("media source");
+            let preview = CandidateTakePreview::new(media_type, "application/octet-stream", 10);
+            let mapped = candidate_media_source(&preview, Some("media/outputs/clip.bin"));
             assert_eq!(mapped.asset_type, expected);
             assert!(mapped.is_previewable());
         }
-        let missing = candidate_media_source(&image, None).expect("missing source");
+        let missing = candidate_media_source(&image, None);
         assert_eq!(
             missing.source,
             MediaSource::Placeholder(MediaState::Missing)
         );
         assert!(!missing.is_previewable());
-        let invalid =
-            candidate_media_source(&image, Some("../outside.png")).expect("invalid path source");
+        let invalid = candidate_media_source(&image, Some("../outside.png"));
         assert_eq!(
             invalid.source,
             MediaSource::Placeholder(MediaState::Missing)
         );
         assert!(!invalid.is_previewable());
-        let text = CandidateTakePreview::text(12, "a short excerpt");
-        assert!(candidate_media_source(&text, Some("media/outputs/frame.png")).is_none());
     }
 
     #[test]
     fn preview_items_and_compare_pairs_handle_mixed_candidates() {
         let node = SymbolId::parse("shot").expect("node");
         let task = TaskId::new();
-        let image_preview = CandidateTakePreview::media(MediaType::Image, "image/png", 2048);
-        let text_preview = CandidateTakePreview::text(12, "a short excerpt");
+        let image_preview = CandidateTakePreview::new(MediaType::Image, "image/png", 2048);
+        let audio_preview = CandidateTakePreview::new(MediaType::Audio, "audio/wav", 4096);
         let make = |index: usize, preview: &CandidateTakePreview, path: Option<&str>| {
             preview_image(
                 &node,
@@ -3175,7 +3008,7 @@ mod tests {
         assert_eq!(target.item_id, single[0].item.id().clone());
 
         let mixed = vec![
-            make(0, &text_preview, None),
+            make(0, &audio_preview, Some("media/outputs/sound.wav")),
             make(1, &image_preview, Some("media/outputs/one.png")),
             make(2, &image_preview, None),
             make(3, &image_preview, Some("../outside.png")),
@@ -3205,8 +3038,7 @@ mod tests {
         assert_eq!(target.index, 1);
         assert_eq!(target.item_id, target.items[1].id().clone());
 
-        let video_preview = CandidateTakePreview::media(MediaType::Video, "video/mp4", 4096);
-        let audio_preview = CandidateTakePreview::media(MediaType::Audio, "audio/wav", 4096);
+        let video_preview = CandidateTakePreview::new(MediaType::Video, "video/mp4", 4096);
         let project = ProjectId::new();
         let node_key = app::NodeKey::global(node.clone());
         let take = |index: usize, preview: &CandidateTakePreview, path: &str| {
@@ -3305,7 +3137,7 @@ mod tests {
 
     #[test]
     fn media_card_spec_label_is_concise() {
-        let preview = CandidateTakePreview::media(MediaType::Image, "image/png", 1_700_000);
+        let preview = CandidateTakePreview::new(MediaType::Image, "image/png", 1_700_000);
         let label = candidate_spec_label(&preview).to_string();
         assert!(label.starts_with("PNG · "), "{label}");
         assert!(!label.contains("Image"), "{label}");

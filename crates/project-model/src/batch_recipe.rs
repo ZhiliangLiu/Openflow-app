@@ -76,7 +76,6 @@ pub fn inherited_generation_model<'a>(
         return None;
     }
     let task = match row.generation_kind()? {
-        GenerationKind::Text => ModelTask::Text,
         GenerationKind::Image => ModelTask::Image,
         GenerationKind::Video => ModelTask::Video,
         GenerationKind::Audio => ModelTask::Audio,
@@ -149,7 +148,6 @@ fn update_resolved_target(
     update_optional_text(hasher, resolved.summary());
     update_optional_text(hasher, resolved.description());
     update_optional_text(hasher, resolved.anchor_en());
-    update_optional_text(hasher, resolved.output_text());
     update_media(hasher, snapshot, resolved.media());
     update_media(hasher, snapshot, resolved.audio_media());
     update_marker_time(hasher, resolved.marker_time());

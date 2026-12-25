@@ -21,8 +21,8 @@ file_tree.skill.protocol_gen_node:
   en: "Generation node XML protocol"
   zh-CN: "生成节点 XML 协议"
 file_tree.skill.protocol_gen_node.description:
-  en: "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers."
-  zh-CN: "canvases/<canvas>/nodes/<id>.xml 与 Inspector 临时节点的 Openflow V3 生成节点 XML 架构：text-gen、image-gen、video-gen、audio-gen、参数、输入、提示词与标记。"
+  en: "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: image-gen, video-gen, audio-gen, params, inputs, prompt, and markers."
+  zh-CN: "canvases/<canvas>/nodes/<id>.xml 与 Inspector 临时节点的 Openflow V3 生成节点 XML 架构：image-gen、video-gen、audio-gen、参数、输入、提示词与标记。"
 file_tree.skill.protocol_doc:
   en: "Document Markdown protocol"
   zh-CN: "文档 Markdown 协议"

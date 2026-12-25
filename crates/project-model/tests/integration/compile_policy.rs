@@ -4,7 +4,7 @@ use project_model::{
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
     ModelSchema, NodeState, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
-    STYLE_DEFAULT_MAX_CHARS, SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile,
+    STYLE_DEFAULT_MAX_CHARS, SourceFile, SymbolId, SymbolScope, Target, compile,
     compile_for_preview, compile_prompt_for_preview, complete,
     definition, hover, parse_source, parse_source_in_scope, plan_reference_repair, plan_rename, plan_run,
     reference_effect, resolve, update_snapshot,
@@ -29,14 +29,13 @@ fn target(value: &str) -> Target {
 
 fn describe(resolved: &ResolvedTarget) -> String {
     format!(
-        "address={} category={} name={} path={} summary={:?} description={:?} output={:?} media={:?} marker={:?}",
+        "address={} category={} name={} path={} summary={:?} description={:?} media={:?} marker={:?}",
         resolved.address(),
         resolved.category().as_str(),
         resolved.display_name(),
         resolved.display_path(),
         resolved.summary(),
         resolved.description(),
-        resolved.output_text(),
         resolved
             .media()
             .map(|media| (media.path().to_owned(), media.media_type())),
@@ -230,14 +229,6 @@ fn image_node_xml() -> &'static str {
 "#
 }
 
-fn script_node_xml() -> &'static str {
-    r#"<text-gen id="script01" name="分镜文案">
-  <params provider="studio" model="script-preview" doc-glossary="true" vision="true" />
-  <prompt>按 @{script} 写出镜头说明。</prompt>
-</text-gen>
-"#
-}
-
 fn audio_node_xml() -> &'static str {
     r#"<audio-gen id="voice01" name="旁白">
   <params provider="studio" model="voice-preview" mode="tts" />
@@ -260,7 +251,6 @@ fn standard_project() -> SemanticSnapshot {
     update = update.with_file(file_delta("canvases/main/nodes/shot01.xml", node_xml()));
     update = update.with_file(file_delta("canvases/main/nodes/shot02.xml", image_node_xml()));
     update = update.with_file(file_delta("canvases/main/nodes/voice01.xml", audio_node_xml()));
-    update = update.with_file(file_delta("canvases/main/nodes/script01.xml", script_node_xml()));
     update = update.with_file(file_delta(
         "canvases/main/results/shot02.json",
         r#"{"version":2,"node":"shot02","src":"media/outputs/shot02-1.png"}"#,
@@ -487,20 +477,11 @@ fn audio_schema(mode: project_model::AudioMode) -> ModelSchema {
         )
 }
 
-fn text_schema(vision: bool) -> ModelSchema {
-    ModelSchema::new("studio", "script-preview")
-        .with_capacity(2, 0, 0)
-        .with_vision(vision)
-        .with_role(InputRole::ReferenceImage)
-        .with_parameter("language", ParameterRule::new(ParameterValueType::Text))
-}
-
 fn compiled_prompt_text(plan: &CompilePlan) -> String {
     plan.prompt()
         .iter()
         .map(|part| match part {
             PromptPart::Text(text) => text.clone(),
-            PromptPart::Language(language) => language.clone(),
             PromptPart::Slot(index) => format!("{{slot:{index}}}"),
             _ => String::new(),
         })
@@ -537,7 +518,6 @@ fn plan_text(result: &CompileResult) -> String {
                 .map(|part| match part {
                     PromptPart::Text(text) => text.clone(),
                     PromptPart::Slot(index) => format!("[slot {index}]"),
-                    PromptPart::Language(language) => format!("[language {language}]"),
                     _ => String::new(),
                 })
                 .collect::<Vec<_>>()
@@ -614,12 +594,6 @@ fn compile_policy_covers_entities_consumers_and_fallbacks() {
             audio_schema(project_model::AudioMode::Tts),
         ),
         (
-            "character text",
-            "@{linxiao}",
-            Consumer::TextPrompt(TextPromptPolicy::new().with_vision(true)),
-            text_schema(true),
-        ),
-        (
             "location image",
             "@{inn}",
             Consumer::ImagePrompt,
@@ -638,10 +612,10 @@ fn compile_policy_covers_entities_consumers_and_fallbacks() {
             audio_schema(project_model::AudioMode::Tts),
         ),
         (
-            "section text",
+            "section image",
             "@{script/s02}",
-            Consumer::TextPrompt(TextPromptPolicy::new()),
-            text_schema(false),
+            Consumer::ImagePrompt,
+            image_schema(),
         ),
         (
             "marker video",
@@ -739,17 +713,10 @@ fn compile_plans_inherit_defaults_and_validate_the_schema() {
         &audio_schema(project_model::AudioMode::Tts),
         &MediaFacts::new(),
     );
-    let text = compile(
-        &snapshot,
-        &symbol("script01"),
-        &text_schema(true),
-        &MediaFacts::new(),
-    );
     for (label, result) in [
         ("image", image),
         ("video", video),
         ("audio", audio),
-        ("text", text),
     ] {
         println!("{label}: {}", plan_text(&result));
     }
@@ -774,13 +741,6 @@ fn compile_plans_inherit_defaults_and_validate_the_schema() {
         &MediaFacts::new(),
     );
     assert!(matches!(audio, CompileResult::Ready(_)));
-    let text = compile(
-        &snapshot,
-        &symbol("script01"),
-        &text_schema(true),
-        &MediaFacts::new(),
-    );
-    assert!(matches!(text, CompileResult::Ready(_)));
 }
 
 #[test]
@@ -840,52 +800,6 @@ fn compile_pends_on_missing_media_facts_and_binds_frames_once_known() {
     );
     let ready = compile(&snapshot, &symbol("cut"), &video_schema(), &facts);
     assert!(matches!(ready, CompileResult::Ready(_)));
-}
-
-#[test]
-fn text_prompts_bind_images_only_when_vision_is_enabled() {
-    let plain = r#"<text-gen id="plain" name="无图">
-  <params provider="studio" model="script-preview" />
-  <prompt>@{linxiao} 站在门口。</prompt>
-</text-gen>
-"#;
-    let explicit = r#"<text-gen id="explicit" name="显式图">
-  <params provider="studio" model="script-preview" />
-  <prompt>@{linxiao/default/front#image} 作为参考。</prompt>
-</text-gen>
-"#;
-    let vision = r#"<text-gen id="vision" name="有图">
-  <params provider="studio" model="script-preview" vision="true" />
-  <prompt>@{linxiao} 站在门口。</prompt>
-</text-gen>
-"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(file_delta("canvases/main/nodes/plain.xml", plain))
-        .with_file(file_delta("canvases/main/nodes/vision.xml", vision))
-        .with_file(file_delta("canvases/main/nodes/explicit.xml", explicit));
-    let snapshot = update_snapshot(None, update);
-    let without_vision = compile(
-        &snapshot,
-        &symbol("plain"),
-        &text_schema(false),
-        &MediaFacts::new(),
-    );
-    assert!(plan_text(&without_vision).contains("slots= params="));
-    let with_vision = compile(
-        &snapshot,
-        &symbol("vision"),
-        &text_schema(true),
-        &MediaFacts::new(),
-    );
-    assert!(plan_text(&with_vision).contains("reference-image"));
-    let explicit_image = compile(
-        &snapshot,
-        &symbol("explicit"),
-        &text_schema(false),
-        &MediaFacts::new(),
-    );
-    assert!(!plan_text(&explicit_image).contains("reference-image"));
 }
 
 #[test]
@@ -1081,7 +995,6 @@ fn compiled_plans_snapshot_the_policy() {
             "voice01",
             audio_schema(project_model::AudioMode::Tts),
         ),
-        ("text", "script01", text_schema(true)),
     ] {
         output.push_str(label);
         output.push_str(": ");
@@ -1096,13 +1009,6 @@ fn compiled_plans_snapshot_the_policy() {
     insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("compiled_plans", output);
     });
-    let text = plan_text(&compile(
-        &snapshot,
-        &symbol("script01"),
-        &text_schema(true),
-        &facts,
-    ));
-    assert!(text.contains("老年: 须发花白"));
 }
 
 #[test]
@@ -1478,17 +1384,6 @@ fn character_owned_location_and_prop_names_stay_out_of_visual_prompts() {
         assert_eq!(warning.severity(), Severity::Warning);
         assert_eq!(warning.range(), &("看".len()..prompt.len()));
     }
-    let location = resolve(&snapshot, &target("@{bedroom}")).expect("the location resolves");
-    let effect = reference_effect(
-        &location,
-        &target("@{bedroom}"),
-        Consumer::TextPrompt(TextPromptPolicy::new()),
-        &text_schema(false),
-    );
-    assert!(effect.fragments().iter().any(|fragment| matches!(
-        fragment,
-        project_model::EffectFragment::Text(text) if text == "林霄的卧室: 木床靠窗。"
-    )));
 }
 
 #[test]
@@ -1852,27 +1747,6 @@ fn ordered_image_slots_put_frames_before_references() {
 }
 
 #[test]
-fn text_prompt_bare_character_keeps_name() {
-    let node = r#"<text-gen id="writer" name="Writer">
-  <params provider="studio" model="script-preview" />
-  <prompt>@{linxiao}</prompt>
-</text-gen>
-"#;
-    let snapshot = update_snapshot(
-        None,
-        SemanticUpdate::new()
-            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("canvases/main/nodes/writer.xml", node)),
-    );
-    let plan = ready_plan(&snapshot, "writer", &text_schema(false), &MediaFacts::new());
-    assert!(plan.slots().is_empty());
-    assert_eq!(compiled_prompt_text(&plan), "林霄: 黑发微乱，穿青色布衣。");
-    assert!(plan.diagnostics().iter().all(|diagnostic| {
-        diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME
-    }));
-}
-
-#[test]
 fn character_name_selector_warns_outside_dialogue_in_video_prompts() {
     let node = r#"<video-gen id="clip" name="Clip">
   <params provider="studio" model="video-preview" duration="4" />
@@ -2101,7 +1975,7 @@ fn preview_binds_pending_upstream_slots_while_execution_reports_them() {
             .iter()
             .all(|part| match part {
                 PromptPart::Text(text) => !text.contains("苏白 阳墓村时期 面部主视图"),
-                PromptPart::Slot(_) | PromptPart::Language(_) => true,
+                PromptPart::Slot(_) => true,
                 _ => true,
             })
     );
@@ -2151,7 +2025,7 @@ fn preview_binds_pending_upstream_slots_while_execution_reports_them() {
             .iter()
             .all(|part| match part {
                 PromptPart::Text(text) => !text.contains("苏白 阳墓村时期 面部主视图"),
-                PromptPart::Slot(_) | PromptPart::Language(_) => true,
+                PromptPart::Slot(_) => true,
                 _ => true,
             })
     );
@@ -2551,34 +2425,6 @@ fn entity_names_and_aliases_are_not_scanned_but_descriptions_are() {
     );
     let references = snapshot.references(&target("inn"));
     assert_eq!(references.len(), 2);
-}
-
-#[test]
-fn bare_text_nodes_expand_the_adopted_output() {
-    let writer = r#"<text-gen id="writer" name="写手">
-  <params provider="studio" model="script-preview" />
-  <prompt>写一段</prompt>
-</text-gen>
-"#;
-    let image = r#"<image-gen id="cover" name="封面">
-  <params provider="studio" model="image-preview" />
-  <prompt>@{writer} 的画面</prompt>
-</image-gen>
-"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/writer.xml", writer))
-        .with_file(file_delta("canvases/main/nodes/cover.xml", image))
-        .with_file(file_delta("canvases/main/results/writer.md", "已经采纳的正文"));
-    let snapshot = update_snapshot(None, update);
-    let plan = compile(
-        &snapshot,
-        &symbol("cover"),
-        &image_schema(),
-        &MediaFacts::new(),
-    );
-    let text = plan_text(&plan);
-    assert!(text.contains("已经采纳的正文"), "{text}");
-    assert!(!text.contains("写手 的画面"), "{text}");
 }
 
 #[test]
@@ -3137,39 +2983,6 @@ fn document_aliases_and_section_alias_targets_are_validated() {
         "invalid_markdown".to_owned(),
         Some("section_aliases".to_owned())
     )));
-}
-
-#[test]
-fn system_context_inputs_inject_text_before_the_prompt() {
-    let node = r#"<text-gen id="context" name="上下文">
-  <params provider="studio" model="script-preview" />
-  <inputs>
-    <ref role="system-context" target="script/s02" />
-  </inputs>
-  <prompt>继续写</prompt>
-</text-gen>
-"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(document_delta(
-            "docs/script.md",
-            script_markdown(),
-            script_view(),
-        ))
-        .with_file(file_delta("canvases/main/nodes/context.xml", node));
-    let snapshot = update_snapshot(None, update);
-    let plan = compile(
-        &snapshot,
-        &symbol("context"),
-        &text_schema(false),
-        &MediaFacts::new(),
-    );
-    let text = plan_text(&plan);
-    let context = text
-        .find("老年 循声回头。")
-        .expect("the context is injected");
-    let prompt = text.find("继续写").expect("the prompt is kept");
-    assert!(context < prompt, "{text}");
 }
 
 #[test]
@@ -3734,18 +3547,21 @@ fn run_plans_reject_owner_conflicts_and_duplicate_ids() {
     assert_eq!(snapshot.node_state(&symbol("a")), Some(NodeState::Invalid));
     assert_eq!(snapshot.node_state(&symbol("b")), Some(NodeState::Invalid));
     assert!(plan_run(&snapshot, &[symbol("a")]).is_err());
-    let both_kinds = r#"<video-gen id="both" name="双份">
+    let both_records = r#"<video-gen id="both" name="双份">
   <params provider="studio" model="video-preview" duration="5" />
   <prompt>双份</prompt>
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/both.xml", both_kinds))
+        .with_file(file_delta("canvases/main/nodes/both.xml", both_records))
         .with_file(file_delta(
             "canvases/main/results/both.json",
             r#"{"version":2,"node":"both","src":"media/outputs/both.mp4"}"#,
         ))
-        .with_file(file_delta("canvases/main/results/both.md", "text output"));
+        .with_file(file_delta(
+            "canvases/side/results/both.json",
+            r#"{"version":2,"node":"both","src":"media/outputs/both-2.mp4"}"#,
+        ));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.node_state(&symbol("both")),

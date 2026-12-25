@@ -25,7 +25,7 @@ Paths are relative to the repository root; view them with `git show master:<path
 | `apps/server/src/utils/ai/requestFiles.ts`, `billingUsage.ts` | In-request file (image) size control, usage | Image and request body size limit logic; usage fields (input, output, cache read, cache write); default budgets: 20 MiB of images per request and 32 MiB request body, overridable by provider configuration | Billing |
 | `apps/server/src/utils/ai/files.ts` | File upload adaptation for text requests: DeepSeek only (source `https://api.deepseek.com`, paths empty, `/v1`, `/anthropic`, `/anthropic/v1`, all three protocols); uploaded images are referenced by file ID; uploads expire after 7 days, and the returned expiry must be later than one hour from now; 64 MiB per file, 200 MiB in total, 600 images; file IDs cached by content hash; when the provider responds 400/404/422 with a body stating the file expired, was deleted or does not exist, replace the invalid ID and retry once; upload requests carry `Connection: close`; DeepSeek does not accept video, so return an explanatory text | Adapter scope, limits, expiry and retry rules, cache key | The in-process pending-upload table; no Anthropic Files adapter is added |
 | `apps/server/src/utils/ai/index.ts` (`portableTools`) | Tool argument processing before sending to the provider: strip `$defs` and `definitions` references, expanding them into a self-contained schema | Stripping rules | None |
-| `apps/server/src/routes/ai/generate.ts` | Single text generation outside the agent: validate limits (2000 messages, 1000 content blocks per message, 32 tools, 100 KB tool argument JSON, 100 000 characters of system prompt, 32 references, 8 MB whole context), read workspace assets per `references`, then send | Limits and validation | Billing, SSE shell, multi-tenant routes |
+| `apps/server/src/routes/ai/generate.ts` | Single text generation outside the agent: validate limits (2000 messages, 1000 content blocks per message, 32 tools, 100 KB tool argument JSON, 100 000 characters of system prompt, 32 references, 8 MB whole context), read workspace assets per `references`, then send | None: the app has no single text generation outside the Assistant and prompt help | Limits, billing, SSE shell, multi-tenant routes |
 | `apps/server/src/utils/media/billing.ts` | How price and balance are called: single-request deadlines of 8 seconds for price and 20 seconds for balance; price results capped at 500 entries with a 30-second cache (5 seconds for failures), `fresh` bypasses the cache; balances are stored per account as snapshots and merged on refresh | Deadlines and cache values | Billing |
 | `apps/server/src/routes/providers/debug/*`, `utils/media/provider.ts` (`processMedia`) | Inspection and trial runs of TS source in the debug panel; the `processMedia` hook by which providers rewrite requests before submission | None | Nothing is migrated: both are tied to the TS source mechanism. Request preprocessing is done by each adapter inside its own `generate` |
 | `apps/server/src/lib/modelReasoning.ts`, `mediaModelRequest.ts` | Reasoning level constants, media model request construction | Level constants | None |
@@ -68,7 +68,7 @@ For dependency rules see [`../../migration/AGENTS.md`](../../migration/AGENTS.md
 
 Generation adapters export parameter, role, type and capacity rules keyed by model, mode and catalog revision. The built-in adapters declare the complete schema for the first release; a built-in model without a declared schema is rejected before generation and quoting. [Semantic compilation](project-model.md#compile-by-context) emits neutral text fragments and slots; it reuses the video `ReferenceSlot` and `reference_order` and extends roles and other request slot orders as needed. The adapter renders slots as this protocol's placeholders/attachments and gives preview and submission the same rendering; unknown parameters are diagnosed before submission. Applicable project creative defaults and node overrides are both validated against the schema of the selected model and mode; a ratio, resolution, frame rate, language or combination that cannot be expressed reports a diagnostic before quoting and submission, located at the manifest key or node field that supplies the value. The `{{ref N}}` validation of existing concrete adapters applies only to their own rendering.
 
-`ProviderRegistry::semantic_model_schema` returns only a schema the adapter declares through `MediaProviderPlugin::parameter_schema`; a model whose provider does not declare one is rejected with `providers.schema_unavailable`. `ProviderRegistry::model_schema` and `MediaClient::render_generation` resolve through the same strict lookup, so neither semantic rendering nor a direct request falls back to arbitrary parameters. Text models have no registry entry; `ModelParameterSchema::text` and `text_model_schema` build a declared text schema from the configured `ModelConfig`, including its `vision` capability, and `TextClient::model_schema` exposes it on the existing client. Text schemas declare `vision` and `doc-glossary`, reject unknown parameters, and only accept image inputs when vision is declared.
+`ProviderRegistry::semantic_model_schema` returns only a schema the adapter declares through `MediaProviderPlugin::parameter_schema`; a model whose provider does not declare one is rejected with `providers.schema_unavailable`. `ProviderRegistry::model_schema` and `MediaClient::render_generation` resolve through the same strict lookup, so neither semantic rendering nor a direct request falls back to arbitrary parameters. Text models have no parameter schema.
 
 1. **Text**: `TextClient::stream(request, cancel)` returns an event stream. Events include text deltas, thinking deltas, tool call started, tool argument deltas, tool call finished, usage, finish reason, errors. The three protocols map to the same event type; tool argument fragments are assembled according to provider differences before the complete JSON is exposed.
 2. **Media generation**: after `app` assigns a task ID, `MediaClient::generate` returns a `TaskEvent` stream. Synchronous providers return results directly; asynchronous providers submit, save the remote task identifier, poll and download. Checkpoints wait for confirmation through `TaskCheckpointSink`; recovery enters through `resume`.
@@ -228,7 +228,6 @@ impl TextClient {
         -> Result<BoxStream<'static, Result<TextEvent, ProviderError>>, ProviderError>;
     pub async fn list_models(&self, cancel: CancellationToken)
         -> Result<Vec<DiscoveredModel>, ProviderError>;
-    pub fn model_schema(&self, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic>;
 }
 
 pub struct ProviderConfig {
@@ -552,7 +551,7 @@ pub enum MediaCancel { Confirmed, NotCancellable }
 pub enum ReferenceRole {
     FirstFrame, LastFrame, ReferenceImage, StyleReference, InpaintMask, ControlDepth,
     ControlPose, ReferenceVideo, VoiceReference, AudioReference, BackgroundAudio,
-    LipSyncAudio, SystemContext, Attachment,
+    LipSyncAudio, Attachment,
 }
 pub enum InputSlot { Media { role: ReferenceRole, media_type: MediaType, index: usize }, Mask }
 pub enum CreativeField { AspectRatio, Resolution, FramesPerSecond, Language }
@@ -582,7 +581,7 @@ pub struct ModelParameterSchema {
     pub provider_id: String,
     pub model: String,
     pub family: String,
-    pub media_type: Option<MediaType>,
+    pub media_type: MediaType,
     pub supports_vision: bool,
     pub parameters: Vec<ParameterSpec>,
     pub input_roles: Vec<InputRoleSpec>,
@@ -592,15 +591,12 @@ pub struct ModelParameterSchema {
 }
 impl ModelParameterSchema {
     pub fn new(provider_id: impl Into<String>, model: impl Into<String>, family: impl Into<String>, media_type: MediaType) -> Self;
-    pub fn text(provider_id: impl Into<String>, model: impl Into<String>, family: impl Into<String>) -> Self;
-    pub fn is_text(&self) -> bool;
     pub fn with_vision(self) -> Self;
     pub fn parameter(&self, key: &str) -> Option<&ParameterSpec>;
     pub fn input_role(&self, role: ReferenceRole) -> Option<&InputRoleSpec>;
     pub fn resolve(&self, creative: &CreativeValues, overrides: &Map<String, Value>) -> ResolvedParameters;
     pub fn validate_generation_request(&self, request: &MediaRequest) -> Vec<SchemaDiagnostic>;
 }
-pub fn text_model_schema(provider_id: &str, model: &ModelConfig) -> ModelParameterSchema;
 pub struct CreativeValues {
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
@@ -662,7 +658,7 @@ pub fn render_generation(schema: &ModelParameterSchema, selection: MediaSelectio
 
 `ModelParameterSchema::resolve` applies schema defaults, then project creative values, then node overrides; a later layer wins. `origins` records which of those three layers supplied each accepted value. A creative value passes through the parameter's `value_map` and then the declared value type, so a model tier such as `1080p` can resolve to a model parameter value such as `1.5K`. Required parameters are checked after all layers. A diagnostic points at `schema.default.<key>`, `creative_defaults.<key>` or `params.<key>` according to the layer that supplied the rejected value. `lower_generation` runs the same resolution, prompt concatenation, slot validation and combination checks as `render_generation` but returns the prompt, parameters, origins and slot metadata without building a `MediaRequest`, so a quote and a preview can run before materialization. `render_generation` is the single neutral rendering step for preview and submission: it joins text fragments, binds attachments to slot roles in encounter order, renders the effective parameters into the request, and returns every diagnostic instead of submitting. `NeutralRequest::attachments` is the indexed attachment list; `PromptPart::Slot(index)` marks an inline occurrence of one attachment, and the same index may occur more than once. `PromptPart::Media` attachments join the effective list after the declared attachments, in part order. For video, each slot occurrence renders a `{{ref N}}` marker whose `N` is the attachment's position in `reference_order`, so duplicate occurrences share one attachment and one reference while both markers remain in the prompt. `PromptPart::Media` keeps the earlier encounter-ordered form for existing callers and adds no marker. `InputSlot` preserves the role and source index of every image or audio input so an adapter with a dedicated style, mask or voice slot can tell them apart. Video slots use `ReferenceSlot::Role` for style, attachment, voice, background and lip-sync media, and the plain `ReferenceSlot::Media` form for reference images, reference videos and ordinary audio. `validate_generation_request` applies the same parameter, requiredness, negative-prompt and slot checks to a request that a caller assembled without rendering; `MediaClient::generate` and `MediaClient::price` reject undeclared models and requests that fail validation.
 
-Schema diagnostics carry bounded presentation detail from their schema (`label`, `value`, `allowed_values`, and numeric or character bounds) and are not persisted. A text schema has `media_type == None` and `is_text()` returns true, and it carries `supports_vision`. `text_model_schema` reads the configured model's `vision` (or `supportsVision`) capability; without it, `vision` accepts only `false` and image inputs are rejected, while `doc-glossary` remains available. `render_generation` rejects a text schema with `providers.unsupported_request`; text generation uses `lower_generation` plus `TextClient::stream`.
+Schema diagnostics carry bounded presentation detail from their schema (`label`, `value`, `allowed_values`, and numeric or character bounds) and are not persisted.
 
 | Stable code under `providers.` | Condition |
 |---|---|
@@ -671,7 +667,6 @@ Schema diagnostics carry bounded presentation detail from their schema (`label`,
 | `schema_unavailable` | The selected model is not declared by its provider |
 | `slot_unavailable`, `slot_count`, `slot_media_type` | A slot role is not accepted by the model, exceeds its capacity, or receives the wrong media type |
 | `negative_prompt_unsupported` | The request carries a negative prompt and the model declares no support |
-| `unsupported_request` | The schema does not describe a media request, such as a text schema passed to `render_generation` |
 
 - `TextRequest::new` takes the selected model ID and messages; the system prompt, tools, thinking level and output limit are supplied by builders. `TextClient::new` validates the configuration, and `stream` validates the model, tools, messages and budgets before sending.
 - `ToolCallStarted` provides both the protocol block ID and the call ID. The block ID only associates deltas within the same stream; the call ID is used to return tool results. For OpenAI Responses the two correspond to the output item ID and the `call_id` respectively; other protocols may use the same value.
@@ -712,16 +707,6 @@ pub trait FileCache: Send + Sync {
 pub struct FileCacheKey { pub provider_id: String, pub content_sha256: String }
 pub struct CachedFile { pub file_id: String, pub expires_at: i64 }
 
-pub struct TextRequestLimits {
-    pub messages: usize,
-    pub blocks_per_message: usize,
-    pub tools: usize,
-    pub tool_parameters_bytes: usize,
-    pub system_characters: usize,
-    pub total_bytes: u64,
-}
-impl TextRequestLimits { pub fn node_generation() -> Self; }
-impl TextRequest { pub fn validate_limits(&self, limits: &TextRequestLimits) -> Result<(), ProviderError>; }
 impl TextClient { pub fn with_file_cache(self, cache: Arc<dyn FileCache>) -> Self; }
 
 pub trait TaskCheckpointSink: Send + Sync {
@@ -741,7 +726,7 @@ pub trait TaskCheckpointSink: Send + Sync {
 - `TaskEvent::Started` means the local flow has begun; submission, polling and download report progress with `providers.submitting`, `providers.polling` and `providers.downloading` respectively, a failed poll reports `providers.reconnecting` while it retries with backoff, and a checkpoint save failure after acceptance is reported with `providers.checkpoint_unsaved`. Each call emits only one terminal state. When the remote side has not confirmed termination, use `ResultUnknown`.
 - The `reference_order` of a video request is passed only to adapters that declare support for reference order in their descriptor; when passed, validate that each slot points to an existing asset and that every `{{ref N}}` in the prompt has a corresponding slot (`reference_order[0]` corresponds to `{{ref 1}}`). Request limits: 100 000 characters of prompt, 64 images, videos and audios each, duration at most 3600 seconds, `reference_order` at most 256 entries, `ReferenceMode.count` from 1 to 256, provider ID matching `^[a-z][a-zA-Z0-9]{0,95}$`, and model ID at most 256 characters.
 - Default text request budgets: 20 MiB of images per request and 32 MiB request body, overridable by the two limits in `ProviderConfig`. `FileCache` is implemented by `app` and persisted to the application data directory; `TextClient` can still upload when no cache is set, it just does not reuse. The scope, limits and retries of DeepSeek file uploads are described in [master reference](#master-reference); the call order is: check the cache, upload, replace file references in the request; when the provider states the file is invalid, remove the cache entry, upload again and retry once, and return the provider error if it still fails.
-- Before a text request is sent, strip `$defs` and `definitions` references from the tool argument schema. `TextRequestLimits::node_generation()` gives the limits of the master single text generation path (2000 messages, 1000 content blocks per message, 32 tools, 100 KB per tool argument, 100 000 characters of system prompt, 8 MB whole request), validated explicitly by callers that use that path; `agent` session requests do not apply them.
+- Before a text request is sent, strip `$defs` and `definitions` references from the tool argument schema.
 
 ### Events and errors
 
@@ -810,7 +795,7 @@ The acceptance items follow. Run `cargo test -p providers`; all HTTP uses a loca
 - **Download**: `MediaTimeouts.download` takes effect; redirect following, no authentication across hosts, private target rejection; magic byte detection and the extension whitelist; 401/403/404/410 trigger one refresh; a download failure returns `ResultUnknown`.
 - **Requests**: `VideoMode` arrays, `reference_order` and `{{ref N}}` validation, per-item limits; `RequestTooLarge` budget kinds and image index, upstream 413 mapping; `MessageBlock` video and document blocks; `$defs` stripping from tool schemas; `node_generation` limits.
 - **File uploads**: DeepSeek uploads for the three protocols, cache hits, expiry validation, one retry for invalid IDs, the 64 MiB/200 MiB/600 image limits.
-- **Semantic schemas and slots**: strict lookup returns only declared schemas; text schemas declare parameters and vision from `ModelConfig`; lowering reports parameters, origins and slot metadata without materializing; repeated inline slots share one attachment and keep one marker per occurrence, matching `reference_order`.
+- **Semantic schemas and slots**: strict lookup returns only declared schemas; lowering reports parameters, origins and slot metadata without materializing; repeated inline slots share one attachment and keep one marker per occurrence, matching `reference_order`.
 - **Inline asset delivery**: the delivery hook receives byte results before a task succeeds; a hook failure ends in `ResultUnknown` without resubmitting; when the result checkpoint cannot be saved, inline results are still staged and reported as succeeded.
 - **Read-only deadlines**: 30 seconds for model lists, 8 seconds for price, 20 seconds for balance; a `Retry-After` exceeding the remaining deadline is not retried.
 - **Real protocols**: verification against real providers is not part of the default tests; see `issues/providers-real-protocol-fixtures.md`.

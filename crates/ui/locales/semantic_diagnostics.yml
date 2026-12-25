@@ -263,9 +263,6 @@ semantic_diagnostics.providers.slot_media_type_generic:
 semantic_diagnostics.providers.negative_prompt_unsupported:
   en: 'The selected model does not support negative prompts'
   zh-CN: '所选模型不支持负向提示词'
-semantic_diagnostics.providers.unsupported_request:
-  en: 'The selected model cannot handle this request'
-  zh-CN: '所选模型无法处理此请求'
 semantic_diagnostics.providers.mutually_exclusive_roles:
   en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation; remove one of them (media referenced with @ in the prompt counts too)'
   zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用，请去掉其中一个（提示词里 @ 引用的素材也算）'

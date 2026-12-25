@@ -7,8 +7,8 @@ use app::test_support::TestAppHarness;
 use app::{
     AppHandle, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, GenerationKind,
     MediaContent, NewSemanticProject, NodeId, NodeLayout, NodeState, NoteContent, Point,
-    SemanticGenerationModel, SemanticGenerationNodeRequest, SemanticSnapshot, SymbolId, Target,
-    ViewPatch, WorkspacePath,
+    ProjectLocation, SemanticGenerationModel, SemanticGenerationNodeRequest, SemanticSnapshot,
+    SymbolId, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::component::{Root, WindowExt as _};
@@ -443,6 +443,62 @@ fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
 }
 
 #[test]
+fn an_unknown_node_file_opens_without_a_card_and_stays_unchanged() {
+    const UNKNOWN_NODE: &str = r#"<text-gen id="talk" name="Talk">
+  <params provider="studio" model="writer" vision="true" />
+  <prompt>Write a line.</prompt>
+</text-gen>
+"#;
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let project = directory.path();
+    write(&handle, &runtime, "canvases/main/nodes/rail-top.xml", RAIL_TOP_NODE);
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    replace_canvas(
+        &handle,
+        &runtime,
+        &path,
+        &canvas_with_layout(&[("rail-top", 420.0, 0.0), ("talk", 420.0, 320.0)]),
+    );
+    runtime
+        .block_on(handle.close_project())
+        .expect("project closed");
+    let node_path = project.join("canvases/main/nodes/talk.xml");
+    let result_path = project.join("canvases/main/results/talk.md");
+    std::fs::create_dir_all(project.join("canvases/main/results")).expect("results directory");
+    std::fs::write(&node_path, UNKNOWN_NODE).expect("node file");
+    std::fs::write(&result_path, "An adopted line.\n").expect("result file");
+
+    runtime
+        .block_on(handle.open_semantic_project(ProjectLocation::new(project.to_path_buf())))
+        .expect("project opens");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let projection = project_semantic_canvas(view.document(), &snapshot(&handle));
+    let ids: Vec<_> = projection
+        .cards()
+        .iter()
+        .filter(|card| !card.derived())
+        .map(|card| card.id().as_str())
+        .collect();
+    assert_eq!(ids, ["rail-top"]);
+
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+    assert_eq!(
+        std::fs::read_to_string(&node_path).expect("node file kept"),
+        UNKNOWN_NODE
+    );
+    assert_eq!(
+        std::fs::read_to_string(&result_path).expect("result file kept"),
+        "An adopted line.\n"
+    );
+}
+
+#[test]
 fn projection_ignores_stale_layout_entries_and_creates_cards_without_layout() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
@@ -687,24 +743,6 @@ fn role_selection_lists_only_valid_roles_and_marks_replacement() {
         .expect("inpaint mask role");
     assert!(mask.taken());
     assert!(!mask.replaces());
-
-    let text_context = role_options(SemanticGenerationCategory::Text, ReferenceMedia::Text, &[]);
-    assert_eq!(
-        text_context
-            .iter()
-            .map(|option| option.role())
-            .collect::<Vec<_>>(),
-        vec![SemanticRole::SystemContext]
-    );
-    let text_attachment =
-        role_options(SemanticGenerationCategory::Text, ReferenceMedia::Image, &[]);
-    assert_eq!(
-        text_attachment
-            .iter()
-            .map(|option| option.role())
-            .collect::<Vec<_>>(),
-        vec![SemanticRole::Attachment]
-    );
 }
 
 #[test]
@@ -826,7 +864,6 @@ fn scene_tools_are_offered_for_image_generation_only() {
             SceneTool::MultiAngle
         ]
     );
-    assert!(scene_tools(SemanticGenerationCategory::Text).is_empty());
     assert!(scene_tools(SemanticGenerationCategory::Video).is_empty());
     assert!(scene_tools(SemanticGenerationCategory::Audio).is_empty());
 }
@@ -939,7 +976,7 @@ fn prompt_drop_appends_through_one_text_patch() {
 }
 
 #[test]
-fn prompt_drop_allows_document_references_only_for_text_generation_nodes() {
+fn prompt_drop_rejects_document_references() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -947,43 +984,19 @@ fn prompt_drop_allows_document_references_only_for_text_generation_nodes() {
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
     write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
-    write(
-        &handle,
-        &runtime,
-        "canvases/main/nodes/line.xml",
-        "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>Write the opening.</prompt>\n</text-gen>\n",
-    );
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
 
     let snapshot = snapshot(&handle);
-    for kind in [
-        GenerationKind::Image,
-        GenerationKind::Video,
-        GenerationKind::Audio,
-    ] {
+    for document in ["script", "script/s01"] {
         assert_eq!(
-            prompt_drop_refusal(&snapshot, &app::SymbolScope::Global, Some(kind), "script/s01"),
+            prompt_drop_refusal(&snapshot, &app::SymbolScope::Global, document),
             Err(DropRefusal::DocumentReferenceNotAllowed)
         );
     }
     assert_eq!(
-        prompt_drop_refusal(
-            &snapshot,
-            &app::SymbolScope::Global,
-            Some(GenerationKind::Text),
-            "script/s01"
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        prompt_drop_refusal(
-            &snapshot,
-            &app::SymbolScope::Global,
-            Some(GenerationKind::Image),
-            "linxiao"
-        ),
+        prompt_drop_refusal(&snapshot, &app::SymbolScope::Global, "linxiao"),
         Ok(())
     );
 
@@ -994,7 +1007,7 @@ fn prompt_drop_allows_document_references_only_for_text_generation_nodes() {
         .expect_err("media node rejects document references");
     assert_eq!(
         error.code().as_str(),
-        "canvas.semantic.prompt_drop.document_requires_text"
+        "canvas.semantic.prompt_drop.document_not_allowed"
     );
     let shot_path = WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("node path");
     let shot = String::from_utf8(
@@ -1004,19 +1017,6 @@ fn prompt_drop_allows_document_references_only_for_text_generation_nodes() {
     )
     .expect("shot text");
     assert!(!shot.contains("@{script/s01}"));
-
-    let preview = runtime
-        .block_on(actions.append_prompt_reference("canvases/main/nodes/line.xml", "script/s01"))
-        .expect("text node accepts document references");
-    assert_eq!(preview.reference(), "@{script/s01}");
-    let line_path = WorkspacePath::parse("canvases/main/nodes/line.xml").expect("node path");
-    let line = String::from_utf8(
-        runtime
-            .block_on(handle.read_project_file(&line_path))
-            .expect("line read"),
-    )
-    .expect("line text");
-    assert!(line.contains("Write the opening. @{script/s01}</prompt>"));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -1529,9 +1529,7 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt_reference(
-    cx: &mut TestAppContext,
-) {
+fn dropping_a_document_section_on_empty_canvas_is_refused(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
@@ -1569,46 +1567,20 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
         surface.origin.x + px(80.0),
         surface.origin.y + surface.size.height * 0.75,
     );
+    let canvas_file = directory.path().join("canvases/main/canvas.json");
+    let canvas_before = std::fs::read(&canvas_file).expect("canvas before");
     window.update(|window, cx| window.drag(source_center, target, cx));
     window.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-    let menu_label = ui::i18n::localize_key("canvas.semantic.drop.new_text_node");
-    click_popup_label(window, &menu_label);
-    window.run_until_parked();
-    let mut created = None;
-    for _ in 0..300 {
-        window.update(|window, _| window.refresh());
-        window.run_until_parked();
-        runtime.block_on(async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        });
-        created = window.update(|_, cx| {
-            panel.read(cx).projection().cards().iter().find_map(|card| {
-                (!card.derived())
-                    .then(|| card.address().map(str::to_owned))
-                    .flatten()
-            })
-        });
-        if created.is_some() {
-            break;
-        }
-    }
-    let created_id = created.expect("text generation node created and mounted");
-    let node_path = WorkspacePath::parse(&format!("canvases/main/nodes/{created_id}.xml")).expect("node path");
-    let node_bytes = runtime
-        .block_on(handle.read_project_file(&node_path))
-        .expect("node read");
-    let node_text = String::from_utf8(node_bytes).expect("node text");
-    assert!(node_text.contains("<text-gen"), "{node_text}");
-    assert!(node_text.contains("@{script/s01}"), "{node_text}");
-    let rail_document = window.update(|_, cx| {
-        panel.read(cx).projection().cards().iter().any(|card| {
-            card.derived() && card.address() == Some("script/s01")
-        })
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("semantic-canvas-notice").is_some());
+        assert!(panel.read(cx).projection().cards().is_empty());
     });
+    assert_eq!(std::fs::read(&canvas_file).expect("canvas after"), canvas_before);
     assert!(
-        !rail_document,
-        "document sections are not derived as reference-rail cards"
+        std::fs::read_dir(directory.path().join("canvases/main/nodes"))
+            .map_or(true, |mut entries| entries.next().is_none()),
+        "a refused drop writes no node file"
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

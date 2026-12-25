@@ -147,7 +147,7 @@ fn media_type_of(kind: project_model::GenerationKind) -> Option<plugins::PluginM
         project_model::GenerationKind::Image => Some(plugins::PluginMediaType::Image),
         project_model::GenerationKind::Video => Some(plugins::PluginMediaType::Video),
         project_model::GenerationKind::Audio => Some(plugins::PluginMediaType::Audio),
-        project_model::GenerationKind::Text | _ => None,
+        _ => None,
     }
 }
 

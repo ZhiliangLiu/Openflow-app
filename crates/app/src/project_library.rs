@@ -128,28 +128,16 @@ impl LegacyMigrationValidation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum LegacyMigrationOutput {
-    Media,
-    Text,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LegacyMigrationAdoption {
     node: String,
     source: String,
-    output: LegacyMigrationOutput,
 }
 
 impl LegacyMigrationAdoption {
-    pub fn new(node: String, source: String, output: LegacyMigrationOutput) -> Self {
-        Self {
-            node,
-            source,
-            output,
-        }
+    pub fn new(node: String, source: String) -> Self {
+        Self { node, source }
     }
 
     pub fn node(&self) -> &str {
@@ -158,10 +146,6 @@ impl LegacyMigrationAdoption {
 
     pub fn source(&self) -> &str {
         &self.source
-    }
-
-    pub fn output(&self) -> LegacyMigrationOutput {
-        self.output
     }
 }
 
@@ -686,14 +670,12 @@ impl AppHandle {
             };
             match crate::semantic::source_kind(&path) {
                 Some(crate::semantic::SemanticSourceKind::Canvas) => {}
-                Some(crate::semantic::SemanticSourceKind::Output)
-                    if path.as_str().ends_with(".json") => {}
+                Some(crate::semantic::SemanticSourceKind::Output) => {}
                 Some(
                     crate::semantic::SemanticSourceKind::Manifest
                     | crate::semantic::SemanticSourceKind::Entity
                     | crate::semantic::SemanticSourceKind::Node
-                    | crate::semantic::SemanticSourceKind::Document
-                    | crate::semantic::SemanticSourceKind::Output,
+                    | crate::semantic::SemanticSourceKind::Document,
                 )
                 | None => continue,
             }
@@ -984,28 +966,9 @@ fn collect_migration_adoptions(block: &str, adoptions: &mut Vec<LegacyMigrationA
             valid = false;
             continue;
         };
-        let output = match item.get("kind").and_then(serde_json::Value::as_str) {
-            Some("text") => LegacyMigrationOutput::Text,
-            Some("media") => LegacyMigrationOutput::Media,
-            Some(_) => {
-                valid = false;
-                continue;
-            }
-            None => {
-                let extension = source
-                    .rsplit_once('.')
-                    .map(|(_, extension)| extension.to_ascii_lowercase());
-                if matches!(extension.as_deref(), Some("md" | "txt")) {
-                    LegacyMigrationOutput::Text
-                } else {
-                    LegacyMigrationOutput::Media
-                }
-            }
-        };
         adoptions.push(LegacyMigrationAdoption::new(
             node.to_owned(),
             source.to_owned(),
-            output,
         ));
     }
     valid
@@ -1135,35 +1098,20 @@ async fn validate_migration_adoptions(
             push_invalid_adoption(diagnostics, path);
             continue;
         }
-        let content = match workspace
+        let readable = workspace
             .read_limited(
                 &source,
                 MAX_MIGRATION_ADOPTION_BYTES,
                 &CancellationToken::new(),
             )
             .await
-        {
-            Ok(content) => content,
-            Err(_) => {
-                push_invalid_adoption(diagnostics, path);
-                continue;
-            }
-        };
-        let (bytes, _) = content.into_parts();
-        match adoption.output() {
-            LegacyMigrationOutput::Text if std::str::from_utf8(&bytes).is_err() => {
-                push_invalid_adoption(diagnostics, path);
-            }
-            LegacyMigrationOutput::Media => {
-                let extension = source
-                    .as_str()
-                    .rsplit_once('.')
-                    .map(|(_, extension)| extension.to_ascii_lowercase());
-                if matches!(extension.as_deref(), Some("md" | "txt")) {
-                    push_invalid_adoption(diagnostics, path);
-                }
-            }
-            LegacyMigrationOutput::Text => {}
+            .is_ok();
+        let extension = source
+            .as_str()
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+        if !readable || matches!(extension.as_deref(), Some("md" | "txt")) {
+            push_invalid_adoption(diagnostics, path);
         }
     }
 }

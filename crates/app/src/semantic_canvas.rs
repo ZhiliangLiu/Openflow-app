@@ -81,28 +81,15 @@ pub(crate) fn node_path_in(
 pub(crate) fn result_path_in(
     scope: &project_model::SymbolScope,
     node: &SymbolId,
-    extension: &str,
 ) -> Result<WorkspacePath, AppError> {
     let directory = scope_directory(scope).ok_or_else(|| app_error("app.invalid_path"))?;
-    WorkspacePath::parse(&format!("{directory}/results/{node}.{extension}"))
-        .map_err(AppError::from)
-}
-
-pub(crate) fn result_paths_in(
-    scope: &project_model::SymbolScope,
-    node: &SymbolId,
-) -> Result<[WorkspacePath; 2], AppError> {
-    Ok([
-        result_path_in(scope, node, "json")?,
-        result_path_in(scope, node, "md")?,
-    ])
+    WorkspacePath::parse(&format!("{directory}/results/{node}.json")).map_err(AppError::from)
 }
 
 pub(crate) fn result_path_for_key(
     key: &project_model::NodeKey,
-    extension: &str,
 ) -> Result<WorkspacePath, AppError> {
-    result_path_in(key.scope(), key.id(), extension)
+    result_path_in(key.scope(), key.id())
 }
 
 pub(crate) fn node_key_for_path(path: &WorkspacePath) -> Option<project_model::NodeKey> {
@@ -1974,10 +1961,9 @@ impl AppHandle {
                 if !paths.contains(&node_path) {
                     paths.push(node_path);
                 }
-                for path in result_paths_in(&scope, key.id())? {
-                    if !paths.contains(&path) {
-                        paths.push(path);
-                    }
+                let result_path = result_path_for_key(&key)?;
+                if !paths.contains(&result_path) {
+                    paths.push(result_path);
                 }
                 if document.layout(card_node_id).is_some() {
                     removals.push(ViewPatch::RemoveNode {
@@ -2444,25 +2430,15 @@ impl AppHandle {
                 ProjectPatch::write(new_path.clone(), moved_xml.into_bytes(), None),
                 ProjectPatch::delete(old_path, node_revision),
             ];
-            let old_result_json = result_path_in(request.node.scope(), request.node.id(), "json")?;
+            let old_result_json = result_path_for_key(&request.node)?;
             match workspace.read(&old_result_json, &cancel).await {
                 Ok(content) => {
                     let (bytes, revision) = content.into_parts();
                     let moved_record =
                         crate::media_generation::moved_output_record_bytes(&bytes, new_id.as_str())?;
-                    let new_result_json = result_path_in(&target_scope, &new_id, "json")?;
+                    let new_result_json = result_path_in(&target_scope, &new_id)?;
                     patches.push(ProjectPatch::write(new_result_json, moved_record, None));
                     patches.push(ProjectPatch::delete(old_result_json, revision));
-                }
-                Err(WorkspaceError::NotFound) => {}
-                Err(error) => return Err(error.into()),
-            }
-            let old_result_md = result_path_in(request.node.scope(), request.node.id(), "md")?;
-            match workspace.read(&old_result_md, &cancel).await {
-                Ok(content) => {
-                    let (_, revision) = content.into_parts();
-                    let new_result_md = result_path_in(&target_scope, &new_id, "md")?;
-                    patches.push(ProjectPatch::move_file(old_result_md, new_result_md, revision));
                 }
                 Err(WorkspaceError::NotFound) => {}
                 Err(error) => return Err(error.into()),
@@ -3378,10 +3354,6 @@ fn ensure_role_allowed(
                 | project_model::InputRole::BackgroundAudio
                 | project_model::InputRole::LipSyncAudio
         ),
-        project_model::GenerationKind::Text => matches!(
-            role,
-            project_model::InputRole::SystemContext | project_model::InputRole::Attachment
-        ),
         _ => false,
     };
     if allowed {
@@ -3626,14 +3598,6 @@ fn ensure_role_matches_target(
     selector: Option<project_model::SelectorValue>,
 ) -> Result<(), AppError> {
     let media_type = match role {
-        project_model::InputRole::SystemContext => {
-            return if resolved.media().is_none() && resolved.output_text().is_some() {
-                Ok(())
-            } else {
-                Err(app_error("project_model.ref.selector_forbidden"))
-            };
-        }
-        project_model::InputRole::Attachment => return Ok(()),
         project_model::InputRole::Sequence => {
             return if resolved.generation_kind() == Some(project_model::GenerationKind::Video)
                 || resolved
@@ -3827,7 +3791,7 @@ mod tests {
     async fn deleting_semantic_symbol_removes_file_and_canvas_cards_atomically_and_undoes() {
         let (_harness, handle, _canvas) = start_project().await;
         let shot_xml = "<video-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>雨夜街道。</prompt>\n</video-gen>\n";
-        let talk_xml = "<text-gen id=\"talk\" name=\"旁白\">\n  <params model=\"text-preview\" provider=\"studio\" />\n  <prompt>@{shot}</prompt>\n</text-gen>\n";
+        let talk_xml = "<image-gen id=\"talk\" name=\"旁白\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>@{shot#last}</prompt>\n</image-gen>\n";
         write_new(&handle, "canvases/main/nodes/shot.xml", shot_xml).await;
         write_new(&handle, "canvases/main/nodes/talk.xml", talk_xml).await;
         handle

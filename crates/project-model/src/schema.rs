@@ -18,7 +18,6 @@ use crate::syntax::{TimeMilliseconds, parse_time_literal};
 pub const ENTITY_FILE_EXTENSION: &str = "xml";
 pub const GENERATION_NODE_FILE_EXTENSION: &str = "xml";
 pub const OUTPUT_MEDIA_FILE_EXTENSION: &str = "json";
-pub const OUTPUT_TEXT_FILE_EXTENSION: &str = "md";
 pub const OUTPUT_RECORD_VERSION: u32 = 2;
 
 pub const ALIAS_LIMIT: usize = 8;
@@ -32,7 +31,6 @@ const RESERVED_FILE_STEMS: [&str; 22] = [
     "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9", "nul", "prn",
 ];
 const CREATIVE_PARAMETERS: [&str; 4] = ["aspect-ratio", "resolution", "fps", "language"];
-const TEXT_NODE_BOOLEAN_PARAMETERS: [&str; 2] = ["vision", "doc-glossary"];
 const AUDIO_MODES: [&str; 3] = ["music", "sfx", "tts"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,7 +72,6 @@ impl EntityKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum GenerationKind {
-    Text,
     Image,
     Video,
     Audio,
@@ -83,7 +80,6 @@ pub enum GenerationKind {
 impl GenerationKind {
     pub fn parse(tag_name: &str) -> Option<Self> {
         match tag_name {
-            "text-gen" => Some(GenerationKind::Text),
             "image-gen" => Some(GenerationKind::Image),
             "video-gen" => Some(GenerationKind::Video),
             "audio-gen" => Some(GenerationKind::Audio),
@@ -93,7 +89,6 @@ impl GenerationKind {
 
     pub fn tag_name(self) -> &'static str {
         match self {
-            GenerationKind::Text => "text-gen",
             GenerationKind::Image => "image-gen",
             GenerationKind::Video => "video-gen",
             GenerationKind::Audio => "audio-gen",
@@ -102,7 +97,7 @@ impl GenerationKind {
 
     pub fn supports_time_markers(self) -> bool {
         match self {
-            GenerationKind::Text | GenerationKind::Image => false,
+            GenerationKind::Image => false,
             GenerationKind::Video | GenerationKind::Audio => true,
         }
     }
@@ -2627,7 +2622,7 @@ fn parse_generation_node_inner(
             DiagnosticCode::INVALID_XML,
             root.range(),
             Some("root"),
-            Some("text-gen|image-gen|video-gen|audio-gen"),
+            Some("image-gen|video-gen|audio-gen"),
         );
     }
     reject_stray_text(root, &mut context);
@@ -2870,13 +2865,6 @@ fn parse_generation_params(
                     Some("params.mode"),
                     Some("tts|music|sfx"),
                 );
-            }
-        }
-    }
-    if kind == Some(GenerationKind::Text) {
-        for name in TEXT_NODE_BOOLEAN_PARAMETERS {
-            if let Some(attribute) = attributes.get(name) {
-                parse_bool_attribute(attribute, &format!("params.{name}"), context);
             }
         }
     }
@@ -3273,29 +3261,6 @@ impl MediaOutput {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextOutput {
-    node: SymbolId,
-    body: String,
-}
-
-impl TextOutput {
-    pub fn new(node: SymbolId, body: impl Into<String>) -> Self {
-        Self {
-            node,
-            body: body.into(),
-        }
-    }
-
-    pub fn node(&self) -> &SymbolId {
-        &self.node
-    }
-
-    pub fn body(&self) -> &str {
-        &self.body
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediaOutputWire {
@@ -3405,26 +3370,6 @@ fn record_diagnostic(
     .with_expected(expected)
 }
 
-pub fn parse_text_output(source: &str, node: &str, revision: &str) -> Parsed<TextOutput> {
-    let (body, _) = strip_bom(source);
-    match SymbolId::parse(node) {
-        Ok(node) => Parsed::valid(TextOutput {
-            node,
-            body: body.to_owned(),
-        }),
-        Err(_) => Parsed::invalid(vec![
-            Diagnostic::new(
-                DiagnosticCode::INVALID_SCHEMA,
-                Severity::Error,
-                0..source.len(),
-                revision,
-            )
-            .with_field("file-name")
-            .with_expected("id"),
-        ]),
-    }
-}
-
 fn json_error_offset(source: &str, error: &serde_json::Error) -> usize {
     let target_line = error.line().saturating_sub(1);
     let mut offset = 0;
@@ -3509,7 +3454,7 @@ pub struct OutputRecordRef {
     node: SymbolId,
     path: String,
     revision: String,
-    source: Option<String>,
+    source: String,
 }
 
 impl OutputRecordRef {
@@ -3523,16 +3468,7 @@ impl OutputRecordRef {
             node,
             path: path.into(),
             revision: revision.into(),
-            source: Some(source.into()),
-        }
-    }
-
-    pub fn text(node: SymbolId, path: impl Into<String>, revision: impl Into<String>) -> Self {
-        Self {
-            node,
-            path: path.into(),
-            revision: revision.into(),
-            source: None,
+            source: source.into(),
         }
     }
 
@@ -3548,8 +3484,8 @@ impl OutputRecordRef {
         &self.revision
     }
 
-    pub fn source(&self) -> Option<&str> {
-        self.source.as_deref()
+    pub fn source(&self) -> &str {
+        &self.source
     }
 }
 
@@ -3563,12 +3499,10 @@ pub fn output_ownership_conflicts(records: &[OutputRecordRef]) -> Vec<Diagnostic
         } else {
             nodes.insert(record.node.as_str(), index);
         }
-        if let Some(source) = record.source.as_deref() {
-            if let Some(first) = sources.get(source) {
-                diagnostics.push(ownership_conflict(records, *first, record, "src"));
-            } else {
-                sources.insert(source, index);
-            }
+        if let Some(first) = sources.get(record.source.as_str()) {
+            diagnostics.push(ownership_conflict(records, *first, record, "src"));
+        } else {
+            sources.insert(record.source.as_str(), index);
         }
     }
     diagnostics

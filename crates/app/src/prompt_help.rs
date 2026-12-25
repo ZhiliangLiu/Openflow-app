@@ -30,7 +30,8 @@ use crate::agent_queries::{
 use crate::builtin_assets::{format_rule_for_prompt_help, video_format_reference_for_model};
 use crate::local_compositor::TITLE_CARD_MODEL_ID;
 use crate::platform_entry::{
-    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
+    extract_reference_video_frame, model_task, probe_reference_video_facts,
+    select_reference_video_frame,
 };
 use crate::semantic_canvas::{film_ordered_shots, result_path_for_key};
 use crate::semantic_recipe::{
@@ -1510,22 +1511,13 @@ fn prompt_proposals_from_messages(
     proposals
 }
 
-fn model_task(kind: GenerationKind) -> ModelTask {
-    match kind {
-        GenerationKind::Text => ModelTask::Text,
-        GenerationKind::Image => ModelTask::Image,
-        GenerationKind::Video => ModelTask::Video,
-        GenerationKind::Audio => ModelTask::Audio,
-        _ => ModelTask::Text,
-    }
-}
-
 fn selected_model(
     snapshot: &SemanticSnapshot,
     kind: GenerationKind,
     params: Option<&GenerationParams>,
 ) -> (String, String) {
-    let defaults = snapshot.manifest().model_defaults().get(model_task(kind));
+    let defaults =
+        model_task(kind).and_then(|task| snapshot.manifest().model_defaults().get(task));
     let provider = params
         .and_then(|params| params.provider())
         .or_else(|| defaults.map(|selection| selection.provider()))
@@ -1665,7 +1657,7 @@ fn render_schema_details(schema: Option<&SemanticModelSchema>) -> Vec<String> {
     lines.push(format!(
         "<model_schema family=\"{}\" media_type=\"{}\" supports_vision=\"{}\" requires_prompt=\"{}\" supports_negative_prompt=\"{}\" allow_unknown_parameters=\"{}\"/>",
         escape_attr(schema.family()),
-        escape_attr(schema.media_type().unwrap_or_default()),
+        escape_attr(schema.media_type()),
         schema.supports_vision(),
         schema.requires_prompt(),
         schema.supports_negative_prompt(),
@@ -2325,10 +2317,7 @@ async fn clip_is_newer_than_prompt(
     row: &SymbolRow,
 ) -> Result<bool, AppError> {
     let result_path = |row: &SymbolRow| {
-        result_path_for_key(
-            &NodeKey::new(row.scope().clone(), row.root().clone()),
-            "json",
-        )
+        result_path_for_key(&NodeKey::new(row.scope().clone(), row.root().clone()))
     };
     let Some(clip) = modified_time(workspace, &result_path(source)?).await? else {
         return Ok(false);
@@ -2452,13 +2441,15 @@ pub(crate) async fn build_turn_context(
     let Some(row) = prompt_help_row(core, node) else {
         return Err(app_error("app.prompt_help_target_missing"));
     };
-    if row.category() != SymbolCategory::GenerationNode {
+    let Some(kind) = row
+        .generation_kind()
+        .filter(|_| row.category() == SymbolCategory::GenerationNode)
+    else {
         return Err(app_error("app.prompt_help_target_missing"));
-    }
+    };
     let node_source = snapshot.text(row.file()).unwrap_or_default();
     let parsed_node = parse_generation_node(node_source, row.revision());
     let node_value = parsed_node.value();
-    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
     let params = node_value
         .map(|node| node.params())
         .or_else(|| row.generation_params());
@@ -2964,11 +2955,10 @@ pub(crate) async fn build_turn_context(
 
 fn kind_name(kind: GenerationKind) -> &'static str {
     match kind {
-        GenerationKind::Text => "text",
         GenerationKind::Image => "image",
         GenerationKind::Video => "video",
         GenerationKind::Audio => "audio",
-        _ => "text",
+        _ => "unknown",
     }
 }
 
@@ -3136,7 +3126,6 @@ fn collect_prompt_rules(
 ) -> Option<PromptRules> {
     let kind = row.generation_kind()?;
     let media_type = match kind {
-        GenerationKind::Text => return None,
         GenerationKind::Image => providers::MediaType::Image,
         GenerationKind::Video => providers::MediaType::Video,
         GenerationKind::Audio => providers::MediaType::Audio,
@@ -3764,8 +3753,6 @@ pub(crate) async fn validate_proposed_prompt(
     let Some(node_key) = prompt_help_node_key(snapshot.core(), node) else {
         return Err(app_error("app.prompt_help_target_missing"));
     };
-    let documents_allowed = prompt_help_row(snapshot.core(), node)
-        .is_some_and(|row| row.generation_kind() == Some(GenerationKind::Text));
     if let Err(diagnostics) = validate_generation_prompt_edit(snapshot.core(), &node_key, prompt) {
         for diagnostic in diagnostics {
             push_unique_diagnostic(&mut blocking, proposal_diagnostic_from(&diagnostic));
@@ -3792,18 +3779,16 @@ pub(crate) async fn validate_proposed_prompt(
         };
         match project_model::resolve_in_scope(snapshot.core(), node_key.scope(), &target) {
             Ok(resolved) => {
-                if !documents_allowed
-                    && matches!(
-                        resolved.category(),
-                        SymbolCategory::Document | SymbolCategory::Section
-                    )
-                {
+                if matches!(
+                    resolved.category(),
+                    SymbolCategory::Document | SymbolCategory::Section
+                ) {
                     push_unique_diagnostic(
                         &mut blocking,
                         PromptProposalDiagnostic::new(
                             "project_model.ref.context_forbidden",
                             "error",
-                            "field prompt: documents and sections are only allowed in text generation node prompts",
+                            "field prompt: generation prompts cannot reference documents or sections",
                             Some("prompt".to_owned()),
                             Some("a prompt that writes the needed content directly".to_owned()),
                             Some(reference.span()),
@@ -4929,11 +4914,7 @@ mod tests {
             prompt_help_skill_name(GenerationKind::Video),
             "video-prompting"
         );
-        for kind in [
-            GenerationKind::Image,
-            GenerationKind::Audio,
-            GenerationKind::Text,
-        ] {
+        for kind in [GenerationKind::Image, GenerationKind::Audio] {
             assert_eq!(prompt_help_skill_name(kind), "image-prompting");
         }
     }
@@ -5286,11 +5267,7 @@ mod tests {
             )
             .is_none()
         );
-        for kind in [
-            GenerationKind::Image,
-            GenerationKind::Audio,
-            GenerationKind::Text,
-        ] {
+        for kind in [GenerationKind::Image, GenerationKind::Audio] {
             assert!(format_rules_section(kind, "minimax-h3", "MiniMax-H3", "studio").is_none());
         }
     }

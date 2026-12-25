@@ -1,0 +1,7 @@
+<image-gen id="draft" name="草稿">
+  <params provider="studio" model="image-preview" />
+  <prompt>Hi</prompt>
+  <markers>
+    <marker id="m1" name="点" t="1s" />
+  </markers>
+</image-gen>

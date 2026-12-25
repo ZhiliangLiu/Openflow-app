@@ -26,11 +26,11 @@ Unknown keys, duplicate keys, YAML tags or anchors, YAML alias references, and m
 
 ## Sections and references
 
-- A heading is addressable only when it ends with an explicit ` {#<id>}` anchor, for example `## Opening {#s01}`; `@{<doc-id>/<anchor>}` targets that section and `@{<doc-id>}` targets the document root, valid only in text generation node prompts and documents. A heading without an anchor cannot be referenced. Keep referenced anchors stable.
+- A heading is addressable only when it ends with an explicit ` {#<id>}` anchor, for example `## Opening {#s01}`; `@{<doc-id>/<anchor>}` targets that section and `@{<doc-id>}` targets the document root, valid only in documents. A heading without an anchor cannot be referenced. Keep referenced anchors stable.
 - In an imported `source` chapter each anchor is the number of the first paragraph in its section: `@{novel-ch001/p07}` covers paragraph 7 up to the next anchor. Cite it from scripts, outlines, and the `source_ref` of continuity events to show where a fact comes from; renaming these anchors breaks that provenance.
 - A section starts at its heading and ends at the next heading of the same or higher level or the end of the file; nested sections can each be addressed. The visible heading text before the anchor is the section name.
 - Phrases that look like references inside fenced code, indented code, inline code, HTML, and link destinations are not references. Write a literal `@{` in Markdown as `\@{`.
-- References follow `protocol/mentions`. Text generation nodes may reference documents and sections with `@{<doc-id>}` or `@{<doc-id>/<anchor>}`; image, video, and audio generation prompts never reference documents or document sections.
+- References follow `protocol/mentions`. Generation prompts never reference documents or document sections.
 - A reference from a document to a generation node is diagnosed as `project_model.ref.scope_violation` (or `project_model.ref.root_missing` after the node moves); fix it by removing the document reference.
 
 ## Minimal example

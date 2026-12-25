@@ -1348,10 +1348,7 @@ pub(crate) fn is_template_path(path: &WorkspacePath) -> bool {
         || path.as_str().starts_with(".openflow/templates/")
 }
 
-pub(crate) fn result_path_for_node(
-    node: &app::NodeKey,
-    extension: &str,
-) -> Result<WorkspacePath, app::AppError> {
+pub(crate) fn result_path_for_node(node: &app::NodeKey) -> Result<WorkspacePath, app::AppError> {
     let id = node.id().as_str();
     let prefix = match node.scope() {
         app::SymbolScope::Canvas(canvas) => format!("canvases/{canvas}/"),
@@ -1362,7 +1359,7 @@ pub(crate) fn result_path_for_node(
             )));
         }
     };
-    WorkspacePath::parse(&format!("{prefix}results/{id}.{extension}")).map_err(app::AppError::from)
+    WorkspacePath::parse(&format!("{prefix}results/{id}.json")).map_err(app::AppError::from)
 }
 
 pub(crate) fn canvas_scope_for_path(path: &WorkspacePath) -> Option<app::SymbolScope> {

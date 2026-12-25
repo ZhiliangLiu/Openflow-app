@@ -97,7 +97,7 @@ async fn a_self_closing_prompt_expands_when_a_body_is_written() {
     write(
         &handle,
         "canvases/main/nodes/line.xml",
-        "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt />\n</text-gen>\n",
+        "<image-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt />\n</image-gen>\n",
     )
     .await;
     refresh(&handle).await;
@@ -151,7 +151,7 @@ async fn an_inherited_model_pair_stays_unwritten() {
     write(
         &handle,
         "canvases/main/nodes/line.xml",
-        "<text-gen id=\"line\" name=\"Line\">\n  <params />\n  <prompt>old</prompt>\n</text-gen>\n",
+        "<image-gen id=\"line\" name=\"Line\">\n  <params />\n  <prompt>old</prompt>\n</image-gen>\n",
     )
     .await;
     refresh(&handle).await;
@@ -324,7 +324,7 @@ async fn an_explicit_model_on_an_empty_params_element_inserts_the_pair() {
     let (_app, handle) = common::start_app(&temp).await;
     create_project(&handle, &temp).await;
     let original =
-        "<text-gen id=\"line\" name=\"Line\">\n  <params />\n  <prompt>old</prompt>\n</text-gen>\n";
+        "<image-gen id=\"line\" name=\"Line\">\n  <params />\n  <prompt>old</prompt>\n</image-gen>\n";
     write(&handle, "canvases/main/nodes/line.xml", original).await;
     refresh(&handle).await;
     let line = node_key("line");
@@ -333,7 +333,7 @@ async fn an_explicit_model_on_an_empty_params_element_inserts_the_pair() {
         .update_semantic_generation_recipe(
             line,
             SemanticGenerationRecipeEdit::new()
-                .with_model(SemanticGenerationModel::explicit("studio", "text-preview")),
+                .with_model(SemanticGenerationModel::explicit("studio", "image-preview")),
             revision(&handle, "canvases/main/nodes/line.xml"),
         )
         .await
@@ -342,7 +342,7 @@ async fn an_explicit_model_on_an_empty_params_element_inserts_the_pair() {
         read(&handle, "canvases/main/nodes/line.xml").await,
         original.replace(
             "<params />",
-            "<params provider=\"studio\" model=\"text-preview\" />"
+            "<params provider=\"studio\" model=\"image-preview\" />"
         )
     );
 }
@@ -373,7 +373,7 @@ async fn clearing_a_prompt_in_a_self_closing_element_keeps_it_self_closing() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;
     create_project(&handle, &temp).await;
-    let original = "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt />\n</text-gen>\n";
+    let original = "<image-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt />\n</image-gen>\n";
     write(&handle, "canvases/main/nodes/line.xml", original).await;
     refresh(&handle).await;
     let line = node_key("line");

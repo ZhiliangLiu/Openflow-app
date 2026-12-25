@@ -200,7 +200,7 @@ fn xml_attributes(file: &str, element: Node<'_, '_>) -> Result<Map<String, Value
         "entity" => &["id", "kind", "name", "default-variant"],
         "variant" => &["id", "name"],
         "media" => &["id", "src"],
-        "text-gen" | "image-gen" | "video-gen" | "audio-gen" => &["id", "name", "locked"],
+        "image-gen" | "video-gen" | "audio-gen" => &["id", "name", "locked"],
         "ref" => &["role", "target"],
         "marker" => &["id", "label", "t", "start", "end"],
         _ => &[],
@@ -297,13 +297,13 @@ fn xml_object(
                 continue;
             }
             ("entity", "summary") | ("variant", "desc") => xml_text(file, child, source)?,
-            ("text-gen" | "image-gen" | "video-gen" | "audio-gen", "prompt") => {
+            ("image-gen" | "video-gen" | "audio-gen", "prompt") => {
                 xml_text(file, child, source)?
             }
-            ("text-gen" | "image-gen" | "video-gen" | "audio-gen", "params") => {
+            ("image-gen" | "video-gen" | "audio-gen", "params") => {
                 Value::Object(xml_object(file, child, source)?)
             }
-            ("text-gen" | "image-gen" | "video-gen" | "audio-gen", "inputs" | "markers") => {
+            ("image-gen" | "video-gen" | "audio-gen", "inputs" | "markers") => {
                 let mut wrapper = xml_object(file, child, source)?;
                 wrapper.remove("list").unwrap_or_else(|| json!([]))
             }
@@ -340,7 +340,7 @@ fn xml(file: &str, source: &str, category: &str) -> Result<Value, Issue> {
     let mut object = xml_object(file, element, source)?;
     match (category, kind) {
         ("entities", "entity") => {}
-        ("nodes", "text-gen" | "image-gen" | "video-gen" | "audio-gen") => {
+        ("nodes", "image-gen" | "video-gen" | "audio-gen") => {
             if object.insert("kind".into(), json!(kind)).is_some() {
                 return Err(xml_issue(file, element, "节点类型由根标签指定"));
             }

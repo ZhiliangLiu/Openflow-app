@@ -56,7 +56,6 @@ pub(crate) struct ParsedSource {
     pub(crate) headings: Vec<HeadingCandidate>,
     pub(crate) usages: Vec<RawUsage>,
     pub(crate) media_outputs: Vec<(SymbolId, String, String)>,
-    pub(crate) text_outputs: Vec<schema::TextOutput>,
     pub(crate) manifest: Option<ProjectManifest>,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
@@ -77,7 +76,6 @@ pub enum SourceCategory {
     GenerationNode,
     Document,
     MediaOutput,
-    TextOutput,
     Manifest,
     Opaque,
 }
@@ -89,7 +87,6 @@ impl SourceCategory {
             Self::GenerationNode => "generation_node",
             Self::Document => "document",
             Self::MediaOutput => "media_output",
-            Self::TextOutput => "text_output",
             Self::Manifest => "manifest",
             Self::Opaque => "opaque",
         }
@@ -143,9 +140,6 @@ fn scoped_path_category(tail: &str) -> Option<SourceCategory> {
         if output.ends_with(".json") {
             return Some(SourceCategory::MediaOutput);
         }
-        if output.ends_with(".md") {
-            return Some(SourceCategory::TextOutput);
-        }
     }
     None
 }
@@ -180,9 +174,7 @@ fn parse_source_with_scope(
     let Ok(decoded) = std::str::from_utf8(&file.bytes) else {
         let code = match source_category(&path) {
             SourceCategory::Entity | SourceCategory::GenerationNode => DiagnosticCode::INVALID_XML,
-            SourceCategory::Document | SourceCategory::TextOutput => {
-                DiagnosticCode::INVALID_MARKDOWN
-            }
+            SourceCategory::Document => DiagnosticCode::INVALID_MARKDOWN,
             SourceCategory::MediaOutput | SourceCategory::Manifest | SourceCategory::Opaque => {
                 DiagnosticCode::INVALID_VALUE
             }
@@ -200,7 +192,6 @@ fn parse_source_with_scope(
         SourceCategory::GenerationNode => parse_node_source(&path, &revision, &text, &scope),
         SourceCategory::Document => parse_document_source(&path, &revision, &text, markdown),
         SourceCategory::MediaOutput => parse_media_output_source(&path, &revision, &text),
-        SourceCategory::TextOutput => parse_text_output_source(&path, &revision, &text),
         SourceCategory::Manifest => parse_manifest_source(&path, &revision, &text),
         SourceCategory::Opaque => Ok(ParsedSource::new(text)),
     };
@@ -1040,27 +1031,6 @@ fn parse_media_output_source(
     Ok(source)
 }
 
-fn parse_text_output_source(
-    path: &str,
-    revision: &str,
-    text: &Arc<str>,
-) -> Result<ParsedSource, Vec<Diagnostic>> {
-    let node = path
-        .rsplit_once('/')
-        .map(|(_, file)| file)
-        .and_then(|file| file.strip_suffix(".md"))
-        .unwrap_or_default();
-    let parsed = schema::parse_text_output(text, node, revision);
-    let diagnostics = parsed.diagnostics().to_vec();
-    let Some(output) = parsed.value() else {
-        return Err(diagnostics);
-    };
-    let mut source = ParsedSource::new(Arc::clone(text));
-    source.diagnostics = diagnostics;
-    source.text_outputs.push(output.clone());
-    Ok(source)
-}
-
 fn parse_manifest_source(
     _path: &str,
     revision: &str,
@@ -1362,15 +1332,6 @@ fn apply_delta(
                     .insert(output_path.clone(), (key.clone(), source_path.clone()));
                 snapshot.output_files.insert(output_path.clone(), key);
             }
-            for output in &source.text_outputs {
-                let key = NodeKey::new(source.scope.clone(), output.node().clone());
-                impacted.insert(key.clone());
-                snapshot.text_outputs.insert(key.clone(), output.clone());
-                snapshot
-                    .text_outputs_by_file
-                    .insert(path.clone(), (key.clone(), output.clone()));
-                snapshot.output_files.insert(path.clone(), key);
-            }
         }
     }
     for (key, existed) in before {
@@ -1450,32 +1411,17 @@ fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
     snapshot.diagnostics.remove(path);
     snapshot.files.remove(path);
     if let Some(node) = snapshot.output_files.remove(path) {
-        if path.ends_with(".json") {
-            snapshot.media_outputs_by_file.remove(path);
-            let survivor = snapshot
-                .media_outputs_by_file
-                .iter()
-                .filter(|(_, (entry_node, _))| entry_node == &node)
-                .min_by(|(left, _), (right, _)| left.cmp(right))
-                .map(|(_, (_, source_path))| source_path.clone());
-            if let Some(source_path) = survivor {
-                snapshot.media_outputs.insert(node, source_path);
-            } else {
-                snapshot.media_outputs.remove(&node);
-            }
+        snapshot.media_outputs_by_file.remove(path);
+        let survivor = snapshot
+            .media_outputs_by_file
+            .iter()
+            .filter(|(_, (entry_node, _))| entry_node == &node)
+            .min_by(|(left, _), (right, _)| left.cmp(right))
+            .map(|(_, (_, source_path))| source_path.clone());
+        if let Some(source_path) = survivor {
+            snapshot.media_outputs.insert(node, source_path);
         } else {
-            snapshot.text_outputs_by_file.remove(path);
-            let survivor = snapshot
-                .text_outputs_by_file
-                .iter()
-                .filter(|(_, (entry_node, _))| entry_node == &node)
-                .min_by(|(left, _), (right, _)| left.cmp(right))
-                .map(|(_, (_, output))| output.clone());
-            if let Some(output) = survivor {
-                snapshot.text_outputs.insert(node, output);
-            } else {
-                snapshot.text_outputs.remove(&node);
-            }
+            snapshot.media_outputs.remove(&node);
         }
     }
 }
@@ -1872,11 +1818,6 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             continue;
         }
         conflicted.insert(node.clone());
-        let has_media = snapshot.media_outputs.contains_key(node);
-        let has_text = snapshot.text_outputs.contains_key(node);
-        if has_media && has_text {
-            continue;
-        }
         let Some(first) = paths.first() else {
             continue;
         };
@@ -1907,27 +1848,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
     }
     let mut media_owners = BTreeMap::<String, (NodeKey, String)>::new();
     for (path, node) in &snapshot.output_files {
-        let has_media = snapshot.media_outputs.contains_key(node);
-        let has_text = snapshot.text_outputs.contains_key(node);
-        if has_media && has_text {
-            conflicted.insert(node.clone());
-            let diagnostic = Diagnostic::new(
-                DiagnosticCode::OUTPUT_OWNER_CONFLICT,
-                Severity::Error,
-                0..0,
-                snapshot
-                    .files
-                    .get(path)
-                    .map(|file| file.revision.clone())
-                    .unwrap_or_default(),
-            )
-            .with_field("node")
-            .with_expected("unique-output-owner");
-            collected.push((path.clone(), diagnostic));
-        }
-        if path.ends_with(".json")
-            && let Some((_, source)) = snapshot.media_outputs_by_file.get(path)
-        {
+        if let Some((_, source)) = snapshot.media_outputs_by_file.get(path) {
             if let Some((first_node, first)) = media_owners.get(source) {
                 conflicted.insert(node.clone());
                 conflicted.insert(first_node.clone());
@@ -2158,7 +2079,6 @@ pub struct ResolvedTarget {
     pub(crate) summary: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) anchor_en: Option<String>,
-    pub(crate) output_text: Option<String>,
     pub(crate) media: Option<ResolvedMedia>,
     pub(crate) audio_media: Option<ResolvedMedia>,
     pub(crate) marker_time: Option<MarkerTime>,
@@ -2204,10 +2124,6 @@ impl ResolvedTarget {
 
     pub fn anchor_en(&self) -> Option<&str> {
         self.anchor_en.as_deref()
-    }
-
-    pub fn output_text(&self) -> Option<&str> {
-        self.output_text.as_deref()
     }
 
     pub fn media(&self) -> Option<&ResolvedMedia> {
@@ -2350,12 +2266,12 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
             }
         }
         SymbolCategory::GenerationNode => {
-            let generation_kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+            let generation_kind = row.generation_kind();
             match selector {
                 SelectorValue::Name | SelectorValue::Output => Ok(()),
                 SelectorValue::Image
-                    if generation_kind == GenerationKind::Image
-                        || generation_kind == GenerationKind::Video =>
+                    if generation_kind == Some(GenerationKind::Image)
+                        || generation_kind == Some(GenerationKind::Video) =>
                 {
                     Ok(())
                 }
@@ -2364,7 +2280,7 @@ fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), Reso
                 | SelectorValue::Time(_)
                 | SelectorValue::Frame(_)
                 | SelectorValue::Ratio(_)
-                    if generation_kind == GenerationKind::Video =>
+                    if generation_kind == Some(GenerationKind::Video) =>
                 {
                     Ok(())
                 }
@@ -2485,7 +2401,6 @@ fn resolve_media_path(
         summary: None,
         description: None,
         anchor_en: None,
-        output_text: None,
         media: Some(ResolvedMedia {
             path: path.to_owned(),
             media_type,
@@ -2771,18 +2686,10 @@ pub(crate) fn resolve_internal_in_scope(
     }
     let display_name = row.display_name.clone();
     let display_path = entity_display_path(snapshot, row);
-    let mut output_text = None;
     let mut media = None;
     let mut marker_time = None;
     match row.category {
         SymbolCategory::GenerationNode => match selector {
-            Some(SelectorValue::Output) => {
-                if let Some(output) = snapshot.text_outputs.get(&row.node_key()) {
-                    output_text = Some(output.body().to_owned());
-                } else if let Some(found) = output_media(row, snapshot) {
-                    media = Some(found);
-                }
-            }
             Some(
                 SelectorValue::Image
                 | SelectorValue::First
@@ -2794,7 +2701,8 @@ pub(crate) fn resolve_internal_in_scope(
                 media = output_media(row, snapshot).map(|found| found.with_selector(selector));
             }
             Some(
-                SelectorValue::Name
+                SelectorValue::Output
+                | SelectorValue::Name
                 | SelectorValue::Summary
                 | SelectorValue::Desc
                 | SelectorValue::Anchor
@@ -2802,12 +2710,6 @@ pub(crate) fn resolve_internal_in_scope(
             )
             | None => {
                 media = output_media(row, snapshot);
-                if row.generation_kind() == Some(GenerationKind::Text) {
-                    output_text = snapshot
-                        .text_outputs
-                        .get(&row.node_key())
-                        .map(|output| output.body().to_owned());
-                }
             }
         },
         SymbolCategory::TimeMarker => {
@@ -2892,7 +2794,6 @@ pub(crate) fn resolve_internal_in_scope(
         summary: row.summary().map(str::to_owned),
         description: row.description().map(str::to_owned),
         anchor_en: row.anchor_en().map(str::to_owned),
-        output_text,
         media,
         audio_media,
         marker_time,
@@ -2946,37 +2847,6 @@ impl AudioMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct TextPromptPolicy {
-    pub(crate) vision: bool,
-    pub(crate) doc_glossary: bool,
-}
-
-impl TextPromptPolicy {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_vision(mut self, vision: bool) -> Self {
-        self.vision = vision;
-        self
-    }
-
-    pub fn with_doc_glossary(mut self, doc_glossary: bool) -> Self {
-        self.doc_glossary = doc_glossary;
-        self
-    }
-
-    pub fn vision(&self) -> bool {
-        self.vision
-    }
-
-    pub fn doc_glossary(&self) -> bool {
-        self.doc_glossary
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum InputRole {
@@ -2992,7 +2862,6 @@ pub enum InputRole {
     AudioReference,
     BackgroundAudio,
     LipSyncAudio,
-    SystemContext,
     Attachment,
     Sequence,
 }
@@ -3012,7 +2881,6 @@ impl InputRole {
             "audio-reference" => Some(Self::AudioReference),
             "background-audio" => Some(Self::BackgroundAudio),
             "lip-sync-audio" => Some(Self::LipSyncAudio),
-            "system-context" => Some(Self::SystemContext),
             "attachment" => Some(Self::Attachment),
             "sequence" => Some(Self::Sequence),
             _ => None,
@@ -3033,7 +2901,6 @@ impl InputRole {
             Self::AudioReference => "audio-reference",
             Self::BackgroundAudio => "background-audio",
             Self::LipSyncAudio => "lip-sync-audio",
-            Self::SystemContext => "system-context",
             Self::Attachment => "attachment",
             Self::Sequence => "sequence",
         }
@@ -3053,8 +2920,7 @@ impl InputRole {
             | Self::AudioReference
             | Self::BackgroundAudio
             | Self::LipSyncAudio => Some(MediaType::Audio),
-            Self::SystemContext | Self::Sequence => None,
-            Self::Attachment => None,
+            Self::Attachment | Self::Sequence => None,
         }
     }
 
@@ -3078,7 +2944,6 @@ impl InputRole {
             Self::FirstFrame
                 | Self::LastFrame
                 | Self::StyleReference
-                | Self::SystemContext
                 | Self::VoiceReference
                 | Self::LipSyncAudio
         )
@@ -3091,7 +2956,6 @@ pub enum Consumer {
     ImagePrompt,
     VideoPrompt,
     AudioPrompt(AudioMode),
-    TextPrompt(TextPromptPolicy),
     Input(InputRole),
     ExpandedDocument,
     EntityDescription,
@@ -3581,10 +3445,6 @@ impl ModelSchema {
     pub fn voice_parameter(&self) -> Option<&str> {
         self.voice_parameter.as_deref()
     }
-
-    pub fn language_parameter(&self) -> Option<&str> {
-        self.language_parameter.as_deref()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3837,7 +3697,6 @@ impl TypedParams {
 pub enum PromptPart {
     Text(String),
     Slot(usize),
-    Language(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3880,9 +3739,6 @@ pub enum SlotSource {
         path: String,
         selector: Option<SelectorValue>,
     },
-    TextOutput {
-        node: SymbolId,
-    },
     Marker {
         address: String,
     },
@@ -3904,7 +3760,6 @@ impl SlotSource {
                     None => address,
                 }
             }
-            Self::TextOutput { node } => format!("output:{node}"),
             Self::Marker { address } => format!("marker:{address}"),
             Self::PendingUpstream { node, .. } => format!("pending:{node}"),
         }
@@ -3913,7 +3768,7 @@ impl SlotSource {
     pub fn pending_upstream(&self) -> Option<(&SymbolId, &str)> {
         match self {
             Self::PendingUpstream { node, display_name } => Some((node, display_name.as_str())),
-            Self::Media { .. } | Self::TextOutput { .. } | Self::Marker { .. } => None,
+            Self::Media { .. } | Self::Marker { .. } => None,
         }
     }
 }
@@ -4289,14 +4144,6 @@ fn role_for_media_type(
             MediaType::Audio => Some(InputRole::AudioReference),
             MediaType::Image | MediaType::Video | MediaType::Other => None,
         },
-        Consumer::TextPrompt(policy) => {
-            if policy.vision() && model.vision() && (media_type.is_image() || media_type.is_video())
-            {
-                Some(InputRole::ReferenceImage)
-            } else {
-                None
-            }
-        }
         Consumer::Input(role) => Some(*role),
         Consumer::ExpandedDocument
         | Consumer::EntityDescription
@@ -4313,7 +4160,6 @@ fn is_visual_prompt(consumer: &Consumer) -> bool {
     match consumer {
         Consumer::ImagePrompt | Consumer::VideoPrompt => true,
         Consumer::AudioPrompt(_)
-        | Consumer::TextPrompt(_)
         | Consumer::Input(_)
         | Consumer::ExpandedDocument
         | Consumer::EntityDescription
@@ -4350,20 +4196,6 @@ fn implicit_media_priority(role: InputRole, target: &ResolvedTarget) -> u32 {
     }
 }
 
-fn implicit_media_allowed(consumer: &Consumer, model: &ModelSchema) -> bool {
-    match consumer {
-        Consumer::TextPrompt(policy) => policy.vision() && model.vision(),
-        Consumer::ImagePrompt
-        | Consumer::VideoPrompt
-        | Consumer::AudioPrompt(_)
-        | Consumer::Input(_)
-        | Consumer::ExpandedDocument
-        | Consumer::EntityDescription
-        | Consumer::Chat
-        | Consumer::Display => true,
-    }
-}
-
 fn media_type_name(media_type: MediaType) -> &'static str {
     match media_type {
         MediaType::Image => "image",
@@ -4373,12 +4205,11 @@ fn media_type_name(media_type: MediaType) -> &'static str {
     }
 }
 
-fn generation_media_type(kind: GenerationKind) -> Option<MediaType> {
+fn generation_media_type(kind: GenerationKind) -> MediaType {
     match kind {
-        GenerationKind::Image => Some(MediaType::Image),
-        GenerationKind::Video => Some(MediaType::Video),
-        GenerationKind::Audio => Some(MediaType::Audio),
-        GenerationKind::Text => None,
+        GenerationKind::Image => MediaType::Image,
+        GenerationKind::Video => MediaType::Video,
+        GenerationKind::Audio => MediaType::Audio,
     }
 }
 
@@ -4433,26 +4264,16 @@ fn pending_generation_candidates(
     model: &ModelSchema,
     kind: GenerationKind,
 ) -> Vec<CandidateSlot> {
-    let Some(media_type) = generation_media_type(kind) else {
-        return Vec::new();
-    };
+    let media_type = generation_media_type(kind);
     let candidate = |role: InputRole, transform: SlotTransform, priority: u32| {
         pending_candidate(role, target, transform, false, true, priority)
     };
     match kind {
-        GenerationKind::Image => {
-            if !implicit_media_allowed(consumer, model) {
-                return Vec::new();
-            }
-            role_for_media_type(consumer, media_type, None, model)
-                .and_then(|role| candidate(role, media_transform_for(role, None, media_type), 2))
-                .into_iter()
-                .collect()
-        }
+        GenerationKind::Image => role_for_media_type(consumer, media_type, None, model)
+            .and_then(|role| candidate(role, media_transform_for(role, None, media_type), 2))
+            .into_iter()
+            .collect(),
         GenerationKind::Video => {
-            if !implicit_media_allowed(consumer, model) {
-                return Vec::new();
-            }
             if matches!(consumer, Consumer::VideoPrompt) {
                 [
                     candidate(InputRole::ReferenceVideo, SlotTransform::Whole, 0),
@@ -4478,14 +4299,12 @@ fn pending_generation_candidates(
                     .collect()
             }
             Consumer::ImagePrompt
-            | Consumer::TextPrompt(_)
             | Consumer::Input(_)
             | Consumer::ExpandedDocument
             | Consumer::EntityDescription
             | Consumer::Chat
             | Consumer::Display => Vec::new(),
         },
-        GenerationKind::Text => Vec::new(),
     }
 }
 
@@ -4547,9 +4366,6 @@ fn media_generation_effect(
 ) -> bool {
     match kind {
         GenerationKind::Image => {
-            if !implicit_media_allowed(consumer, model) {
-                return false;
-            }
             match target.media() {
                 Some(media) => match role_for_media(consumer, media, None, model) {
                     Some(role) => {
@@ -4577,9 +4393,6 @@ fn media_generation_effect(
             }
         }
         GenerationKind::Video => {
-            if !implicit_media_allowed(consumer, model) {
-                return false;
-            }
             match target.media() {
                 Some(media) => {
                     let mut candidates = Vec::new();
@@ -4625,7 +4438,6 @@ fn media_generation_effect(
                 Consumer::VideoPrompt => Some(InputRole::LipSyncAudio),
                 Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
                 Consumer::ImagePrompt
-                | Consumer::TextPrompt(_)
                 | Consumer::Input(_)
                 | Consumer::ExpandedDocument
                 | Consumer::EntityDescription
@@ -4651,7 +4463,6 @@ fn media_generation_effect(
                 None => pending_media_effect(effect, target, consumer, model, mode, kind),
             }
         }
-        GenerationKind::Text => false,
     }
 }
 
@@ -4701,9 +4512,6 @@ fn character_visual_marker_expected(
     model: &ModelSchema,
     suppress_implicit_visual: bool,
 ) -> bool {
-    if !implicit_media_allowed(consumer, model) {
-        return false;
-    }
     let Some(media) = target.media() else {
         return false;
     };
@@ -4767,8 +4575,8 @@ pub(crate) fn field_text(target: &ResolvedTarget, selector: SelectorValue) -> Op
                 .unwrap_or_default()
                 .to_owned(),
         ),
-        SelectorValue::Output => target.output_text().map(str::to_owned),
-        SelectorValue::Image
+        SelectorValue::Output
+        | SelectorValue::Image
         | SelectorValue::First
         | SelectorValue::Last
         | SelectorValue::Time(_)
@@ -4782,9 +4590,9 @@ fn push_field_text(
     effect: &mut ReferenceEffect,
     target: &ResolvedTarget,
     selector: SelectorValue,
-) -> bool {
+) {
     let Some(text) = field_text(target, selector) else {
-        return false;
+        return;
     };
     effect.push_text(text);
     if selector == SelectorValue::Anchor && target.anchor_en().is_none() {
@@ -4795,7 +4603,6 @@ fn push_field_text(
             Some("<anchor lang=\"en\"> on the selected variant"),
         );
     }
-    true
 }
 
 fn chat_card(target: &ResolvedTarget) -> String {
@@ -4826,28 +4633,6 @@ fn input_effect(
     mode: CompileMode,
 ) -> ReferenceEffect {
     let mut effect = ReferenceEffect::default();
-    if role == InputRole::SystemContext {
-        if let Some(selector) = selector
-            && push_field_text(&mut effect, target, selector)
-        {
-            return effect;
-        }
-        if matches!(
-            target.category(),
-            SymbolCategory::Document | SymbolCategory::Section
-        ) {
-            effect.fragments.push(EffectFragment::DocumentBody {
-                address: target.address().to_owned(),
-            });
-            return effect;
-        }
-        if let Some(output) = target.output_text() {
-            effect.push_text(output);
-            return effect;
-        }
-        effect.push_text(target.display_name());
-        return effect;
-    }
     if !model.accepts(role) {
         effect.push_diagnostic_detail(
             DiagnosticCode::UNSUPPORTED_INPUT_ROLE,
@@ -4861,7 +4646,7 @@ fn input_effect(
     let Some(media) = target.media() else {
         match target.category() {
             SymbolCategory::GenerationNode => {
-                let media_type = target.generation_kind().and_then(generation_media_type);
+                let media_type = target.generation_kind().map(generation_media_type);
                 let transform = pending_transform(role, selector, media_type);
                 let frame_transform = matches!(
                     transform,
@@ -5065,8 +4850,7 @@ fn reference_effect_with_mode(
         Consumer::Input(role) => return input_effect(target, selector, role, model, mode),
         Consumer::ImagePrompt
         | Consumer::VideoPrompt
-        | Consumer::AudioPrompt(_)
-        | Consumer::TextPrompt(_) => {}
+        | Consumer::AudioPrompt(_) => {}
     }
     if let Some(selector) = selector {
         if selector_is_text(selector) {
@@ -5077,10 +4861,6 @@ fn reference_effect_with_mode(
             return effect;
         }
         if selector == SelectorValue::Output {
-            if let Some(text) = target.output_text() {
-                effect.push_text(text);
-                return effect;
-            }
             if let Some(media) = target.media() {
                 match role_for_media(&consumer, media, None, model) {
                     Some(role) => {
@@ -5111,7 +4891,7 @@ fn reference_effect_with_mode(
         if selector == SelectorValue::Image || selector_is_frame(selector) {
             let media_type = match target.media() {
                 Some(media) => Some(media.media_type()),
-                None => target.generation_kind().and_then(generation_media_type),
+                None => target.generation_kind().map(generation_media_type),
             };
             let Some(media_type) = media_type else {
                 effect.push_diagnostic(
@@ -5188,12 +4968,6 @@ fn reference_effect_with_mode(
                 if is_visual_prompt(&consumer) {
                     effect.push_long_style_default(target);
                 }
-            }
-            if !implicit_media_allowed(&consumer, model) {
-                if text_after_marker {
-                    append_visual_text(&mut effect, target, english_anchor, false);
-                }
-                return effect;
             }
             if suppress_implicit_visual
                 && selector.is_none()
@@ -5273,18 +5047,6 @@ fn reference_effect_with_mode(
             effect
         }
         SymbolCategory::GenerationNode => match target.generation_kind() {
-            Some(GenerationKind::Text) => {
-                effect.push_text(target.display_name());
-                match target.output_text() {
-                    Some(output) => effect.push_text(output.to_owned()),
-                    None => effect.push_diagnostic(
-                        DiagnosticCode::MISSING_OUTPUT,
-                        Severity::Error,
-                        "an adopted text output",
-                    ),
-                }
-                effect
-            }
             Some(GenerationKind::Image) => {
                 let slot_bound = media_generation_effect(
                     &mut effect,
@@ -5375,13 +5137,6 @@ fn reference_effect_with_mode(
                         None
                     }
                 }
-                Consumer::TextPrompt(policy) => {
-                    if policy.vision() && model.vision() && media.media_type().is_video() && point {
-                        Some(InputRole::ReferenceImage)
-                    } else {
-                        None
-                    }
-                }
                 Consumer::Input(_)
                 | Consumer::ExpandedDocument
                 | Consumer::EntityDescription
@@ -5397,22 +5152,16 @@ fn reference_effect_with_mode(
                     Severity::Warning,
                     role.as_str(),
                 ),
-                None => {
-                    if !matches!(consumer, Consumer::TextPrompt(_)) {
-                        effect.push_diagnostic(
-                            DiagnosticCode::IMPLICIT_SLOT_DROPPED,
-                            Severity::Warning,
-                            "a marker the model can bind",
-                        );
-                    }
-                }
+                None => effect.push_diagnostic(
+                    DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                    Severity::Warning,
+                    "a marker the model can bind",
+                ),
             }
             effect
         }
         SymbolCategory::Media => {
-            if implicit_media_allowed(&consumer, model)
-                && let Some(media) = target.media()
-            {
+            if let Some(media) = target.media() {
                 match role_for_media(&consumer, media, selector, model)
                     .map(|role| style_aware_role(role, target, &consumer, model))
                 {
@@ -5573,7 +5322,6 @@ impl CompilePlan {
 #[derive(Clone, Debug)]
 enum CompiledFragment {
     Text(String),
-    Language(String),
     Slot(u32),
     SlotOrText(u32, String),
 }
@@ -5673,8 +5421,7 @@ fn role_fits(counts: &SlotCounts, model: &ModelSchema, role: InputRole) -> bool 
         | InputRole::InpaintMask
         | InputRole::ControlDepth
         | InputRole::ControlPose
-        | InputRole::Attachment
-        | InputRole::SystemContext => counts.image < model.image_slots(),
+        | InputRole::Attachment => counts.image < model.image_slots(),
         InputRole::Sequence => false,
     }
 }
@@ -5693,8 +5440,7 @@ fn role_counts(counts: &mut SlotCounts, role: InputRole) {
         | InputRole::InpaintMask
         | InputRole::ControlDepth
         | InputRole::ControlPose
-        | InputRole::Attachment
-        | InputRole::SystemContext => counts.image += 1,
+        | InputRole::Attachment => counts.image += 1,
         InputRole::Sequence => {}
     }
 }
@@ -5913,9 +5659,6 @@ fn prompt_parts(
     for fragment in fragments {
         match fragment {
             CompiledFragment::Text(text) => parts.push(PromptPart::Text(text.clone())),
-            CompiledFragment::Language(language) => {
-                parts.push(PromptPart::Language(language.clone()));
-            }
             CompiledFragment::Slot(group) => {
                 if let Some(index) = group_indexes.get(group) {
                     parts.push(PromptPart::Slot(*index));
@@ -5935,9 +5678,7 @@ fn prompt_parts(
 fn first_slot_group(fragments: &[CompiledFragment]) -> Option<u32> {
     fragments.iter().find_map(|fragment| match fragment {
         CompiledFragment::Slot(group) => Some(*group),
-        CompiledFragment::Text(_)
-        | CompiledFragment::Language(_)
-        | CompiledFragment::SlotOrText(..) => None,
+        CompiledFragment::Text(_) | CompiledFragment::SlotOrText(..) => None,
     })
 }
 
@@ -6078,10 +5819,6 @@ fn update_compile_fingerprint_body(
                 hasher.update(b"part:text");
                 update_hash(hasher, text);
             }
-            PromptPart::Language(language) => {
-                hasher.update(b"part:language");
-                update_hash(hasher, language);
-            }
             PromptPart::Slot(index) => {
                 hasher.update(b"part:slot");
                 hasher.update(&(*index as u64).to_le_bytes());
@@ -6124,16 +5861,6 @@ fn update_fingerprint_source(
                 None => {
                     hasher.update(&[0]);
                 }
-            }
-        }
-        SlotSource::TextOutput { node } => {
-            hasher.update(b"text-output");
-            update_hash(hasher, node.as_str());
-            if let Some(output) = snapshot.text_outputs.get(&NodeKey::global(node.clone())) {
-                hasher.update(&[1]);
-                update_hash(hasher, output.body());
-            } else {
-                hasher.update(&[0]);
             }
         }
         SlotSource::Marker { address } => {
@@ -6187,7 +5914,7 @@ fn slot_media_path(snapshot: &SemanticSnapshot, source: &SlotSource) -> Option<S
             let resolved = resolve_internal(snapshot, &target).ok()?;
             resolved.media().map(|media| media.path().to_owned())
         }
-        SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => None,
+        SlotSource::PendingUpstream { .. } => None,
     }
 }
 
@@ -6201,14 +5928,7 @@ fn is_creative_key(name: &str) -> bool {
 }
 
 fn is_structural_key(name: &str) -> bool {
-    matches!(
-        name,
-        "provider" | "model" | "mode" | "vision" | "doc-glossary"
-    )
-}
-
-fn boolean_param(params: &BTreeMap<String, String>, name: &str) -> bool {
-    params.get(name).is_some_and(|value| value == "true")
+    matches!(name, "provider" | "model" | "mode")
 }
 
 fn unescape_xml_text(text: &str) -> String {
@@ -6300,14 +6020,13 @@ fn literal_prompt_text(text: &str, range: Range<usize>, decode_xml: bool) -> Str
 fn expand_effect_fragments(
     snapshot: &SemanticSnapshot,
     effect: &ReferenceEffect,
-    glossary: &mut Vec<(String, String)>,
 ) -> Vec<EffectFragment> {
     effect
         .fragments()
         .iter()
         .map(|fragment| match fragment {
             EffectFragment::DocumentBody { address } => {
-                EffectFragment::Text(expand_document_body(snapshot, address, glossary))
+                EffectFragment::Text(expand_document_body(snapshot, address))
             }
             EffectFragment::Text(text) => EffectFragment::Text(text.clone()),
             EffectFragment::Slot(group) => EffectFragment::Slot(*group),
@@ -6315,11 +6034,7 @@ fn expand_effect_fragments(
         .collect()
 }
 
-fn expand_document_body(
-    snapshot: &SemanticSnapshot,
-    address: &str,
-    glossary: &mut Vec<(String, String)>,
-) -> String {
+fn expand_document_body(snapshot: &SemanticSnapshot, address: &str) -> String {
     let Some(row) = snapshot.row(address) else {
         return String::new();
     };
@@ -6359,27 +6074,7 @@ fn expand_document_body(
             expanded.push_str(between);
         }
         match resolve_internal(snapshot, &usage.target) {
-            Ok(resolved) => {
-                expanded.push_str(resolved.display_name());
-                if matches!(
-                    resolved.category(),
-                    SymbolCategory::Entity | SymbolCategory::Variant
-                ) {
-                    let entry = resolved
-                        .description()
-                        .filter(|description| !description.is_empty())
-                        .map_or_else(
-                            || resolved.display_name().to_owned(),
-                            |description| format!("{}: {description}", resolved.display_name()),
-                        );
-                    if !glossary
-                        .iter()
-                        .any(|(existing, _)| existing == resolved.address())
-                    {
-                        glossary.push((resolved.address().to_owned(), entry));
-                    }
-                }
-            }
+            Ok(resolved) => expanded.push_str(resolved.display_name()),
             Err(_) => {
                 if let Some(original) = text.get(usage.range.clone()) {
                     expanded.push_str(original);
@@ -6870,7 +6565,10 @@ fn compile_with_prompt(
             .with_expected("a generation node"),
         ]);
     };
-    if row.category() != SymbolCategory::GenerationNode {
+    let Some(kind) = row
+        .generation_kind()
+        .filter(|_| row.category() == SymbolCategory::GenerationNode)
+    else {
         return CompileResult::Invalid(vec![
             Diagnostic::new(
                 DiagnosticCode::INVALID_PARAMETER,
@@ -6881,7 +6579,7 @@ fn compile_with_prompt(
             .with_field("node")
             .with_expected("a generation node"),
         ]);
-    }
+    };
     let revision = row.revision().to_owned();
     let path = row.file().to_owned();
     let definition = row.definition().clone();
@@ -6890,7 +6588,6 @@ fn compile_with_prompt(
         return CompileResult::Invalid(file_diagnostics);
     }
     let mut diagnostics = Vec::new();
-    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
     let source_params = row.generation_params();
     let mut values = source_params
         .map(|params| {
@@ -7026,7 +6723,6 @@ fn compile_with_prompt(
         if is_structural_key(&name) {
             let valid_here = match name.as_str() {
                 "mode" => kind == GenerationKind::Audio,
-                "vision" | "doc-glossary" => kind == GenerationKind::Text,
                 "provider" | "model" => true,
                 _ => true,
             };
@@ -7060,11 +6756,7 @@ fn compile_with_prompt(
             );
         }
     }
-    let policy = TextPromptPolicy::new()
-        .with_vision(boolean_param(&values, "vision"))
-        .with_doc_glossary(boolean_param(&values, "doc-glossary"));
     let consumer = match kind {
-        GenerationKind::Text => Consumer::TextPrompt(policy),
         GenerationKind::Image => Consumer::ImagePrompt,
         GenerationKind::Video => Consumer::VideoPrompt,
         GenerationKind::Audio => Consumer::AudioPrompt(mode.unwrap_or(AudioMode::Tts)),
@@ -7189,7 +6881,6 @@ fn compile_with_prompt(
     let mut collector = SlotCollector::default();
     let mut fragments: Vec<CompiledFragment> = Vec::new();
     let mut requests: Vec<MediaFactRequest> = Vec::new();
-    let mut glossary: Vec<(String, String)> = Vec::new();
     let mut seen: BTreeMap<String, Option<u32>> = BTreeMap::new();
     let mut style_references: Vec<(usize, u32)> = Vec::new();
     let mut upstream_reported: BTreeSet<String> = BTreeSet::new();
@@ -7226,14 +6917,12 @@ fn compile_with_prompt(
         if role == InputRole::Sequence {
             continue;
         }
-        if role != InputRole::SystemContext {
-            record_explicit_visual_media(
-                snapshot,
-                &resolved,
-                &mut explicit_visual_roots,
-                &mut explicit_visual_variants,
-            );
-        }
+        record_explicit_visual_media(
+            snapshot,
+            &resolved,
+            &mut explicit_visual_roots,
+            &mut explicit_visual_variants,
+        );
         if let Some(media) = resolved.media() {
             validate_frame_media(
                 snapshot,
@@ -7266,8 +6955,8 @@ fn compile_with_prompt(
                     .with_revision(revision.clone()),
             );
         }
-        if matches!(role, InputRole::SystemContext | InputRole::ControlPose) {
-            for fragment in expand_effect_fragments(snapshot, &effect, &mut glossary) {
+        if role == InputRole::ControlPose {
+            for fragment in expand_effect_fragments(snapshot, &effect) {
                 if let EffectFragment::Text(text) = fragment {
                     fragments.push(CompiledFragment::Text(text));
                 }
@@ -7474,7 +7163,7 @@ fn compile_with_prompt(
                 );
             }
             parameters.extend(effect.parameters.iter().cloned());
-            let effect_fragments = expand_effect_fragments(snapshot, &effect, &mut glossary);
+            let effect_fragments = expand_effect_fragments(snapshot, &effect);
             collector.import(&effect, &effect_fragments, sequence, false, &mut fragments);
             if dedupe_bare_text {
                 let group = first_slot_group(fragments.get(fragment_start..).unwrap_or_default());
@@ -7550,21 +7239,6 @@ fn compile_with_prompt(
             values.insert(effect.name.clone(), effect.value.clone());
         }
     }
-    if consumer_is_doc_glossary(&consumer) && !glossary.is_empty() {
-        let glossary_text = glossary
-            .iter()
-            .map(|(_, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join("; ");
-        fragments.push(CompiledFragment::Text(glossary_text));
-    }
-    let language_name = schema.language_parameter().unwrap_or("language");
-    if kind == GenerationKind::Text
-        && schema.parameter(language_name).is_none()
-        && let Some(language) = values.get("language").cloned()
-    {
-        fragments.push(CompiledFragment::Language(language));
-    }
     let (mut slots, group_indexes) = assign_slots(
         &collector,
         schema,
@@ -7600,7 +7274,6 @@ fn compile_with_prompt(
         .iter()
         .map(|part| match part {
             PromptPart::Text(text) => text.chars().count(),
-            PromptPart::Language(language) => language.chars().count(),
             PromptPart::Slot(_) => 0,
         })
         .sum::<usize>();
@@ -7625,9 +7298,6 @@ fn compile_with_prompt(
     let params = TypedParams { values };
     let content_bound = slots.iter().all(|slot| match &slot.source {
         SlotSource::Media { .. } | SlotSource::Marker { .. } => slot.digest.is_some(),
-        SlotSource::TextOutput { node } => snapshot
-            .text_outputs
-            .contains_key(&NodeKey::global(node.clone())),
         SlotSource::PendingUpstream { .. } => false,
     });
     let (fingerprint, legacy_fingerprint) =
@@ -7643,20 +7313,6 @@ fn compile_with_prompt(
         params,
         diagnostics,
     })
-}
-
-fn consumer_is_doc_glossary(consumer: &Consumer) -> bool {
-    match consumer {
-        Consumer::TextPrompt(policy) => policy.doc_glossary(),
-        Consumer::ImagePrompt
-        | Consumer::VideoPrompt
-        | Consumer::AudioPrompt(_)
-        | Consumer::Input(_)
-        | Consumer::ExpandedDocument
-        | Consumer::EntityDescription
-        | Consumer::Chat
-        | Consumer::Display => false,
-    }
 }
 
 #[cfg(test)]
@@ -7761,7 +7417,7 @@ mod tests {
             .iter()
             .filter_map(|part| match part {
                 PromptPart::Text(text) => Some(text.as_str()),
-                PromptPart::Language(_) | PromptPart::Slot(_) => None,
+                PromptPart::Slot(_) => None,
             })
             .collect::<String>();
         assert_eq!(text, "二十年前 & 之后");
@@ -7910,7 +7566,7 @@ mod tests {
             .iter()
             .filter_map(|part| match part {
                 PromptPart::Text(text) => Some(text.as_str()),
-                PromptPart::Language(_) | PromptPart::Slot(_) => None,
+                PromptPart::Slot(_) => None,
             })
             .collect::<String>();
         assert_eq!(text, "二十年前");
@@ -7990,48 +7646,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_media_and_text_outputs_do_not_emit_spurious_src_conflict() {
-        let media_json = r#"{"version":2,"node":"shot02","src":"media/outputs/shot02.png"}"#;
-        let media_delta = parse_source_in_scope(
-            SourceFile::new(
-                "canvases/main/results/shot02.json".to_owned(),
-                "r1".to_owned(),
-                Arc::from(media_json.as_bytes()),
-            ),
-            None,
-            crate::contracts::SymbolScope::Global,
-        );
-        let text_delta = parse_source_in_scope(
-            SourceFile::new(
-                "canvases/main/results/shot02.md".to_owned(),
-                "r1".to_owned(),
-                Arc::from("generated text\n".as_bytes()),
-            ),
-            None,
-            crate::contracts::SymbolScope::Global,
-        );
-        let snapshot = update_snapshot(
-            None,
-            SemanticUpdate::new()
-                .with_file(media_delta)
-                .with_file(text_delta),
-        );
-        let text_diagnostics = snapshot.diagnostics("canvases/main/results/shot02.md");
-        assert_eq!(text_diagnostics.len(), 1);
-        assert_eq!(
-            text_diagnostics[0].code(),
-            DiagnosticCode::OUTPUT_OWNER_CONFLICT
-        );
-        assert_eq!(text_diagnostics[0].field(), Some("node"));
-
-        let media_diagnostics = snapshot.diagnostics("canvases/main/results/shot02.json");
-        assert_eq!(media_diagnostics.len(), 1);
-        assert_eq!(
-            media_diagnostics[0].code(),
-            DiagnosticCode::OUTPUT_OWNER_CONFLICT
-        );
-        assert_eq!(media_diagnostics[0].field(), Some("node"));
-
+    fn outputs_sharing_a_source_report_a_src_conflict() {
         let shared_first = parse_source_in_scope(
             SourceFile::new(
                 "canvases/main/results/shot03.json".to_owned(),
@@ -8134,8 +7749,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_conflicting_output_file_restores_surviving_media_and_text_outputs()
-    -> Result<(), String> {
+    fn removing_conflicting_output_file_restores_surviving_media_output() -> Result<(), String> {
         let canvas = SymbolId::parse("main").map_err(|error| format!("{error:?}"))?;
         let scope = SymbolScope::Canvas(canvas);
         let media_a = parse_source_in_scope(
@@ -8162,63 +7776,27 @@ mod tests {
             None,
             scope.clone(),
         );
-        let text_a = parse_source_in_scope(
-            SourceFile::new(
-                "canvases/a/results/shot03.md".to_owned(),
-                "r1".to_owned(),
-                Arc::from("alpha text\n".as_bytes()),
-            ),
-            None,
-            scope.clone(),
-        );
-        let text_b = parse_source_in_scope(
-            SourceFile::new(
-                "canvases/b/results/shot03.md".to_owned(),
-                "r1".to_owned(),
-                Arc::from("beta text\n".as_bytes()),
-            ),
-            None,
-            scope.clone(),
-        );
         let snapshot = update_snapshot(
             None,
-            SemanticUpdate::new()
-                .with_file(media_a)
-                .with_file(media_b)
-                .with_file(text_a)
-                .with_file(text_b),
+            SemanticUpdate::new().with_file(media_a).with_file(media_b),
         );
         let media_node = SymbolId::parse("shot02").map_err(|error| format!("{error:?}"))?;
-        let text_node = SymbolId::parse("shot03").map_err(|error| format!("{error:?}"))?;
-        let media_key = NodeKey::new(scope.clone(), media_node);
-        let text_key = NodeKey::new(scope, text_node);
+        let media_key = NodeKey::new(scope, media_node);
 
         let after_removing_b = update_snapshot(
             Some(&snapshot),
-            SemanticUpdate::new()
-                .with_file(FileDelta::remove("canvases/b/results/shot02.json"))
-                .with_file(FileDelta::remove("canvases/b/results/shot03.md")),
+            SemanticUpdate::new().with_file(FileDelta::remove("canvases/b/results/shot02.json")),
         );
         assert_eq!(
             after_removing_b.output_media_in(&media_key),
             Some(("media/outputs/shot02-a.png", MediaType::Image))
         );
-        assert_eq!(
-            after_removing_b
-                .text_outputs
-                .get(&text_key)
-                .map(|output| output.body()),
-            Some("alpha text\n")
-        );
 
         let after_removing_all = update_snapshot(
             Some(&after_removing_b),
-            SemanticUpdate::new()
-                .with_file(FileDelta::remove("canvases/a/results/shot02.json"))
-                .with_file(FileDelta::remove("canvases/a/results/shot03.md")),
+            SemanticUpdate::new().with_file(FileDelta::remove("canvases/a/results/shot02.json")),
         );
         assert_eq!(after_removing_all.output_media_in(&media_key), None);
-        assert!(after_removing_all.text_outputs.get(&text_key).is_none());
         Ok(())
     }
 

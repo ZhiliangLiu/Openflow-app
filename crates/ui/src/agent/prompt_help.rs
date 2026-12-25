@@ -1787,16 +1787,7 @@ impl PromptHelpBar {
             caret.offset(),
             &recency,
         );
-        let generation_kind = snapshot
-            .core()
-            .row_in_scope(&scope, self.node.as_str())
-            .and_then(|row| row.generation_kind());
-        let candidates = if generation_kind == Some(GenerationKind::Text) {
-            result.candidates().to_vec()
-        } else {
-            without_document_references(result.candidates().to_vec())
-        };
-        if candidates.is_empty() {
+        if without_document_references(result.candidates().to_vec()).is_empty() {
             return None;
         }
         Some(BarMentionContext::Completion(result.range().clone()))
@@ -1811,17 +1802,6 @@ impl PromptHelpBar {
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
         let mention_scope = self.mention_scope();
-        let documents_allowed = self
-            .app_state
-            .read(cx)
-            .semantic_snapshot()
-            .and_then(|snapshot| {
-                snapshot
-                    .core()
-                    .row_in_scope(&mention_scope, self.node.as_str())
-                    .and_then(|row| row.generation_kind())
-            })
-            == Some(GenerationKind::Text);
         let Some(input) = self.input.clone() else {
             self.dismiss_mention();
             cx.notify();
@@ -1869,11 +1849,8 @@ impl PromptHelpBar {
                     let mut symbols = result
                         .as_ref()
                         .map(|result| {
-                            let candidates = if documents_allowed {
-                                result.candidates().to_vec()
-                            } else {
-                                without_document_references(result.candidates().to_vec())
-                            };
+                            let candidates =
+                                without_document_references(result.candidates().to_vec());
                             match snapshot.as_ref() {
                                 Some(snapshot) => {
                                     with_description_only(snapshot.core(), candidates)
@@ -1940,11 +1917,7 @@ impl PromptHelpBar {
             caret.offset(),
             &recency,
         );
-        let candidates = if documents_allowed {
-            result.candidates().to_vec()
-        } else {
-            without_document_references(result.candidates().to_vec())
-        };
+        let candidates = without_document_references(result.candidates().to_vec());
         if candidates.is_empty() {
             self.mention.clear();
         } else {

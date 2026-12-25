@@ -5,16 +5,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::tasks::TaskDescriptor;
 use crate::*;
-use agent::ModelSelection;
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, GenerationKind,
-    NodeKey, PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory,
-    SymbolId, SymbolScope, batch_recipe_media_paths, compute_batch_recipe_fingerprint,
-    inherited_generation_model, plan_run_in,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, NodeKey, PromptPart,
+    SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId, SymbolScope,
+    batch_recipe_media_paths, compute_batch_recipe_fingerprint, inherited_generation_model,
+    plan_run_in,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
-    TaskCheckpointSink, TextRequest,
+    TaskCheckpointSink,
 };
 use tokio::time::Instant;
 use types::{CancellationToken, RunId, TaskId};
@@ -115,7 +114,6 @@ async fn price_cached(
 #[non_exhaustive]
 pub enum CompiledPromptPart {
     Text(String),
-    Language(String),
     Slot {
         index: usize,
         source: String,
@@ -151,16 +149,6 @@ pub fn compiled_prompt(plan: &CompilePlan) -> CompiledPrompt {
                     text.push_str(value);
                 }
                 parts.push(CompiledPromptPart::Text(value.clone()));
-            }
-            PromptPart::Language(value) => {
-                if rendered.is_none() {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str("Language: ");
-                    text.push_str(value);
-                }
-                parts.push(CompiledPromptPart::Language(value.clone()));
             }
             PromptPart::Slot(index) => {
                 let slot = plan.slots().iter().find(|slot| slot.index() == *index);
@@ -499,20 +487,9 @@ pub enum PreparedSemanticGeneration {
 }
 
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "provider requests carry the protocol request that will be submitted"
-)]
-#[non_exhaustive]
-pub enum SemanticProviderRequest {
-    Media {
-        request: MediaRequest,
-        identity: SemanticProviderIdentity,
-    },
-    Text {
-        request: TextRequest,
-        selection: ModelSelection,
-    },
+pub struct SemanticProviderRequest {
+    pub request: MediaRequest,
+    pub identity: SemanticProviderIdentity,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -888,9 +865,6 @@ fn provider_schema_diagnostic_code(raw: &str) -> Option<DiagnosticCode> {
         "providers.negative_prompt_unsupported" => {
             Some(DiagnosticCode::new("providers.negative_prompt_unsupported"))
         }
-        "providers.unsupported_request" => {
-            Some(DiagnosticCode::new("providers.unsupported_request"))
-        }
         "providers.mutually_exclusive_roles" => {
             Some(DiagnosticCode::new("providers.mutually_exclusive_roles"))
         }
@@ -966,19 +940,6 @@ fn error_param(error: &AppError, key: &str) -> Option<String> {
         ParamValue::Integer(value) => Some(value.to_string()),
         ParamValue::Bool(value) => Some(value.to_string()),
         _ => None,
-    }
-}
-
-fn output_record_path(
-    node: &NodeKey,
-    kind: GenerationKind,
-) -> Result<WorkspacePath, AppError> {
-    match kind {
-        GenerationKind::Text => crate::semantic_canvas::result_path_for_key(node, "md"),
-        GenerationKind::Image | GenerationKind::Video | GenerationKind::Audio => {
-            crate::semantic_canvas::result_path_for_key(node, "json")
-        }
-        _ => crate::semantic_canvas::result_path_for_key(node, "json"),
     }
 }
 
@@ -1307,12 +1268,11 @@ impl AppHandle {
     ) -> Result<BTreeMap<NodeKey, Vec<SemanticFileBaseline>>, AppError> {
         let mut baselines = BTreeMap::new();
         for node in closure {
-            let paths = crate::semantic_canvas::result_paths_in(node.scope(), node.id())?;
-            let mut node_baselines = Vec::with_capacity(paths.len());
-            for path in paths {
-                node_baselines.push(output_baseline(scope, &path, cancel).await?);
-            }
-            baselines.insert(node.clone(), node_baselines);
+            let path = crate::semantic_canvas::result_path_for_key(node)?;
+            baselines.insert(
+                node.clone(),
+                vec![output_baseline(scope, &path, cancel).await?],
+            );
         }
         Ok(baselines)
     }
@@ -1623,14 +1583,7 @@ impl AppHandle {
         let Some(baselines) = quote.binding().output_baselines().get(node) else {
             return Ok(false);
         };
-        let row = scope
-            .snapshot()
-            .core()
-            .row_in_scope(node.scope(), node.id().as_str());
-        let kind = row
-            .and_then(|row| row.generation_kind())
-            .unwrap_or(GenerationKind::Text);
-        let path = output_record_path(node, kind)?;
+        let path = crate::semantic_canvas::result_path_for_key(node)?;
         let Some(baseline) = baselines.iter().find(|baseline| baseline.path() == &path) else {
             return Ok(false);
         };

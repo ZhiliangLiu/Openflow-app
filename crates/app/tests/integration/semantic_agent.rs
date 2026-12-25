@@ -1535,7 +1535,7 @@ async fn undo_groups_published_writes_by_user_turn() {
 async fn replay_add_node_ref_copy_and_repair_root_id() {
     let temp = tempfile::tempdir().expect("temp");
     let lantern = "<entity id=\"lantern\" kind=\"character\" name=\"Lantern\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"lit\" name=\"Lit\"><desc>Warm light</desc></variant></entity>";
-    let cover = "<text-gen id=\"cover\" name=\"Cover\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>@{lantern/lit} in the night.</prompt>\n</text-gen>";
+    let cover = "<image-gen id=\"cover\" name=\"Cover\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{lantern/lit} in the night.</prompt>\n</image-gen>";
     let cover_copy = cover.replace("id=\"cover\"", "id=\"cover2\"");
     let lantern_renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
     let server = FakeProviderServer::start(vec![

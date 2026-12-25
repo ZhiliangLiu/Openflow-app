@@ -1,7 +1,7 @@
 use crate::compiler::{HeadingCandidate, MediaFacts, ParsedSource, RawUsage};
 use crate::graph::{DependencyGraph, NodeState};
 use crate::language::SearchForms;
-use crate::schema::{EntityKind, GenerationKind, MarkerTime, TextOutput};
+use crate::schema::{EntityKind, GenerationKind, MarkerTime};
 use crate::syntax::{self, SelectorValue};
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
@@ -1639,7 +1639,6 @@ pub enum UsageOrigin {
     EntityDescription,
     EntitySummary,
     DocumentBody,
-    OutputBody,
     Other,
 }
 
@@ -2194,8 +2193,6 @@ pub struct SemanticSnapshot {
     pub(crate) reference_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) cross_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) diagnostics: ShardedMap<String, Vec<Diagnostic>>,
-    pub(crate) text_outputs: ShardedMap<NodeKey, TextOutput>,
-    pub(crate) text_outputs_by_file: ShardedMap<String, (NodeKey, TextOutput)>,
     pub(crate) media_outputs: ShardedMap<NodeKey, String>,
     pub(crate) media_outputs_by_file: ShardedMap<String, (NodeKey, String)>,
     pub(crate) output_files: ShardedMap<String, NodeKey>,
@@ -2233,8 +2230,6 @@ impl SemanticSnapshot {
             reference_diagnostics: ShardedMap::new(),
             cross_diagnostics: ShardedMap::new(),
             diagnostics: ShardedMap::new(),
-            text_outputs: ShardedMap::new(),
-            text_outputs_by_file: ShardedMap::new(),
             media_outputs: ShardedMap::new(),
             media_outputs_by_file: ShardedMap::new(),
             output_files: ShardedMap::new(),
@@ -2296,9 +2291,7 @@ impl SemanticSnapshot {
         {
             return Some(NodeState::Invalid);
         }
-        let has_output =
-            self.media_outputs.contains_key(&key) || self.text_outputs.contains_key(&key);
-        if !has_output {
+        if !self.media_outputs.contains_key(&key) {
             return Some(NodeState::MissingOutput);
         }
         if self

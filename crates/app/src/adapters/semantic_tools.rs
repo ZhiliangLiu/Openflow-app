@@ -1478,7 +1478,7 @@ impl Tool for SemanticQueryTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("Use address as an @{...} reference inside its scope; qualifiedAddress tells apart same-named nodes in different canvases. A canvas node can reference global entities and nodes of its own canvas, never another canvas; to share an output, promote it to an entity variant. Only text generation prompts may reference documents. Pass canvas when working with a canvas node.")
+        .with_guideline("Use address as an @{...} reference inside its scope; qualifiedAddress tells apart same-named nodes in different canvases. A canvas node can reference global entities and nodes of its own canvas, never another canvas; to share an output, promote it to an entity variant. Generation prompts may not reference documents. Pass canvas when working with a canvas node.")
     }
 
     fn execute(
@@ -2030,17 +2030,12 @@ fn resolve_view_reference(
         }
     })?;
     let Some(media) = resolved.media() else {
-        let message = if resolved.output_text().is_some() {
-            "reference resolves to a text output, not an image".to_owned()
-        } else {
+        return Err(ViewItemFailure::new(
+            "project_model.ref.media_missing",
             format!(
                 "reference resolves to {} with no adopted or primary media to view",
                 resolved.category().as_str()
-            )
-        };
-        return Err(ViewItemFailure::new(
-            "project_model.ref.media_missing",
-            message,
+            ),
         ));
     };
     let media_path = WorkspacePath::parse(media.path()).map_err(|_| {

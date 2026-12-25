@@ -905,15 +905,13 @@ pub(crate) fn flattened_scope_snapshot(
                 project_model::SourceCategory::Manifest => continue,
                 project_model::SourceCategory::GenerationNode
                 | project_model::SourceCategory::MediaOutput
-                | project_model::SourceCategory::TextOutput
                 | project_model::SourceCategory::Opaque => continue,
                 _ => continue,
             }
         } else if &source_scope == scope {
             match category {
                 project_model::SourceCategory::GenerationNode
-                | project_model::SourceCategory::MediaOutput
-                | project_model::SourceCategory::TextOutput => {
+                | project_model::SourceCategory::MediaOutput => {
                     project_model::parse_source_in_scope(
                         project_model::SourceFile::new(
                             path.clone(),
@@ -4870,9 +4868,7 @@ pub(crate) fn source_kind(path: &WorkspacePath) -> Option<SemanticSourceKind> {
         project_model::SourceCategory::GenerationNode => Some(SemanticSourceKind::Node),
         project_model::SourceCategory::Document => Some(SemanticSourceKind::Document),
         project_model::SourceCategory::Manifest => Some(SemanticSourceKind::Manifest),
-        project_model::SourceCategory::MediaOutput | project_model::SourceCategory::TextOutput => {
-            Some(SemanticSourceKind::Output)
-        }
+        project_model::SourceCategory::MediaOutput => Some(SemanticSourceKind::Output),
         project_model::SourceCategory::Opaque => None,
         _ => None,
     }
@@ -5191,10 +5187,6 @@ mod tests {
         );
         assert_eq!(
             kind("canvases/main/results/a.json"),
-            Some(SemanticSourceKind::Output)
-        );
-        assert_eq!(
-            kind("canvases/main/results/a.md"),
             Some(SemanticSourceKind::Output)
         );
         assert_eq!(
@@ -5849,7 +5841,6 @@ pub(crate) fn generation_kind_prefix(kind: project_model::GenerationKind) -> &'s
     match kind {
         project_model::GenerationKind::Image => "image",
         project_model::GenerationKind::Video => "video",
-        project_model::GenerationKind::Text => "text",
         project_model::GenerationKind::Audio => "audio",
         _ => "node",
     }
@@ -5867,20 +5858,10 @@ fn validate_generation_node_request(
         (project_model::GenerationKind::Audio, None) => {
             return Err(app_error("project_model.invalid_schema"));
         }
-        (
-            project_model::GenerationKind::Image
-            | project_model::GenerationKind::Video
-            | project_model::GenerationKind::Text,
-            Some(_),
-        ) => {
+        (project_model::GenerationKind::Image | project_model::GenerationKind::Video, Some(_)) => {
             return Err(app_error("project_model.invalid_schema"));
         }
-        (
-            project_model::GenerationKind::Image
-            | project_model::GenerationKind::Video
-            | project_model::GenerationKind::Text,
-            None,
-        ) => {}
+        (project_model::GenerationKind::Image | project_model::GenerationKind::Video, None) => {}
         _ => return Err(app_error("project_model.invalid_schema")),
     }
     match &request.model {

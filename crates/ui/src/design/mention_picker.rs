@@ -4251,7 +4251,6 @@ mod tests {
             "providers.slot_count",
             "providers.slot_media_type",
             "providers.negative_prompt_unsupported",
-            "providers.unsupported_request",
             "providers.mutually_exclusive_roles",
         ] {
             let diagnostic = Diagnostic::new(
@@ -4412,7 +4411,6 @@ mod tests {
             "providers.slot_count",
             "providers.slot_media_type",
             "providers.negative_prompt_unsupported",
-            "providers.unsupported_request",
             "providers.mutually_exclusive_roles",
         ] {
             let message = diagnostic_message(code);

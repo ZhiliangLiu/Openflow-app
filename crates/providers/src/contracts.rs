@@ -539,34 +539,6 @@ impl TextRequest {
         self.session_id = Some(session_id.into());
         self
     }
-
-    pub fn validate_limits(&self, limits: &TextRequestLimits) -> Result<(), ProviderError> {
-        crate::text::validate_limits(self, limits)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TextRequestLimits {
-    pub messages: usize,
-    pub blocks_per_message: usize,
-    pub tools: usize,
-    pub tool_parameters_bytes: usize,
-    pub system_characters: usize,
-    pub total_bytes: u64,
-}
-
-impl TextRequestLimits {
-    pub fn node_generation() -> Self {
-        Self {
-            messages: 2000,
-            blocks_per_message: 1000,
-            tools: 32,
-            tool_parameters_bytes: 100 * 1024,
-            system_characters: 100_000,
-            total_bytes: 8 * 1024 * 1024,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1372,7 +1344,6 @@ pub enum ReferenceRole {
     AudioReference,
     BackgroundAudio,
     LipSyncAudio,
-    SystemContext,
     Attachment,
 }
 
@@ -1391,7 +1362,6 @@ impl ReferenceRole {
             Self::AudioReference => "audio-reference",
             Self::BackgroundAudio => "background-audio",
             Self::LipSyncAudio => "lip-sync-audio",
-            Self::SystemContext => "system-context",
             Self::Attachment => "attachment",
         }
     }
@@ -1410,7 +1380,7 @@ impl ReferenceRole {
             | Self::AudioReference
             | Self::BackgroundAudio
             | Self::LipSyncAudio => Some(MediaType::Audio),
-            Self::SystemContext | Self::Attachment => None,
+            Self::Attachment => None,
         }
     }
 }
@@ -1708,7 +1678,7 @@ pub struct ModelParameterSchema {
     pub provider_id: String,
     pub model: String,
     pub family: String,
-    pub media_type: Option<MediaType>,
+    pub media_type: MediaType,
     pub supports_vision: bool,
     pub parameters: Vec<ParameterSpec>,
     pub input_roles: Vec<InputRoleSpec>,
@@ -1725,7 +1695,7 @@ impl Default for ModelParameterSchema {
             provider_id: String::new(),
             model: String::new(),
             family: String::new(),
-            media_type: Some(MediaType::Image),
+            media_type: MediaType::Image,
             supports_vision: false,
             parameters: Vec::new(),
             input_roles: Vec::new(),
@@ -1749,27 +1719,9 @@ impl ModelParameterSchema {
             provider_id: provider_id.into(),
             model: model.into(),
             family: family.into(),
-            media_type: Some(media_type),
+            media_type,
             ..Self::default()
         }
-    }
-
-    pub fn text(
-        provider_id: impl Into<String>,
-        model: impl Into<String>,
-        family: impl Into<String>,
-    ) -> Self {
-        Self {
-            provider_id: provider_id.into(),
-            model: model.into(),
-            family: family.into(),
-            media_type: None,
-            ..Self::default()
-        }
-    }
-
-    pub fn is_text(&self) -> bool {
-        self.media_type.is_none()
     }
 
     pub fn with_vision(mut self) -> Self {
@@ -1857,7 +1809,7 @@ impl ModelParameterSchema {
         if let Some(groups) = &self.exclusive_role_groups {
             return groups.clone();
         }
-        if self.media_type == Some(MediaType::Video)
+        if self.media_type == MediaType::Video
             && self.input_roles.iter().any(|role| {
                 matches!(
                     role.role,
@@ -2251,7 +2203,6 @@ pub enum SchemaDiagnosticCode {
     SlotCount,
     MediaTypeMismatch,
     NegativePromptUnsupported,
-    UnsupportedRequest,
     MutuallyExclusiveRoles,
 }
 
@@ -2268,7 +2219,6 @@ impl SchemaDiagnosticCode {
             Self::SlotCount => "providers.slot_count",
             Self::MediaTypeMismatch => "providers.slot_media_type",
             Self::NegativePromptUnsupported => "providers.negative_prompt_unsupported",
-            Self::UnsupportedRequest => "providers.unsupported_request",
             Self::MutuallyExclusiveRoles => "providers.mutually_exclusive_roles",
         }
     }
@@ -2530,7 +2480,6 @@ struct AttachmentPlan {
     images: Vec<usize>,
     videos: Vec<usize>,
     audios: Vec<usize>,
-    documents: Vec<usize>,
     first_frame: Option<usize>,
     last_frame: Option<usize>,
     mask: Option<usize>,
@@ -2597,13 +2546,6 @@ pub fn render_generation(
     selection: MediaSelection,
     neutral: NeutralRequest,
 ) -> Result<RenderedGeneration, RenderFailure> {
-    let Some(media_type) = schema.media_type else {
-        return Err(RenderFailure::new(vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::UnsupportedRequest,
-            "media-type",
-            "model.media_type",
-        )]));
-    };
     let (prepared, plan) = prepare_generation(schema, &neutral)?;
     let NeutralRequest {
         parts, attachments, ..
@@ -2625,7 +2567,7 @@ pub fn render_generation(
         ..
     } = prepared;
     let mut values = parameters.clone();
-    let request = match media_type {
+    let request = match schema.media_type {
         MediaType::Image => MediaRequest::Image(render_image_request(
             selection,
             prompt,
@@ -2753,8 +2695,8 @@ fn prepare_generation(
         prompt = normalize_omitted_slot_spacing(&prompt);
     }
     let prompt_missing = match schema.media_type {
-        Some(MediaType::Audio) => prompt.trim().is_empty(),
-        Some(MediaType::Image) | Some(MediaType::Video) | None => {
+        MediaType::Audio => prompt.trim().is_empty(),
+        MediaType::Image | MediaType::Video => {
             schema.requires_prompt && prompt.trim().is_empty()
         }
     };
@@ -2787,7 +2729,7 @@ fn prepare_generation(
     if !diagnostics.is_empty() {
         return Err(RenderFailure::new(diagnostics));
     }
-    let is_speech = schema.media_type == Some(MediaType::Audio)
+    let is_speech = schema.media_type == MediaType::Audio
         && parameters.get("mode").and_then(Value::as_str) == Some("tts");
     let slots = plan
         .slots
@@ -2872,24 +2814,14 @@ fn plan_attachments(
         *count = count.saturating_add(1);
         let occurrences = occurrences.get(&attachment).copied().unwrap_or(0);
         match schema.media_type {
-            Some(MediaType::Image) => {
+            MediaType::Image => {
                 plan_image_attachment(&mut plan, attachment, *role, input, occurrences);
             }
-            Some(MediaType::Video) => {
+            MediaType::Video => {
                 plan_video_attachment(&mut plan, attachment, *role, input, occurrences);
             }
-            Some(MediaType::Audio) => {
+            MediaType::Audio => {
                 plan_audio_attachment(&mut plan, attachment, *role, input, occurrences);
-            }
-            None => {
-                plan_text_attachment(
-                    &mut plan,
-                    attachment,
-                    *role,
-                    input,
-                    occurrences,
-                    schema.supports_vision,
-                );
             }
         }
     }
@@ -2970,8 +2902,7 @@ fn plan_image_attachment(
         | ReferenceRole::VoiceReference
         | ReferenceRole::AudioReference
         | ReferenceRole::BackgroundAudio
-        | ReferenceRole::LipSyncAudio
-        | ReferenceRole::SystemContext => plan.diagnostics.push(SchemaDiagnostic::new(
+        | ReferenceRole::LipSyncAudio => plan.diagnostics.push(SchemaDiagnostic::new(
             SchemaDiagnosticCode::SlotUnavailable,
             role.as_str(),
             "prompt.slots",
@@ -3126,8 +3057,7 @@ fn plan_video_attachment(
         }
         ReferenceRole::InpaintMask
         | ReferenceRole::ControlDepth
-        | ReferenceRole::ControlPose
-        | ReferenceRole::SystemContext => plan.diagnostics.push(SchemaDiagnostic::new(
+        | ReferenceRole::ControlPose => plan.diagnostics.push(SchemaDiagnostic::new(
             SchemaDiagnosticCode::SlotUnavailable,
             role.as_str(),
             "prompt.slots",
@@ -3196,86 +3126,7 @@ fn plan_audio_attachment(
         | ReferenceRole::InpaintMask
         | ReferenceRole::ControlDepth
         | ReferenceRole::ControlPose
-        | ReferenceRole::ReferenceVideo
-        | ReferenceRole::SystemContext => plan.diagnostics.push(SchemaDiagnostic::new(
-            SchemaDiagnosticCode::SlotUnavailable,
-            role.as_str(),
-            "prompt.slots",
-        )),
-    }
-}
-
-fn plan_text_attachment(
-    plan: &mut AttachmentPlan,
-    attachment: usize,
-    role: ReferenceRole,
-    input: &MediaInput,
-    occurrences: usize,
-    supports_vision: bool,
-) {
-    match role {
-        ReferenceRole::ReferenceImage => {
-            let index = plan.images.len();
-            plan.images.push(attachment);
-            plan.push_slot(
-                attachment,
-                role,
-                Some(MediaType::Image),
-                index,
-                occurrences,
-                SlotPlacement::Plain,
-            );
-        }
-        ReferenceRole::Attachment => match input.kind() {
-            Some(MediaType::Image) if supports_vision => {
-                let index = plan.images.len();
-                plan.images.push(attachment);
-                plan.push_slot(
-                    attachment,
-                    role,
-                    Some(MediaType::Image),
-                    index,
-                    occurrences,
-                    SlotPlacement::Plain,
-                );
-            }
-            Some(MediaType::Image) => plan.diagnostics.push(SchemaDiagnostic::new(
-                SchemaDiagnosticCode::SlotUnavailable,
-                role.as_str(),
-                "prompt.slots",
-            )),
-            Some(MediaType::Video) | Some(MediaType::Audio) => {
-                plan.diagnostics.push(SchemaDiagnostic::new(
-                    SchemaDiagnosticCode::MediaTypeMismatch,
-                    role.as_str(),
-                    "prompt.slots",
-                ));
-            }
-            None => {
-                let index = plan.documents.len();
-                plan.documents.push(attachment);
-                plan.push_slot(
-                    attachment,
-                    role,
-                    None,
-                    index,
-                    occurrences,
-                    SlotPlacement::Plain,
-                );
-            }
-        },
-        ReferenceRole::FirstFrame
-        | ReferenceRole::LastFrame
-        | ReferenceRole::StyleReference
-        | ReferenceRole::InpaintMask
-        | ReferenceRole::ControlDepth
-        | ReferenceRole::ControlPose
-        | ReferenceRole::ReferenceVideo
-        | ReferenceRole::VoiceReference
-        | ReferenceRole::AudioReference
-        | ReferenceRole::BackgroundAudio
-        | ReferenceRole::LipSyncAudio
-        | ReferenceRole::SystemContext => plan.diagnostics.push(SchemaDiagnostic::new(
+        | ReferenceRole::ReferenceVideo => plan.diagnostics.push(SchemaDiagnostic::new(
             SchemaDiagnosticCode::SlotUnavailable,
             role.as_str(),
             "prompt.slots",
@@ -3371,8 +3222,7 @@ fn render_video_request(
                 | ReferenceRole::LipSyncAudio
                 | ReferenceRole::InpaintMask
                 | ReferenceRole::ControlDepth
-                | ReferenceRole::ControlPose
-                | ReferenceRole::SystemContext => ReferenceSlot::Role {
+                | ReferenceRole::ControlPose => ReferenceSlot::Role {
                     role: slot.role,
                     media_type,
                     index: slot.index,
@@ -4625,17 +4475,6 @@ impl TextClient {
         crate::text::list_models(self, cancel).await
     }
 
-    pub fn model_schema(&self, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic> {
-        let Some(config) = self.config.model(model) else {
-            return Err(SchemaDiagnostic::new(
-                SchemaDiagnosticCode::SchemaUnavailable,
-                model,
-                "model_defaults.model",
-            ));
-        };
-        Ok(text_model_schema(&self.config.id, config))
-    }
-
     pub(crate) fn secret_value(&self) -> &str {
         self.secret.expose()
     }
@@ -4935,44 +4774,6 @@ impl ProviderRegistry {
     }
 }
 
-pub fn text_model_schema(provider_id: &str, model: &ModelConfig) -> ModelParameterSchema {
-    let supports_vision = model
-        .extra
-        .get("vision")
-        .or_else(|| model.extra.get("supportsVision"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let mut schema = ModelParameterSchema::text(provider_id, &model.id, "text");
-    schema.supports_vision = supports_vision;
-    schema.requires_prompt = true;
-    schema.supports_negative_prompt = false;
-    schema = schema.with_parameter(
-        ParameterSpec::new("doc-glossary", ParameterValueType::Boolean)
-            .with_default(Value::Bool(false)),
-    );
-    if supports_vision {
-        schema = schema
-            .with_parameter(
-                ParameterSpec::new("vision", ParameterValueType::Boolean)
-                    .with_default(Value::Bool(false)),
-            )
-            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 32))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 32));
-    } else {
-        schema = schema.with_parameter(
-            ParameterSpec::new(
-                "vision",
-                ParameterValueType::Enumeration {
-                    values: vec![Value::Bool(false)],
-                },
-            )
-            .with_default(Value::Bool(false)),
-        );
-        schema = schema.with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 32));
-    }
-    schema
-}
-
 impl fmt::Debug for ProviderRegistry {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -5215,17 +5016,6 @@ mod tests {
         );
         assert!(upstream.params().get("size").is_none());
         assert!(upstream.params().get("image_index").is_none());
-    }
-
-    #[test]
-    fn node_generation_limits_match_the_legacy_generation_path() {
-        let limits = TextRequestLimits::node_generation();
-        assert_eq!(limits.messages, 2000);
-        assert_eq!(limits.blocks_per_message, 1000);
-        assert_eq!(limits.tools, 32);
-        assert_eq!(limits.tool_parameters_bytes, 100 * 1024);
-        assert_eq!(limits.system_characters, 100_000);
-        assert_eq!(limits.total_bytes, 8 * 1024 * 1024);
     }
 
     #[test]

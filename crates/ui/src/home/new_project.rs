@@ -2215,8 +2215,7 @@ mod tests {
             omissions: Vec::new(),
             adoptions: vec![app::LegacyMigrationAdoption::new(
                 "opening".to_owned(),
-                "media/imports/opening.md".to_owned(),
-                app::LegacyMigrationOutput::Text,
+                "media/imports/opening.mp4".to_owned(),
             )],
             report: "Migrated 1 canvas.".to_owned(),
             report_expanded: false,

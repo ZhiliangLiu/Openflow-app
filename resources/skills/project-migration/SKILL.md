@@ -31,10 +31,10 @@ You are migrating a legacy project into a new semantic project; the app created 
 |---|---|
 | Legacy canvases (JSON at legacy root/subdirectories) and `remote-*GenerationNode` | Convert each legacy canvas to one `canvases/<canvas-id>/` with a V3 `canvas.json` per `protocol/canvas`. Put each generation card in `nodes/<id>.xml`, keeping verifiable prompts and model parameters, and migrate `label` to `name` (fill from purpose when missing). Preserve generation-card positions in V3 `layout`; turn connections with clear meaning into `<inputs>` bindings or prompt references; keep free-form `media` and `note` in `nodes`; drop group/entity-reference and legacy `previz` cards from both `layout` and `nodes`, and write no edges. |
 | Reference nodes or text for characters, scenes, props, styles, voices | Create global Library entities under `entities/` per `protocol/entity` and `protocol/mentions` when evidence is sufficient, with a default base variant and explicit variant IDs for other appearances; reference them from shot prompts/inputs instead of keeping legacy entity-reference cards on a canvas. Unconfirmed classification stays document material and is noted in the report. |
-| Scripts, storyboards, lore, notes, `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep as global Library Markdown under `docs/` with required front matter per `protocol/doc`; split a generation recipe into a text generation node. With no real file, trust only verifiable inline text. |
-| Legacy script/document text referencing a shot or generation node | Remove the reference from the document; never copy it into a generation node prompt. Documents never reference shots or other generation nodes. Add an explicit ` {#<anchor>}` heading anchor when a text generation node references a section. |
+| Scripts, storyboards, lore, notes, `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep as global Library Markdown under `docs/` with required front matter per `protocol/doc`. With no real file, trust only verifiable inline text. |
+| Legacy script/document text referencing a shot or generation node | Remove the reference from the document; never copy it into a generation node prompt. Documents never reference shots or other generation nodes. |
 | `assets/<node-id>/` and readable media the canvas references | Copy validated media into `media/imports/` and rewrite entity media bindings and original references; on path collision allocate a unique safe name and keep source-to-target mapping in the report. |
-| Adopted outputs on disk, and for external agents or user-provided copies global `mediaTasks/workspace<hash>/task<id>.json` beside the configuration directory | When an adopted text/media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After user confirmation the app writes `canvases/<canvas>/results/` through the managed adoption transaction (media copied to `media/outputs/`, text becomes output body); no remote task is restored. |
+| Adopted outputs on disk, and for external agents or user-provided copies global `mediaTasks/workspace<hash>/task<id>.json` beside the configuration directory | When an adopted media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After user confirmation the app writes `canvases/<canvas>/results/` through the managed adoption transaction (media copied to `media/outputs/`); no remote task is restored. |
 
 Map only what the source proves. A legacy canvas connection whose data meaning is unclear is named in the report as a connection that cannot be inferred instead of being silently dropped or invented.
 
@@ -50,18 +50,18 @@ An adopted output is a file the legacy project already generated and the user ke
 
 ```json
 {"adoptedOutputs": [
-  {"node": "rainy-night-inn", "source": "media/imports/rainy-night-inn.png", "kind": "media"},
-  {"node": "opening", "source": "media/imports/opening.md", "kind": "text"}
+  {"node": "rainy-night-inn", "source": "media/imports/rainy-night-inn.png"},
+  {"node": "opening", "source": "media/imports/opening.mp4"}
 ]}
 ```
 
-`node` is the new generation node ID; `source` must first be imported under `media/imports/` with `write` and its `sourcePath`; `kind` is `media` for image/video/audio outputs and `text` for a text output body. Include an entry only when the source maps uniquely to the recipe; report ambiguity instead of guessing.
+`node` is the new generation node ID; `source` must first be imported under `media/imports/` with `write` and its `sourcePath`. Only image, video, and audio outputs can be adopted; keep text outputs as documents. Include an entry only when the source maps uniquely to the recipe; report ambiguity instead of guessing.
 
 Do not write `canvases/<canvas>/results/`, claim an output is verified, or restore a remote task; the app applies the block only after the user confirms the migration result, then creates the checkpoint.
 
 ## Write order and finish checks
 
-1. Write global Library documents under `docs/` with front matter per `protocol/doc` first; remove legacy document references to shots/generation nodes. Media prompts never reference documents — write needed content into the prompt; only text generation nodes may reference documents.
+1. Write global Library documents under `docs/` with front matter per `protocol/doc` first; remove legacy document references to shots/generation nodes. Generation prompts never reference documents — write needed content into the prompt.
 2. Write global Library entities under `entities/` per `protocol/entity` with a default base variant, source aliases and validated media under `media/imports/`.
 3. For each legacy canvas create/update `canvases/<canvas-id>/canvas.json` as V3 per `protocol/canvas`, preserving generation-card positions in `layout`, keeping only free-form nodes, and dropping group/entity-reference cards and edges; read an existing canvas before replacing it or adjust layout with canvas tools.
    - Then create each generation node XML under `canvases/<canvas-id>/nodes/<id>.xml` per `protocol/gen-node` with verifiable prompts, model parameters and structured inputs referencing only Library entities and same-canvas nodes.

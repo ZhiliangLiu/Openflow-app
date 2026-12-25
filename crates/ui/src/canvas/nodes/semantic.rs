@@ -323,7 +323,6 @@ impl SemanticCardType {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticGenerationCategory {
-    Text,
     Image,
     Video,
     Audio,
@@ -332,7 +331,6 @@ pub enum SemanticGenerationCategory {
 impl SemanticGenerationCategory {
     pub fn label_key(self) -> &'static str {
         match self {
-            Self::Text => "canvas.semantic.generation.text",
             Self::Image => "canvas.semantic.generation.image",
             Self::Video => "canvas.semantic.generation.video",
             Self::Audio => "canvas.semantic.generation.audio",
@@ -361,7 +359,6 @@ pub fn generation_preview(
         Some(SemanticGenerationCategory::Image) if has_image_output => GenerationPreview::Ready,
         Some(SemanticGenerationCategory::Video) if has_image_output => GenerationPreview::Ready,
         Some(SemanticGenerationCategory::Image)
-        | Some(SemanticGenerationCategory::Text)
         | Some(SemanticGenerationCategory::Video)
         | Some(SemanticGenerationCategory::Audio)
         | None => GenerationPreview::Hidden,
@@ -1495,7 +1492,6 @@ fn semantic_card_role(
         SemanticCardType::Reference => {
             if let Some(generation) = card.generation() {
                 return match generation {
-                    SemanticGenerationCategory::Text => SemanticNodeRole::GenerationText,
                     SemanticGenerationCategory::Image => SemanticNodeRole::GenerationImage,
                     SemanticGenerationCategory::Video => SemanticNodeRole::GenerationVideo,
                     SemanticGenerationCategory::Audio => SemanticNodeRole::GenerationAudio,
@@ -1850,9 +1846,7 @@ fn category_from_source(source: &str) -> Option<SemanticGenerationCategory> {
         .char_indices()
         .find(|(_, character)| *character == '<')
         .map(|(offset, _)| &source[offset..])?;
-    if opening.starts_with("<text-gen") {
-        Some(SemanticGenerationCategory::Text)
-    } else if opening.starts_with("<image-gen") {
+    if opening.starts_with("<image-gen") {
         Some(SemanticGenerationCategory::Image)
     } else if opening.starts_with("<video-gen") {
         Some(SemanticGenerationCategory::Video)
@@ -1894,9 +1888,7 @@ impl DropRefusal {
     pub fn message_key(&self) -> &'static str {
         match self {
             Self::InvalidReference => "canvas.semantic.drop.invalid",
-            Self::DocumentReferenceNotAllowed => {
-                "canvas.semantic.prompt_drop.document_requires_text"
-            }
+            Self::DocumentReferenceNotAllowed => "canvas.semantic.prompt_drop.document_not_allowed",
         }
     }
 }
@@ -1931,8 +1923,6 @@ pub enum SemanticRole {
     AudioReference,
     BackgroundAudio,
     LipSyncAudio,
-    SystemContext,
-    Attachment,
     Sequence,
 }
 
@@ -1951,8 +1941,6 @@ impl SemanticRole {
             Self::AudioReference => "audio-reference",
             Self::BackgroundAudio => "background-audio",
             Self::LipSyncAudio => "lip-sync-audio",
-            Self::SystemContext => "system-context",
-            Self::Attachment => "attachment",
             Self::Sequence => "sequence",
         }
     }
@@ -1971,8 +1959,6 @@ impl SemanticRole {
             Self::AudioReference => "canvas.semantic.role.audio_reference",
             Self::BackgroundAudio => "canvas.semantic.role.background_audio",
             Self::LipSyncAudio => "canvas.semantic.role.lip_sync_audio",
-            Self::SystemContext => "canvas.semantic.role.system_context",
-            Self::Attachment => "canvas.semantic.role.attachment",
             Self::Sequence => "canvas.semantic.role.sequence",
         }
     }
@@ -1985,13 +1971,11 @@ impl SemanticRole {
                 | Self::StyleReference
                 | Self::VoiceReference
                 | Self::LipSyncAudio
-                | Self::SystemContext
         )
     }
 
     fn accepts(self, source: ReferenceMedia) -> bool {
         match self {
-            Self::Attachment => source != ReferenceMedia::Text,
             Self::FirstFrame
             | Self::LastFrame
             | Self::ReferenceImage
@@ -1999,13 +1983,11 @@ impl SemanticRole {
             | Self::InpaintMask
             | Self::ControlDepth
             | Self::ControlPose => source == ReferenceMedia::Image,
-            Self::ReferenceVideo => source == ReferenceMedia::Video,
+            Self::ReferenceVideo | Self::Sequence => source == ReferenceMedia::Video,
             Self::VoiceReference
             | Self::AudioReference
             | Self::BackgroundAudio
             | Self::LipSyncAudio => source == ReferenceMedia::Audio,
-            Self::SystemContext => source == ReferenceMedia::Text,
-            Self::Sequence => source == ReferenceMedia::Video,
         }
     }
 }
@@ -2063,9 +2045,6 @@ pub fn role_options(
             SemanticRole::BackgroundAudio,
             SemanticRole::LipSyncAudio,
         ],
-        SemanticGenerationCategory::Text => {
-            &[SemanticRole::SystemContext, SemanticRole::Attachment]
-        }
     };
     let mut seen = BTreeSet::new();
     candidates
@@ -2124,13 +2103,9 @@ pub fn preview_prompt_drop(prompt: &str, address: &str) -> Result<PromptDropPrev
 pub fn prompt_drop_refusal(
     snapshot: &SemanticSnapshot,
     scope: &SymbolScope,
-    target_generation: Option<GenerationKind>,
     address: &str,
 ) -> Result<(), DropRefusal> {
     Target::parse(address).map_err(|_| DropRefusal::InvalidReference)?;
-    if target_generation == Some(GenerationKind::Text) {
-        return Ok(());
-    }
     let is_document = snapshot
         .resolve_row_in_scope(scope, address)
         .is_some_and(|row| {
@@ -2177,9 +2152,7 @@ pub fn scene_tools(generation: SemanticGenerationCategory) -> Vec<SceneTool> {
             SceneTool::Relighting,
             SceneTool::MultiAngle,
         ],
-        SemanticGenerationCategory::Text
-        | SemanticGenerationCategory::Video
-        | SemanticGenerationCategory::Audio => Vec::new(),
+        SemanticGenerationCategory::Video | SemanticGenerationCategory::Audio => Vec::new(),
     }
 }
 
@@ -2479,11 +2452,10 @@ impl SemanticCanvasActions {
         let target = snapshot.symbols().find(|row| {
             row.file() == path.as_str() && row.category() == SymbolCategory::GenerationNode
         });
-        let target_generation = target.and_then(|row| row.generation_kind());
         let target_scope = target
             .map(|row| row.scope().clone())
             .unwrap_or(SymbolScope::Global);
-        prompt_drop_refusal(&snapshot, &target_scope, target_generation, address)
+        prompt_drop_refusal(&snapshot, &target_scope, address)
             .map_err(|refusal| app_error(refusal.message_key()))?;
         let bytes = self.handle.read_project_file(&path).await?;
         let source = String::from_utf8(bytes).map_err(|_| app_error("canvas.invalid_document"))?;
@@ -5364,20 +5336,15 @@ impl SemanticCanvasPanel {
             return;
         };
         let category = snapshot.resolve_row(&address).map(SymbolRow::category);
-        let entity = matches!(
+        if !matches!(
             category,
             Some(SymbolCategory::Entity) | Some(SymbolCategory::Variant)
-        );
-        let document = matches!(
-            category,
-            Some(SymbolCategory::Document) | Some(SymbolCategory::Section)
-        );
-        if !entity && !document {
+        ) {
             self.show_notice(t!("canvas.semantic.drop.invalid").into(), cx);
             return;
         }
         self.open_menu(Some(at), window, cx, move |panel, _| {
-            library_drop_menu(panel, &address, entity, document)
+            library_drop_menu(panel, &address)
         });
     }
 
@@ -5402,7 +5369,6 @@ impl SemanticCanvasPanel {
         let kind_label = match kind {
             app::GenerationKind::Image => t!("canvas.semantic.generation.image"),
             app::GenerationKind::Video => t!("canvas.semantic.generation.video"),
-            app::GenerationKind::Text => t!("canvas.semantic.generation.text"),
             app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
             _ => t!("canvas.semantic.generation.image"),
         };
@@ -5432,10 +5398,9 @@ impl SemanticCanvasPanel {
                     request = request.with_prompt(format!("@{{{address}#desc}}"));
                 }
             }
-            SymbolCategory::Document | SymbolCategory::Section => {
-                request = request.with_prompt(format!("@{{{address}}}"));
-            }
             SymbolCategory::Project
+            | SymbolCategory::Document
+            | SymbolCategory::Section
             | SymbolCategory::Media
             | SymbolCategory::GenerationNode
             | SymbolCategory::TimeMarker => return,
@@ -6816,7 +6781,6 @@ impl SemanticCanvasPanel {
         let default_name = match kind {
             app::GenerationKind::Image => t!("canvas.semantic.generation.image").into_owned(),
             app::GenerationKind::Video => t!("canvas.semantic.generation.video").into_owned(),
-            app::GenerationKind::Text => t!("canvas.semantic.generation.text").into_owned(),
             app::GenerationKind::Audio => match audio_mode {
                 Some(app::AudioMode::Tts) => t!("canvas.semantic.audio_mode.tts").into_owned(),
                 Some(app::AudioMode::Music) => t!("canvas.semantic.audio_mode.music").into_owned(),
@@ -6984,9 +6948,7 @@ impl SemanticCanvasPanel {
         let Some(row) = snapshot.core().row_in_scope(&scope, target) else {
             return;
         };
-        if let Err(refusal) =
-            prompt_drop_refusal(&snapshot, row.scope(), row.generation_kind(), &address)
-        {
+        if let Err(refusal) = prompt_drop_refusal(&snapshot, row.scope(), &address) {
             self.show_notice(t!(refusal.message_key()).into(), cx);
             return;
         }
@@ -8584,7 +8546,6 @@ fn menu_anchor(
 fn source_media(snapshot: &SemanticSnapshot, row: &SymbolRow) -> ReferenceMedia {
     if let Some(generation) = generation_category(snapshot, row) {
         return match generation {
-            SemanticGenerationCategory::Text => ReferenceMedia::Text,
             SemanticGenerationCategory::Image => ReferenceMedia::Image,
             SemanticGenerationCategory::Video => ReferenceMedia::Video,
             SemanticGenerationCategory::Audio => ReferenceMedia::Audio,
@@ -10448,7 +10409,6 @@ fn card_size_signature_with_aspect(
 fn card_category(card: &SemanticCard) -> Category {
     match card.card_type() {
         SemanticCardType::Reference => match card.generation() {
-            Some(SemanticGenerationCategory::Text) => Category::Text,
             Some(SemanticGenerationCategory::Image) => Category::Image,
             Some(SemanticGenerationCategory::Video) => Category::Video,
             Some(SemanticGenerationCategory::Audio) => Category::Audio,
@@ -10464,7 +10424,6 @@ fn card_category(card: &SemanticCard) -> Category {
 fn card_concept(card: &SemanticCard) -> Concept {
     match card.card_type() {
         SemanticCardType::Reference => match card.generation() {
-            Some(SemanticGenerationCategory::Text) => Concept::Document,
             Some(SemanticGenerationCategory::Image) => Concept::Image,
             Some(SemanticGenerationCategory::Video) => Concept::Video,
             Some(SemanticGenerationCategory::Audio) => Concept::Audio,
@@ -10564,12 +10523,6 @@ fn add_node_creation_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
             app::GenerationKind::Video,
             None,
             "canvas.semantic.generation.video",
-        ))
-        .item(generation_node_item(
-            panel.clone(),
-            app::GenerationKind::Text,
-            None,
-            "canvas.semantic.generation.text",
         ))
         .submenu_with_concept(
             Concept::Audio,
@@ -10681,7 +10634,6 @@ fn generation_node_item(
     label_key: &'static str,
 ) -> AppMenuItem {
     let concept_value = match kind {
-        app::GenerationKind::Text => Concept::Document,
         app::GenerationKind::Image => Concept::Image,
         app::GenerationKind::Video => Concept::Video,
         app::GenerationKind::Audio => Concept::Audio,
@@ -10710,40 +10662,22 @@ fn media_node_item(panel: WeakEntity<SemanticCanvasPanel>, kind: MediaNodeKind) 
         })
 }
 
-fn library_drop_menu(
-    panel: WeakEntity<SemanticCanvasPanel>,
-    address: &str,
-    entity: bool,
-    document: bool,
-) -> AppMenu {
-    let mut menu = AppMenu::new();
-    if entity {
-        menu = menu
-            .item(library_generation_node_item(
-                panel.clone(),
-                address,
-                app::GenerationKind::Image,
-                "canvas.semantic.drop.new_image_node",
-                Concept::Image,
-            ))
-            .item(library_generation_node_item(
-                panel.clone(),
-                address,
-                app::GenerationKind::Video,
-                "canvas.semantic.drop.new_video_node",
-                Concept::Video,
-            ));
-    }
-    if document {
-        menu = menu.item(library_generation_node_item(
+fn library_drop_menu(panel: WeakEntity<SemanticCanvasPanel>, address: &str) -> AppMenu {
+    AppMenu::new()
+        .item(library_generation_node_item(
+            panel.clone(),
+            address,
+            app::GenerationKind::Image,
+            "canvas.semantic.drop.new_image_node",
+            Concept::Image,
+        ))
+        .item(library_generation_node_item(
             panel,
             address,
-            app::GenerationKind::Text,
-            "canvas.semantic.drop.new_text_node",
-            Concept::Document,
-        ));
-    }
-    menu
+            app::GenerationKind::Video,
+            "canvas.semantic.drop.new_video_node",
+            Concept::Video,
+        ))
 }
 
 fn library_generation_node_item(
@@ -11129,7 +11063,7 @@ pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMedi
             Some(SemanticGenerationCategory::Image) => Some(app::PluginNodeMediaType::Image),
             Some(SemanticGenerationCategory::Video) => Some(app::PluginNodeMediaType::Video),
             Some(SemanticGenerationCategory::Audio) => Some(app::PluginNodeMediaType::Audio),
-            Some(SemanticGenerationCategory::Text) | None => None,
+            None => None,
         },
         SemanticCardType::Media => match card.media_kind() {
             Some(MediaNodeKind::Image) => Some(app::PluginNodeMediaType::Image),
@@ -11476,13 +11410,6 @@ mod tests {
 
     #[test]
     fn card_categories_follow_the_card_type_and_generation() {
-        assert_eq!(
-            card_category(&reference_card(
-                Some(SemanticGenerationCategory::Text),
-                None
-            )),
-            Category::Text
-        );
         assert_eq!(
             card_category(&reference_card(
                 Some(SemanticGenerationCategory::Video),
@@ -13996,14 +13923,6 @@ mod tests {
             GenerationPreview::Hidden
         );
         assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Text), true, true),
-            GenerationPreview::Hidden
-        );
-        assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Text), false, true),
-            GenerationPreview::Hidden
-        );
-        assert_eq!(
             generation_preview(Some(SemanticGenerationCategory::Video), false, true),
             GenerationPreview::Ready
         );
@@ -14050,7 +13969,6 @@ mod tests {
     #[test]
     fn card_size_signature_follows_generation_state() {
         for category in [
-            SemanticGenerationCategory::Text,
             SemanticGenerationCategory::Image,
             SemanticGenerationCategory::Video,
             SemanticGenerationCategory::Audio,

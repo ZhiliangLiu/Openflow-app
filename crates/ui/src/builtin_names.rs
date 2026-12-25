@@ -263,7 +263,7 @@ mod tests {
         (
             "protocol/gen-node",
             "Generation node XML protocol",
-            "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
+            "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
         ),
         (
             "protocol/doc",

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
 use logging::Secret;
 use providers::*;
@@ -1212,7 +1211,7 @@ fn schema_lookup_requires_a_declared_schema() {
     let schema = builtin
         .semantic_model_schema(PROVIDER_ID, IMAGE_MODEL)
         .unwrap();
-    assert_eq!(schema.media_type, Some(MediaType::Image));
+    assert_eq!(schema.media_type, MediaType::Image);
     assert_eq!(schema.family, "seedream");
     assert_eq!(
         builtin
@@ -1472,107 +1471,6 @@ fn lowering_preserves_role_capacities_mime_and_combination_checks() {
     assert_eq!(
         diagnostic_codes(&orphan),
         vec!["providers.slot_unavailable"]
-    );
-}
-
-#[test]
-fn text_models_declare_parameters_and_vision_from_their_configuration() {
-    let vision_model = ModelConfig::new("vision-model", "Vision Model")
-        .with_extra(overrides(json!({ "vision": true })));
-    let config = ProviderConfig::new(
-        "text-provider",
-        Url::parse("https://example.invalid/v1").unwrap(),
-        Protocol::OpenAiCompletions,
-    )
-    .with_models(vec![
-        vision_model,
-        ModelConfig::new("plain-model", "Plain Model"),
-    ]);
-    let client = TextClient::new(config, Secret::new("key".to_owned())).unwrap();
-
-    let schema = client.model_schema("vision-model").unwrap();
-    assert!(schema.is_text());
-    assert_eq!(schema.media_type, None);
-    assert!(schema.supports_vision);
-    assert!(schema.input_role(ReferenceRole::ReferenceImage).is_some());
-    assert_eq!(
-        schema
-            .parameter("vision")
-            .map(|specification| &specification.value_type),
-        Some(&ParameterValueType::Boolean)
-    );
-    assert!(schema.parameter("doc-glossary").is_some());
-    assert!(
-        client.model_schema("missing-model").unwrap_err().code
-            == SchemaDiagnosticCode::SchemaUnavailable
-    );
-
-    let plain = client.model_schema("plain-model").unwrap();
-    assert!(!plain.supports_vision);
-    assert!(plain.input_role(ReferenceRole::ReferenceImage).is_none());
-    let unsupported_vision = plain.resolve(
-        &CreativeValues::new(),
-        &overrides(json!({ "vision": true })),
-    );
-    assert_eq!(unsupported_vision.diagnostics.len(), 1);
-    let diagnostic = &unsupported_vision.diagnostics[0];
-    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
-    assert_eq!(diagnostic.parameter, "vision");
-    assert_eq!(diagnostic.location, "params.vision");
-    assert_eq!(diagnostic.value.as_deref(), Some("true"));
-    assert_eq!(diagnostic.allowed_values, vec!["false".to_owned()]);
-    let unknown = plain.resolve(
-        &CreativeValues::new(),
-        &overrides(json!({ "temperature": 0.5 })),
-    );
-    assert_eq!(unknown.diagnostics.len(), 1);
-    let diagnostic = &unknown.diagnostics[0];
-    assert_eq!(diagnostic.code, SchemaDiagnosticCode::UnknownParameter);
-    assert_eq!(diagnostic.parameter, "temperature");
-    assert_eq!(diagnostic.location, "params.temperature");
-    assert_eq!(diagnostic.value.as_deref(), Some("0.5"));
-
-    let rejected_image = lower_generation(
-        &plain,
-        &NeutralRequest::new()
-            .with_part(PromptPart::text("describe "))
-            .with_attachment(PromptAttachment::new(
-                ReferenceRole::Attachment,
-                image("face"),
-            )),
-    )
-    .unwrap_err();
-    assert_eq!(
-        diagnostic_codes(&rejected_image),
-        vec!["providers.slot_unavailable"]
-    );
-
-    let lowered = lower_generation(
-        &schema,
-        &NeutralRequest::new()
-            .with_part(PromptPart::text("describe "))
-            .with_attachment(PromptAttachment::new(
-                ReferenceRole::ReferenceImage,
-                image("face"),
-            ))
-            .with_part(PromptPart::slot(0)),
-    )
-    .unwrap();
-    assert_eq!(lowered.prompt, "describe");
-    assert_eq!(lowered.slots.len(), 1);
-    assert_eq!(lowered.slots[0].role, ReferenceRole::ReferenceImage);
-    assert_eq!(lowered.slots[0].media_type, Some(MediaType::Image));
-    assert_eq!(lowered.slots[0].occurrences, 1);
-
-    let unsupported = render_generation(
-        &schema,
-        MediaSelection::new("text-provider", "vision-model"),
-        NeutralRequest::new().with_part(PromptPart::text("describe")),
-    )
-    .unwrap_err();
-    assert_eq!(
-        diagnostic_codes(&unsupported),
-        vec!["providers.unsupported_request"]
     );
 }
 

@@ -1421,9 +1421,6 @@ fn reference_description(
     if let Some(summary) = resolved.summary() {
         return summary.to_owned();
     }
-    if let Some(output) = resolved.output_text() {
-        return output.to_owned();
-    }
     effect
         .fragments()
         .iter()

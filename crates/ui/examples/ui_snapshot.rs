@@ -82,10 +82,10 @@ const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" na
   </variant>
 </entity>
 "#;
-const SEMANTIC_SAMPLE_GENERATION: &str = r#"<text-gen id="shot01" name="雨夜推门">
-  <params provider="snapshot-provider" model="snapshot-model" vision="false" />
+const SEMANTIC_SAMPLE_GENERATION: &str = r#"<image-gen id="shot01" name="雨夜推门">
+  <params provider="snapshot-media" model="snapshot-image" />
   <prompt>@{linxiao} 推开 @{inn} 的木门，雨丝斜落，灯笼反光。</prompt>
-</text-gen>
+</image-gen>
 "#;
 const SEMANTIC_SAMPLE_TITLE_CARD: &str = r##"<video-gen id="title_card" name="二十年前">
   <params provider="openflow-local" model="title-card" duration="5" ratio="16:9" resolution="1080p" fps="24" layout="center" font_size="large" text_color="#F5E6C8" text_style="shadow" background_color="#000000" fit="cover" motion="push-in" look="sepia" fade_in="0.5" fade_out="0.5" text_fade="true" />
@@ -1690,17 +1690,6 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
             )
             .await?;
     }
-    for (file, id, title) in [
-        ("docs/episode.md", "episode", "Episode Script"),
-        ("docs/notes.md", "notes", "Scene Notes"),
-    ] {
-        let content = format!(
-            "---\nid: {id}\nkind: script\nname: {title}\n---\n\n## Opening {{#s01}}\n\n{title}\n"
-        );
-        handle
-            .write_project_file(&WorkspacePath::parse(file)?, &content, None)
-            .await?;
-    }
     for index in 1..=8 {
         let shot_id = format!("shot-{index:02}");
         let mut inputs = String::new();
@@ -1778,21 +1767,6 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
             )
             .await?;
     }
-    for (id, name, document) in [
-        ("doc-episode", "Episode Script", "episode"),
-        ("doc-notes", "Scene Notes", "notes"),
-    ] {
-        let xml = format!(
-            "<text-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>@{{{document}}} outline.</prompt>\n</text-gen>\n"
-        );
-        handle
-            .write_project_file(
-                &WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml"))?,
-                &xml,
-                None,
-            )
-            .await?;
-    }
     let canvas_path = WorkspacePath::parse("canvases/main/canvas.json")?;
     let revision = handle.semantic_source_revision(&canvas_path)?;
     handle
@@ -1833,9 +1807,6 @@ fn spine_canvas_document() -> String {
             ((index - 1) % 3) as f64 * 260.0,
             1500.0 + ((index - 1) / 3) as f64 * 220.0,
         );
-    }
-    for (index, id) in ["doc-episode", "doc-notes"].into_iter().enumerate() {
-        add(id.to_owned(), index as f64 * 320.0, 2100.0);
     }
     drop(add);
     format!(

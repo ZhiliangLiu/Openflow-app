@@ -26,7 +26,6 @@ pub enum SemanticNodeRole {
     EntityOther,
     Document,
     Media,
-    GenerationText,
     GenerationImage,
     GenerationVideo,
     GenerationAudio,
@@ -748,7 +747,6 @@ fn image_like_role(role: SemanticNodeRole) -> bool {
         | SemanticNodeRole::Voice
         | SemanticNodeRole::EntityOther
         | SemanticNodeRole::Document
-        | SemanticNodeRole::GenerationText
         | SemanticNodeRole::GenerationVideo
         | SemanticNodeRole::GenerationAudio
         | SemanticNodeRole::Note
@@ -767,11 +765,10 @@ fn shared_role_rank(role: SemanticNodeRole) -> u8 {
         SemanticNodeRole::GenerationImage => 6,
         SemanticNodeRole::Media => 7,
         SemanticNodeRole::Document => 8,
-        SemanticNodeRole::GenerationText => 9,
-        SemanticNodeRole::Note => 10,
-        SemanticNodeRole::Other => 11,
-        SemanticNodeRole::GenerationVideo => 12,
-        SemanticNodeRole::GenerationAudio => 13,
+        SemanticNodeRole::Note => 9,
+        SemanticNodeRole::Other => 10,
+        SemanticNodeRole::GenerationVideo => 11,
+        SemanticNodeRole::GenerationAudio => 12,
     }
 }
 
