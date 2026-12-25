@@ -165,9 +165,9 @@ Reading frames requires FFmpeg. When a frame cannot be read, its side shows the 
 - Openflow connects the card as `First frame` or `Last frame`. When the video already uses reference images that its model cannot mix with frame inputs, or the model has no such frame input, the card is connected as `Reference image` instead, and a notice asks you to name the frame in the video prompt. If no input is free, the card stays unconnected and a notice says so.
 - Nothing is generated until you click `Generate`. One Undo removes the cards and their connections.
 
-### The 13 Typed `InputRole` Slots
+### The 14 Typed `InputRole` Slots
 
-The 12 media slots below are joined by the non-media `sequence` ordering role.
+The 13 media slots below are joined by the non-media `sequence` ordering role.
 
 | UI Label | XML Role ID | Typical Use |
 | :--- | :--- | :--- |
@@ -183,6 +183,7 @@ The 12 media slots below are joined by the non-media `sequence` ordering role.
 | `Audio reference` | `audio-reference` | General audio conditioning clip |
 | `Background audio` | `background-audio` | Ambience or score track layered under generation |
 | `Lip-sync audio` | `lip-sync-audio` | Dialogue track driving facial lip synchronization |
+| `Attachment` | `attachment` | General media attachment for models that accept one; written in the node XML, not offered by the role menus |
 | `Sequence` | `sequence` | Narrative/storyboard ordering link between shots; passes no pixels, emits no media slot or prompt text, creates no execution dependency, and never conflicts with model role rules |
 
 ### Prompt Reference Compilation and Pending Upstream Slots

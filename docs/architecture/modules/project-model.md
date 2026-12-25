@@ -148,8 +148,6 @@ fps = 24
 language = "zh-CN"
 
 [model_defaults]
-text_provider = "studio"
-text_model = "script-preview"
 image_provider = "studio"
 image_model = "poster-preview"
 video_provider = "studio"
@@ -176,8 +174,6 @@ New files use the key order below, LF line endings and one trailing newline. Int
 | `creative_defaults.fps` | Positive integer, frames per second | Yes | `24` | User, Agent |
 | `creative_defaults.language` | String, BCP 47 content language tag, such as `"zh-CN"` | Yes | The creation form prefills the current interface language; editable | User, Agent |
 | `model_defaults` | Table of model defaults, containing zero or more provider and model pairs | No | Omitted | User, Agent |
-| `model_defaults.text_provider` | Non-empty string, text provider ID | Paired | Omitted | User, Agent |
-| `model_defaults.text_model` | Non-empty string, text model ID | Paired | Omitted | User, Agent |
 | `model_defaults.image_provider` | Non-empty string, image provider ID | Paired | Omitted | User, Agent |
 | `model_defaults.image_model` | Non-empty string, image model ID | Paired | Omitted | User, Agent |
 | `model_defaults.video_provider` | Non-empty string, video provider ID | Paired | Omitted | User, Agent |
@@ -185,7 +181,7 @@ New files use the key order below, LF line endings and one trailing newline. Int
 | `model_defaults.audio_provider` | Non-empty string, audio provider ID | Paired | Omitted | User, Agent |
 | `model_defaults.audio_model` | Non-empty string, audio model ID | Paired | Omitted | User, Agent |
 
-**Validation.** Unknown keys, unknown versions, duplicate keys, wrong types, missing required keys and incomplete model pairs are rejected. A diagnostic returns the path, line and column, UTF-8 byte range, stable code and an actionable correction. An unknown key points at the key, an invalid value at the value, a missing half of a pair at the other half that exists, and a missing required key at the insertion point in its table. An invalid manifest is neither registered nor used to start generation; an open project can be displayed with its last valid metadata while the original text and diagnostics are kept. Compatibility depends only on `schema_version`; `created_at` and `created_with` are for display only. Version 2 manifests, canvases and output records are upgraded together. Credentials, endpoints and user settings do not go into the manifest.
+**Validation.** The keys `model_defaults.text_provider` and `model_defaults.text_model` have no meaning: the parser ignores them with any value, reports no diagnostic and leaves them in the file. Unknown keys, unknown versions, duplicate keys, wrong types, missing required keys and incomplete model pairs are rejected. A diagnostic returns the path, line and column, UTF-8 byte range, stable code and an actionable correction. An unknown key points at the key, an invalid value at the value, a missing half of a pair at the other half that exists, and a missing required key at the insertion point in its table. An invalid manifest is neither registered nor used to start generation; an open project can be displayed with its last valid metadata while the original text and diagnostics are kept. Compatibility depends only on `schema_version`; `created_at` and `created_with` are for display only. Version 2 manifests, canvases and output records are upgraded together. Credentials, endpoints and user settings do not go into the manifest.
 
 **Identity and copies.** The recent project registry, local project state and task records are joined by `id`; the authorized directory in a registration is used only for location and leases. The application assigns an ID once at creation, and a retry after failure reuses that assignment. Equivalent paths to the same directory are merged by file-system identity. When opening, if the same ID is already registered at another path, both locations are shown and 「作为副本打开」 (Open as a copy) is offered. After confirmation the new directory's edit lease is taken and the manifest and directory version are revalidated. If the copy contains an unfinished WAL, recovery must be completed in the original project before copying; a copy never replays the original project's transactions. Otherwise the manifest ID for that directory is replaced at the expected revision and the directory is then registered under the new ID; the original registration and directory are kept and other metadata carries over. Local state for the new ID starts from defaults. Copied old tasks may remain on disk; they are not restored, adopted or submitted further. If the original path is no longer available, the user can explicitly choose 「重新定位原项目」 (Relocate the original project), which updates the original registration after checking the ID and keeps the identity. Cancelling writes to no directory. History restoration and Agent edits keep `id` and the creation-source fields; when external tampering with identity is detected, writes under the original session stop and `manifest.identity_changed` is returned.
 

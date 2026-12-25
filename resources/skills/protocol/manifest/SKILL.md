@@ -27,7 +27,7 @@ Optional keys:
 - `aliases`: string array of alternate search names (at most 8).
 - `description`: UTF-8 text.
 - `cover`: project-relative image path under `media/imports/` or `media/outputs/`.
-- `[model_defaults]`: paired `<task>_provider` and `<task>_model` entries for `text`, `image`, `video`, and `audio`. Write both halves of a pair or omit both.
+- `[model_defaults]`: paired `<task>_provider` and `<task>_model` entries for `image`, `video`, and `audio`. Write both halves of a pair or omit both.
 
 Unknown keys, duplicate keys, wrong types, missing required keys, and incomplete model pairs are rejected with a field diagnostic. Preserve the app-owned fields (`schema_version`, `id`, `created_at`, `created_with`) when editing metadata or defaults; agents may edit only the user/agent-owned fields through the normal file tools. A write that changes an app-owned field fails manifest validation and keeps the original file.
 
@@ -50,8 +50,6 @@ fps = 24
 language = "en"
 
 [model_defaults]
-text_provider = "studio"
-text_model = "script-preview"
 image_provider = "studio"
 image_model = "poster-preview"
 video_provider = "studio"

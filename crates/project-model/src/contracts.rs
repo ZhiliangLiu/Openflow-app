@@ -696,18 +696,16 @@ impl Display for ProjectId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ModelTask {
-    Text,
     Image,
     Video,
     Audio,
 }
 
 impl ModelTask {
-    pub const ALL: [Self; 4] = [Self::Text, Self::Image, Self::Video, Self::Audio];
+    pub const ALL: [Self; 3] = [Self::Image, Self::Video, Self::Audio];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Text => "text",
             Self::Image => "image",
             Self::Video => "video",
             Self::Audio => "audio",
@@ -735,7 +733,6 @@ impl ModelSelection {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ModelDefaults {
-    pub(crate) text: Option<ModelSelection>,
     pub(crate) image: Option<ModelSelection>,
     pub(crate) video: Option<ModelSelection>,
     pub(crate) audio: Option<ModelSelection>,
@@ -748,7 +745,6 @@ impl ModelDefaults {
 
     pub fn get(&self, task: ModelTask) -> Option<&ModelSelection> {
         match task {
-            ModelTask::Text => self.text.as_ref(),
             ModelTask::Image => self.image.as_ref(),
             ModelTask::Video => self.video.as_ref(),
             ModelTask::Audio => self.audio.as_ref(),
@@ -756,7 +752,7 @@ impl ModelDefaults {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.text.is_none() && self.image.is_none() && self.video.is_none() && self.audio.is_none()
+        self.image.is_none() && self.video.is_none() && self.audio.is_none()
     }
 }
 

@@ -50,7 +50,7 @@ Click `New project…` (`Cmd/Ctrl+N`) to configure:
   - `Resolution`: Choose `720p`, `1080p`, or `2160p`.
   - `Frame rate`: Choose `24 fps`, `30 fps`, or `60 fps`.
   - `Content language`: Choose `简体中文`, `English`, `日本語`, `한국어`, or `Custom…`; `Custom…` reveals a field for a BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts. Nothing is added to image, video, or audio prompts.
-- **Default models (optional)**: Expand this collapsed section to set one dropdown each for `Text`, `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled with a hint to add models in `Settings`.
+- **Default models (optional)**: Expand this collapsed section to set one dropdown each for `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled with a hint to add models in `Settings`.
 - **Initial instruction (optional)**: Optional opening brief sent to the AI Assistant immediately after creation. It is not sent when you choose `Open without prompt` for a non-empty existing folder.
 
 When the new-project form is taller than the window, a draggable native scrollbar appears so you can scroll to Creative defaults, Default models, and Initial instruction.

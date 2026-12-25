@@ -1314,13 +1314,12 @@ impl NewProjectDialog {
         let generation = self.models_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let text = handle.text_model_choices().await;
             let media = handle.media_provider_settings().await;
             if let Err(error) = this.update_in(cx, |dialog, window, cx| {
                 if dialog.models_generation != generation {
                     return;
                 }
-                dialog.apply_model_choices(text, media, window, cx);
+                dialog.apply_model_choices(media, window, cx);
             }) {
                 logging::warn!(reason = ?error, "new project model choices update failed");
             }
@@ -1330,21 +1329,10 @@ impl NewProjectDialog {
 
     fn apply_model_choices(
         &mut self,
-        text: Result<Vec<app::TextModelChoice>, app::AppError>,
         media: Result<app::MediaProviderSettings, app::AppError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = match text {
-            Ok(choices) => choices,
-            Err(error) => {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "new project text model choices unavailable"
-                );
-                Vec::new()
-            }
-        };
         let media = match media {
             Ok(settings) => Some(settings.providers().to_vec()),
             Err(error) => {
@@ -1357,7 +1345,7 @@ impl NewProjectDialog {
         };
         for pair in &mut self.model_pairs {
             let previous_value = pair.select.read(cx).selected_value().cloned();
-            let choices = task_model_choices(pair.task, &text, media.as_deref());
+            let choices = task_model_choices(pair.task, media.as_deref());
             let preserved_index = previous_value.and_then(|previous| {
                 choices
                     .iter()
@@ -1739,55 +1727,29 @@ fn creation_issue_message(issue: Option<CreationIssue>) -> Option<SharedString> 
 
 fn task_model_choices(
     task: app::ModelTask,
-    text: &[app::TextModelChoice],
     media: Option<&[app::MediaProviderEntry]>,
 ) -> Vec<SettingsChoice<Option<ModelChoice>>> {
     let mut choices = vec![SettingsChoice::new(t!("projects.new.model_not_set"), None)];
-    match task {
-        app::ModelTask::Text => {
-            choices.extend(text.iter().map(|choice| {
-                SettingsChoice::new(
-                    choice.label().to_owned(),
-                    Some(ModelChoice::new(
-                        choice.selection().provider_id.clone(),
-                        choice.selection().model_id.clone(),
-                    )),
-                )
-            }));
+    let (Some(providers), Some(model_type)) = (media, media_model_type(task)) else {
+        return choices;
+    };
+    for entry in providers {
+        if !entry.is_ready() {
+            continue;
         }
-        app::ModelTask::Image | app::ModelTask::Video | app::ModelTask::Audio => {
-            let Some(providers) = media else {
-                return choices;
-            };
-            let Some(model_type) = media_model_type(task) else {
-                return choices;
-            };
-            for entry in providers {
-                if !entry.is_ready() {
-                    continue;
-                }
-                let provider = entry.descriptor().id.clone();
-                let label = crate::i18n::provider_display_name(
-                    &provider,
-                    &entry.descriptor().label,
-                );
-                for model in &entry.descriptor().models {
-                    if model.model_type != model_type {
-                        continue;
-                    }
-                    let model_label = crate::i18n::model_display_name(
-                        &provider,
-                        &model.id,
-                        &model.label,
-                    );
-                    choices.push(SettingsChoice::new(
-                        format!("{label} · {model_label}"),
-                        Some(ModelChoice::new(provider.clone(), model.id.clone())),
-                    ));
-                }
+        let provider = entry.descriptor().id.clone();
+        let label = crate::i18n::provider_display_name(&provider, &entry.descriptor().label);
+        for model in &entry.descriptor().models {
+            if model.model_type != model_type {
+                continue;
             }
+            let model_label =
+                crate::i18n::model_display_name(&provider, &model.id, &model.label);
+            choices.push(SettingsChoice::new(
+                format!("{label} · {model_label}"),
+                Some(ModelChoice::new(provider.clone(), model.id.clone())),
+            ));
         }
-        _ => {}
     }
     choices
 }
@@ -1803,11 +1765,10 @@ fn media_model_type(task: app::ModelTask) -> Option<app::ProviderModelType> {
 
 fn model_task_key(task: app::ModelTask) -> &'static str {
     match task {
-        app::ModelTask::Text => "projects.new.model_task.text",
         app::ModelTask::Image => "projects.new.model_task.image",
         app::ModelTask::Video => "projects.new.model_task.video",
         app::ModelTask::Audio => "projects.new.model_task.audio",
-        _ => "projects.new.model_task.text",
+        _ => task.as_str(),
     }
 }
 
@@ -2456,7 +2417,7 @@ mod tests {
         let draft = CreationDraft::new("Inn", CreationPresets::for_locale("en"));
         assert!(draft.model_edits().is_empty());
         let empty_pair = CreationDraft::new("Inn", CreationPresets::for_locale("en"))
-            .with_model_pair(app::ModelTask::Text, "", "");
+            .with_model_pair(app::ModelTask::Image, "", "");
         assert!(empty_pair.model_edits().is_empty());
     }
 }

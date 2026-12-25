@@ -165,7 +165,7 @@ fn conformance_cases_report_the_expected_diagnostic() -> Result<(), Box<dyn Erro
     ## invalid_fps
     13:7 [manifest.invalid_value] field=creative_defaults.fps expected=positive-integer text="0"
     ## orphan_model
-    21:1 [manifest.model_pair] field=model_defaults.video_model expected=provider-and-model-pair text="video_model"
+    19:1 [manifest.model_pair] field=model_defaults.video_model expected=provider-and-model-pair text="video_model"
     ## local_state_in_manifest
     5:1 [manifest.unknown_key] field=last_open_canvas expected=known-manifest-key text="last_open_canvas"
     ## duplicate_alias
@@ -459,17 +459,17 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
         ),
         (
             "missing_model_provider",
-            "text_provider = \"studio\"",
+            "image_provider = \"studio\"",
             "",
             DiagnosticCode::MODEL_PAIR,
-            "model_defaults.text_model",
+            "model_defaults.image_model",
         ),
         (
             "empty_model_provider",
-            "text_provider = \"studio\"",
-            "text_provider = \"  \"",
+            "image_provider = \"studio\"",
+            "image_provider = \"  \"",
             DiagnosticCode::INVALID_VALUE,
-            "model_defaults.text_provider",
+            "model_defaults.image_provider",
         ),
         (
             "unsupported_version_one",
@@ -582,17 +582,17 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
     ## unknown_creative_key
     14:1 [manifest.unknown_key] field=creative_defaults.size expected=known-manifest-key text="size"
     ## model_defaults_wrong_type
-    21:18 [manifest.invalid_value] field=model_defaults.video_provider expected=string text="7"
+    19:18 [manifest.invalid_value] field=model_defaults.video_provider expected=string text="7"
     ## unknown_model_key
-    22:1 [manifest.unknown_key] field=model_defaults.video_endpoint expected=known-manifest-key text="video_endpoint"
+    20:1 [manifest.unknown_key] field=model_defaults.video_endpoint expected=known-manifest-key text="video_endpoint"
     ## missing_model_provider
-    17:1 [manifest.model_pair] field=model_defaults.text_model expected=provider-and-model-pair text="text_model"
+    17:1 [manifest.model_pair] field=model_defaults.image_model expected=provider-and-model-pair text="image_model"
     ## empty_model_provider
-    17:17 [manifest.invalid_value] field=model_defaults.text_provider expected=non-empty-model-identifier text="\"  \""
+    17:18 [manifest.invalid_value] field=model_defaults.image_provider expected=non-empty-model-identifier text="\"  \""
     ## unsupported_version_one
     1:18 [manifest.unsupported_version] field=schema_version expected=schema_version = 3 text="1"
     ## unknown_table
-    26:2 [manifest.unknown_key] field=settings expected=known-manifest-key text="settings"
+    24:2 [manifest.unknown_key] field=settings expected=known-manifest-key text="settings"
     "#);
     Ok(())
 }
@@ -663,8 +663,8 @@ name = "客栈"
 created_at = "2026-12-10T09:30:00Z"
 created_with = "0.1.0"
 creative_defaults = { aspect_ratio = "16:9", resolution = "1080p", fps = 24, language = "zh-CN" }
-model_defaults.text_provider = "studio"
-model_defaults.text_model = "script-preview"
+model_defaults.image_provider = "studio"
+model_defaults.image_model = "poster-preview"
 "#;
     let parsed = parse_manifest(source, "revision-1");
     assert!(parsed.diagnostics().is_empty());
@@ -673,9 +673,9 @@ model_defaults.text_model = "script-preview"
     assert_eq!(
         manifest
             .model_defaults()
-            .get(ModelTask::Text)
+            .get(ModelTask::Image)
             .map(|selection| selection.model()),
-        Some("script-preview")
+        Some("poster-preview")
     );
     Ok(())
 }
@@ -1067,22 +1067,58 @@ fn empty_manifest_reports_every_required_field() {
 }
 
 #[test]
+fn leftover_text_model_keys_are_ignored_and_kept_in_the_source() -> Result<(), Box<dyn Error>> {
+    let valid = fixture("valid.toml")?;
+    let expected = parse_manifest(&valid, "revision-1")
+        .value()
+        .ok_or("manifest was rejected")?
+        .model_defaults()
+        .clone();
+    for leftover in [
+        "text_provider = \"studio\"\ntext_model = \"script-preview\"\n",
+        "text_model = \"script-preview\"\n",
+        "text_provider = 7\ntext_model = \"  \"\n",
+    ] {
+        let source = apply_change(
+            &valid,
+            "[model_defaults]\n",
+            &format!("[model_defaults]\n{leftover}"),
+        );
+        let parsed = parse_manifest(&source, "revision-1");
+        assert!(parsed.diagnostics().is_empty(), "{leftover}");
+        let manifest = parsed.value().ok_or("manifest was rejected")?;
+        assert_eq!(manifest.model_defaults(), &expected);
+
+        let updated = update_manifest(
+            &source,
+            "revision-1",
+            &[ManifestEdit::new(
+                ManifestField::Fps,
+                ManifestValue::Integer(30),
+            )],
+        )?;
+        assert_eq!(updated.source(), source.replacen("fps = 24", "fps = 30", 1));
+    }
+    Ok(())
+}
+
+#[test]
 fn inline_table_updates_preserve_the_rest_of_the_document() -> Result<(), Box<dyn Error>> {
-    let source = "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 24, language = \"zh-CN\" } # inline note\nmodel_defaults = { text_provider = \"studio\", text_model = \"script-preview\" }\n";
+    let source = "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 24, language = \"zh-CN\" } # inline note\nmodel_defaults = { image_provider = \"studio\", image_model = \"poster-preview\" }\n";
     let updated = update_manifest(
         source,
         "revision-1",
         &[
             ManifestEdit::new(ManifestField::Fps, ManifestValue::Integer(30)),
             ManifestEdit::new(
-                ManifestField::Model(ModelTask::Text),
-                ManifestValue::Text("script-final".to_owned()),
+                ManifestField::Model(ModelTask::Image),
+                ManifestValue::Text("poster-final".to_owned()),
             ),
         ],
     )?;
     assert_eq!(
         updated.source(),
-        "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 30, language = \"zh-CN\" } # inline note\nmodel_defaults = { text_provider = \"studio\", text_model = \"script-final\" }\n"
+        "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 30, language = \"zh-CN\" } # inline note\nmodel_defaults = { image_provider = \"studio\", image_model = \"poster-final\" }\n"
     );
     assert_eq!(updated.manifest().creative_defaults().fps(), 30);
     Ok(())
@@ -1443,7 +1479,7 @@ fn agent_writes_accept_invalid_editable_changes_with_manifest_diagnostics()
             1,
         )
         .replacen("fps = 24", "fps = 0", 1)
-        .replacen("text_model = \"script-preview\"\n", "", 1);
+        .replacen("image_model = \"poster-preview\"\n", "", 1);
     check_manifest_agent_write(&source, &after, "revision-1")
         .map_err(|diagnostics| format!("unexpected diagnostics: {diagnostics:?}"))?;
     let parsed = parse_manifest(&after, "revision-1");

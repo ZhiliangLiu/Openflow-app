@@ -14,8 +14,6 @@ fps = 24
 language = "zh-CN"
 
 [model_defaults]
-text_provider = "studio"
-text_model = "script-preview"
 image_provider = "studio"
 image_model = "poster-preview"
 video_provider = "studio"

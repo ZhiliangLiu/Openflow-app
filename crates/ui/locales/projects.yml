@@ -350,9 +350,6 @@ projects.new.models_loading:
 projects.new.models_empty:
   en: 'No models are configured for this task. Add models in Settings.'
   zh-CN: '此任务没有已配置的模型。请在设置中添加模型。'
-projects.new.model_task.text:
-  en: 'Text'
-  zh-CN: '文本'
 projects.new.model_task.image:
   en: 'Image'
   zh-CN: '图像'
