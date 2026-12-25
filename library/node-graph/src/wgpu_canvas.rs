@@ -32,6 +32,10 @@ const READBACK_TIMEOUT: Duration = Duration::from_millis(250);
 const READBACK_POLL_INTERVAL: Duration = Duration::from_micros(75);
 const READBACK_WARN_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_REJECTED_TEXTURE_UPDATES: u32 = 3;
+const SOFTWARE_CURVE_TOLERANCE_PX: f32 = 0.25;
+const MAX_SOFTWARE_CURVE_SEGMENTS: usize = 32;
+pub(crate) const EDGE_JOINS_START: f32 = 8.0;
+pub(crate) const EDGE_JOINS_END: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CanvasBackendKind {
@@ -1616,11 +1620,17 @@ fn render_software_region(
     if input.uniforms.show_grid != 0 && input.uniforms.grid_spacing > 0.0 {
         draw_software_grid(pixels, width, height, clip, &input.uniforms);
     }
-    for edge in input.edges {
-        draw_software_edge(pixels, width, height, clip, edge, &input.uniforms);
-    }
-    for edge in overlay.edges {
-        draw_software_edge(pixels, width, height, clip, edge, &input.uniforms);
+    let mut last_stamp = EMPTY_STAMP;
+    for edge in input.edges.iter().chain(overlay.edges) {
+        last_stamp = draw_software_edge(
+            pixels,
+            width,
+            height,
+            clip,
+            edge,
+            &input.uniforms,
+            last_stamp,
+        );
     }
     for card in input.cards {
         draw_software_card(pixels, width, height, clip, card, &input.uniforms);
@@ -1805,6 +1815,10 @@ fn draw_software_grid(
     }
 }
 
+type StrokeStamp = [(i32, i32, f32); 3];
+
+const EMPTY_STAMP: StrokeStamp = [(0, 0, 0.0); 3];
+
 fn draw_software_edge(
     pixels: &mut [u8],
     width: usize,
@@ -1812,8 +1826,25 @@ fn draw_software_edge(
     clip: ClipRect,
     edge: &EdgeInstance,
     uniforms: &CanvasUniforms,
-) {
-    let raw_style = edge.width_and_style[1];
+    previous_stamp: StrokeStamp,
+) -> StrokeStamp {
+    let packed_style = edge.width_and_style[1];
+    let start_and_style = if packed_style >= EDGE_JOINS_END - 0.5 {
+        packed_style - EDGE_JOINS_END
+    } else {
+        packed_style
+    };
+    let joins_start = start_and_style >= EDGE_JOINS_START - 0.5;
+    let raw_style = if joins_start {
+        start_and_style - EDGE_JOINS_START
+    } else {
+        start_and_style
+    };
+    let mut stamp = if joins_start {
+        previous_stamp
+    } else {
+        EMPTY_STAMP
+    };
     let is_high_fanout = raw_style >= 3.5;
     let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
     let style = if is_high_fanout {
@@ -1838,14 +1869,24 @@ fn draw_software_edge(
     ];
     let color = rgba_f32_to_bgra_u8(scaled_rgba);
     if color[3] == 0 || edge.width_and_style[0] <= 0.0 {
-        return;
+        return EMPTY_STAMP;
     }
     let p0 = world_to_screen_px(edge.point0, uniforms);
     let p3 = world_to_screen_px(edge.point3, uniforms);
     let stroke_width = (edge.width_and_style[0] * uniforms.scale_params[0]).max(1.0);
     if style < 0.5 {
-        draw_software_segment(pixels, width, height, clip, p0, p3, stroke_width, color);
-        return;
+        draw_software_segment(
+            pixels,
+            width,
+            height,
+            clip,
+            p0,
+            p3,
+            stroke_width,
+            color,
+            &mut stamp,
+        );
+        return stamp;
     }
     let p1 = world_to_screen_px(edge.point1, uniforms);
     let p2 = world_to_screen_px(edge.point2, uniforms);
@@ -1858,18 +1899,16 @@ fn draw_software_edge(
         || min_x >= clip.max_x as f32
         || min_y >= clip.max_y as f32
     {
-        return;
+        return EMPTY_STAMP;
     }
-    let dx = p3[0] - p0[0];
-    let dy = p3[1] - p0[1];
-    let chord = (dx * dx + dy * dy).sqrt();
-    let segments = if chord < 40.0 {
-        3
-    } else if chord < 140.0 {
-        6
-    } else {
-        10
+    let bend = |first: [f32; 2], middle: [f32; 2], last: [f32; 2]| {
+        (first[0] - 2.0 * middle[0] + last[0]).hypot(first[1] - 2.0 * middle[1] + last[1])
     };
+    let sharpest = bend(p0, p1, p2).max(bend(p1, p2, p3));
+    let segments = ((sharpest * 0.75 / SOFTWARE_CURVE_TOLERANCE_PX)
+        .sqrt()
+        .ceil() as usize)
+        .clamp(1, MAX_SOFTWARE_CURVE_SEGMENTS);
     let mut prev = p0;
     for step in 1..=segments {
         let t = step as f32 / segments as f32;
@@ -1884,14 +1923,25 @@ fn draw_software_edge(
             w0 * p0[0] + w1 * p1[0] + w2 * p2[0] + w3 * p3[0],
             w0 * p0[1] + w1 * p1[1] + w2 * p2[1] + w3 * p3[1],
         ];
-        draw_software_segment(pixels, width, height, clip, prev, next, stroke_width, color);
+        draw_software_segment(
+            pixels,
+            width,
+            height,
+            clip,
+            prev,
+            next,
+            stroke_width,
+            color,
+            &mut stamp,
+        );
         prev = next;
     }
+    stamp
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "segment rasterizer receives framebuffer, dimensions, clip rect, endpoints, width, and color"
+    reason = "segment rasterizer receives framebuffer, dimensions, clip rect, endpoints, width, color, and the last stamp"
 )]
 fn draw_software_segment(
     pixels: &mut [u8],
@@ -1902,7 +1952,9 @@ fn draw_software_segment(
     end: [f32; 2],
     stroke_width: f32,
     color: [u8; 4],
+    stamp: &mut StrokeStamp,
 ) {
+    let mut previous = std::mem::replace(stamp, EMPTY_STAMP);
     if !start[0].is_finite()
         || !start[1].is_finite()
         || !end[0].is_finite()
@@ -1916,7 +1968,7 @@ fn draw_software_segment(
     if !full_dx.is_finite() || !full_dy.is_finite() {
         return;
     }
-    let (origin_x, origin_y, dx, dy) = if full_dx.abs().max(full_dy.abs()) <= 65_536.0 {
+    let (origin_x, origin_y, dx, dy, last) = if full_dx.abs().max(full_dy.abs()) <= 65_536.0 {
         let min_x = start[0].min(end[0]) - stroke_width;
         let max_x = start[0].max(end[0]) + stroke_width;
         let min_y = start[1].min(end[1]) - stroke_width;
@@ -1928,7 +1980,7 @@ fn draw_software_segment(
         {
             return;
         }
-        (start[0], start[1], full_dx, full_dy)
+        (start[0], start[1], full_dx, full_dy, end)
     } else {
         let pad = stroke_width.max(1.0).min(8.0) + 2.0;
         let clip_min_x = clip.min_x as f32 - pad;
@@ -1972,36 +2024,54 @@ fn draw_software_segment(
             start[1] + t0 * full_dy,
             t1 * full_dx - t0 * full_dx,
             t1 * full_dy - t0 * full_dy,
+            [start[0] + t1 * full_dx, start[1] + t1 * full_dy],
         )
     };
     let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as i32;
     let inv_steps = 1.0 / steps as f32;
     let step_x = dx * inv_steps;
     let step_y = dy * inv_steps;
-    let thick = stroke_width > 1.6;
+    let outer_coverage = if stroke_width > 1.6 { 0.5 } else { 0.0 };
     let mut x = origin_x;
     let mut y = origin_y;
-    for _ in 0..=steps {
+    for step in 0..=steps {
+        if step == steps {
+            [x, y] = last;
+        }
         let ix = x.floor() as i32;
         let iy = y.floor() as i32;
         let fx = x - ix as f32;
         let fy = y - iy as f32;
-        if dx.abs() >= dy.abs() {
-            blend_pixel_clipped(pixels, width, height, clip, ix, iy, color, 1.0 - fy);
-            blend_pixel_clipped(pixels, width, height, clip, ix, iy + 1, color, fy);
-            if thick {
-                blend_pixel_clipped(pixels, width, height, clip, ix, iy - 1, color, 0.5);
-            }
+        let mut covered = if dx.abs() >= dy.abs() {
+            [
+                (ix, iy, 1.0 - fy),
+                (ix, iy + 1, fy),
+                (ix, iy - 1, outer_coverage),
+            ]
         } else {
-            blend_pixel_clipped(pixels, width, height, clip, ix, iy, color, 1.0 - fx);
-            blend_pixel_clipped(pixels, width, height, clip, ix + 1, iy, color, fx);
-            if thick {
-                blend_pixel_clipped(pixels, width, height, clip, ix - 1, iy, color, 0.5);
+            [
+                (ix, iy, 1.0 - fx),
+                (ix + 1, iy, fx),
+                (ix - 1, iy, outer_coverage),
+            ]
+        };
+        for (px, py, coverage) in &mut covered {
+            let drawn = previous
+                .iter()
+                .filter(|(drawn_x, drawn_y, _)| drawn_x == px && drawn_y == py)
+                .fold(0.0_f32, |most, (_, _, drawn)| most.max(*drawn));
+            if *coverage > drawn {
+                let added = *coverage - drawn;
+                blend_pixel_clipped(pixels, width, height, clip, *px, *py, color, added);
+            } else {
+                *coverage = drawn;
             }
         }
+        previous = covered;
         x += step_x;
         y += step_y;
     }
+    *stamp = previous;
 }
 
 fn draw_software_card(
@@ -3032,6 +3102,88 @@ mod tests {
             dynamic_r >= 240,
             "expected dynamic edge ~255, got {dynamic_r}"
         );
+    }
+
+    fn joined_translucent_pieces(width: f32) -> Vec<EdgeInstance> {
+        let curve = [(8.0, 24.0), (160.0, 24.0), (160.0, 72.0), (312.0, 72.0)]
+            .map(|(x, y)| crate::contracts::Point::new(x, y));
+        let pieces: Vec<_> = crate::edge_path::cubic_pieces(curve).collect();
+        let last = pieces.len() - 1;
+        assert!(last > 0);
+        pieces
+            .into_iter()
+            .enumerate()
+            .map(|(index, [start, control_a, control_b, end])| {
+                let joins_start = if index > 0 { EDGE_JOINS_START } else { 0.0 };
+                let joins_end = if index < last { EDGE_JOINS_END } else { 0.0 };
+                EdgeInstance {
+                    point0: [start.x, start.y],
+                    point1: [control_a.x, control_a.y],
+                    point2: [control_b.x, control_b.y],
+                    point3: [end.x, end.y],
+                    color: [1.0, 1.0, 1.0, 0.4],
+                    width_and_style: [width, 1.0 + joins_start + joins_end],
+                }
+            })
+            .collect()
+    }
+
+    fn brightest_in_columns(bytes: &[u8]) -> Vec<u8> {
+        (12..308)
+            .map(|x| {
+                (0..96)
+                    .map(|y| bytes[(y * 320 + x) * 4])
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    fn joined_pieces_uniforms() -> CanvasUniforms {
+        let mut uniforms = test_uniforms(320.0, 96.0, 1.0, 1.0);
+        uniforms.show_grid = 0;
+        uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
+        uniforms
+    }
+
+    #[test]
+    fn software_joined_pieces_leave_no_brighter_dots() {
+        for width in [1.0, 2.0] {
+            let edges = joined_translucent_pieces(width);
+            let image = render_software_canvas(&WgpuCanvasFrameInput {
+                width: 320,
+                height: 96,
+                scene_key: 1,
+                uniforms: joined_pieces_uniforms(),
+                edges: &edges,
+                cards: &[],
+                circles: &[],
+            })
+            .expect("software image");
+            let columns = brightest_in_columns(image.as_bytes(0).expect("frame bytes"));
+            assert!(columns.iter().all(|value| (45..=103).contains(value)));
+        }
+    }
+
+    #[test]
+    fn wgpu_joined_pieces_leave_no_brighter_dots_or_gaps() {
+        let Some(mut renderer) = WgpuCanvasRenderer::try_new(None, true) else {
+            return;
+        };
+        let edges = joined_translucent_pieces(4.0);
+        let image = renderer
+            .render(&WgpuCanvasFrameInput {
+                width: 320,
+                height: 96,
+                scene_key: 1,
+                uniforms: joined_pieces_uniforms(),
+                edges: &edges,
+                cards: &[],
+                circles: &[],
+            })
+            .expect("rendered image");
+        let columns = brightest_in_columns(image.as_bytes(0).expect("frame bytes"));
+        assert!(columns.iter().all(|value| (95..=105).contains(value)));
     }
 
     #[test]

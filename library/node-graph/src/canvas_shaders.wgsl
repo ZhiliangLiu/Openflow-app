@@ -79,7 +79,7 @@ struct EdgeVertexOut {
     @location(3) point2: vec2<f32>,
     @location(4) point3: vec2<f32>,
     @location(5) color: vec4<f32>,
-    @location(6) width_and_style: vec2<f32>,
+    @location(6) stroke: vec4<f32>,
 }
 
 @vertex
@@ -97,7 +97,11 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     let p2 = world_to_screen_px(instance.point2);
     let p3 = world_to_screen_px(instance.point3);
     let stroke_width = instance.width_and_style.x * uniforms.scale_params.x;
-    let raw_style = instance.width_and_style.y;
+    let packed_style = instance.width_and_style.y;
+    let joins_end = packed_style >= 15.5;
+    let start_and_style = select(packed_style, packed_style - 16.0, joins_end);
+    let joins_start = start_and_style >= 7.5;
+    let raw_style = select(start_and_style, start_and_style - 8.0, joins_start);
     let is_high_fanout = raw_style >= 3.5;
     let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
     let style = select(select(raw_style, raw_style - 2.0, is_dynamic), raw_style - 4.0, is_high_fanout);
@@ -115,7 +119,12 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     out.point2 = p2;
     out.point3 = p3;
     out.color = effective_color;
-    out.width_and_style = vec2<f32>(stroke_width, style);
+    out.stroke = vec4<f32>(
+        stroke_width,
+        style,
+        select(0.0, 1.0, joins_start),
+        select(0.0, 1.0, joins_end),
+    );
 
     if stroke_width <= 0.0
         || effective_color.a <= 0.001
@@ -192,7 +201,7 @@ fn eval_cubic(p0: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p3: vec2<f32>, t: f32
 @fragment
 fn fs_edge(input: EdgeVertexOut) -> @location(0) vec4<f32> {
     var min_distance = 100000.0;
-    if input.width_and_style.y < 0.5 {
+    if input.stroke.y < 0.5 {
         min_distance = distance_to_segment(input.screen_position, input.point0, input.point3);
     } else {
         var previous = input.point0;
@@ -203,11 +212,21 @@ fn fs_edge(input: EdgeVertexOut) -> @location(0) vec4<f32> {
             previous = current;
         }
     }
-    let half_width = input.width_and_style.x * 0.5;
+    let half_width = input.stroke.x * 0.5;
     let aa = max(fwidth(min_distance), 0.75);
     let coverage = 1.0 - smoothstep(half_width - aa * 0.5, half_width + aa * 0.5, min_distance);
     let alpha = coverage * input.color.a;
-    if alpha <= 0.001 {
+    let pixel = input.clip_position.xy;
+    let from_start = pixel - input.point0;
+    let from_end = pixel - input.point3;
+    let cap_radius = half_width + aa;
+    let before_start = input.stroke.z > 0.5
+        && length(from_start) <= cap_radius
+        && dot(from_start, input.point1 - input.point0) < 0.0;
+    let after_end = input.stroke.w > 0.5
+        && length(from_end) <= cap_radius
+        && dot(from_end, input.point3 - input.point2) >= 0.0;
+    if alpha <= 0.001 || before_start || after_end {
         discard;
     }
     return vec4<f32>(input.color.rgb * alpha, alpha);
