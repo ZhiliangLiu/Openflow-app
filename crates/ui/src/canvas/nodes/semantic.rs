@@ -76,6 +76,7 @@ use crate::design::{
 use crate::motion::{MotionChannel, transition_asymmetric};
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+use crate::workspace::semantic_inspector::entity_image_prompt;
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
 
 const GENERATION_PROMPT_OPEN: &str = "<prompt>";
@@ -5418,6 +5419,15 @@ impl SemanticCanvasPanel {
                         "reference-image",
                         format!("{address}#image"),
                     ));
+                } else if kind == app::GenerationKind::Image {
+                    request = request.with_prompt(entity_image_prompt(
+                        snapshot.core(),
+                        row.root(),
+                        row.members()
+                            .first()
+                            .map_or(app::SymbolId::DEFAULT_VARIANT, |variant| variant.as_str()),
+                        row.entity_kind(),
+                    ));
                 } else {
                     request = request.with_prompt(format!("@{{{address}#desc}}"));
                 }
@@ -6895,11 +6905,12 @@ impl SemanticCanvasPanel {
             }
             _ => return,
         };
-        let desc_ref = if variant_id.as_str() == "default" {
-            format!("@{{{}#desc}}", entity_id.as_str())
-        } else {
-            format!("@{{{}/{}#desc}}", entity_id.as_str(), variant_id.as_str())
-        };
+        let prompt = entity_image_prompt(
+            snapshot.core(),
+            &entity_id,
+            variant_id.as_str(),
+            row.entity_kind(),
+        );
         let expected_epoch = Some(epoch.clone());
         let mut request = app::SemanticGenerationNodeRequest::new(
             epoch,
@@ -6910,7 +6921,7 @@ impl SemanticCanvasPanel {
             ),
             app::GenerationKind::Image,
         )
-        .with_prompt(desc_ref)
+        .with_prompt(prompt)
         .with_source_entity(entity_id.clone(), variant_id.clone());
         if include_default_primary_ref && variant_id.as_str() != "default" {
             request = request.with_input(app::InputBinding::new(

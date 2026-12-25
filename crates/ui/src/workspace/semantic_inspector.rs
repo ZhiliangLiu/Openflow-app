@@ -106,6 +106,9 @@ const LOCAL_TITLE_CARD_MODEL: &str = "title-card";
 const TITLE_CARD_TEXT_PRESETS: [u32; 4] = [0xFFFFFF, 0xF5E6C8, 0xFFD166, 0x111111];
 const TITLE_CARD_BACKGROUND_PRESETS: [u32; 4] = [0x000000, 0x1A1A1A, 0x3B2B20, 0x122033];
 const SHORT_ENUMERATION_CHARS: usize = 12;
+const STYLE_BIBLE_VARIANT: &str = "bible";
+const STYLE_CUE_SUGGESTION_CHARS: usize = 40;
+const STYLE_CUE_LABEL_CHARS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HistoryDirection {
@@ -572,6 +575,29 @@ struct AddVariantState {
     _input_subscription: Subscription,
 }
 
+struct StyleSplitState {
+    input: Entity<InputState>,
+    full_description: SharedString,
+    bible_exists: bool,
+    error: Option<SharedString>,
+    rejection_generation: u64,
+    submitting: bool,
+    _input_subscription: Subscription,
+}
+
+impl StyleSplitState {
+    fn cue(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_owned()
+    }
+
+    fn reject(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        self.submitting = false;
+        self.error = Some(message);
+        self.rejection_generation = self.rejection_generation.saturating_add(1);
+        cx.notify();
+    }
+}
+
 struct MediaRenameState {
     media_id: String,
     original_name: String,
@@ -614,7 +640,12 @@ fn variant_suggestions(kind: Option<app::EntityKind>) -> &'static [&'static str]
             "workspace.inspector.variant_suggestion.damaged",
             "workspace.inspector.variant_suggestion.close_up",
         ],
-        Some(app::EntityKind::Style) | Some(app::EntityKind::Other) => &[
+        Some(app::EntityKind::Style) => &[
+            "workspace.inspector.variant_suggestion.bible",
+            "workspace.inspector.variant_suggestion.alternate",
+            "workspace.inspector.variant_suggestion.refined",
+        ],
+        Some(app::EntityKind::Other) => &[
             "workspace.inspector.variant_suggestion.alternate",
             "workspace.inspector.variant_suggestion.refined",
         ],
@@ -2793,11 +2824,12 @@ impl SemanticInspector {
             return;
         }
         self.cleanup_scratch_generation(cx);
-        let desc_ref = if variant_str == "default" {
-            format!("@{{{}#desc}}", entity_id.as_str())
-        } else {
-            format!("@{{{}/{}#desc}}", entity_id.as_str(), variant_id.as_str())
-        };
+        let prompt = entity_image_prompt(
+            snapshot.core(),
+            &entity_id,
+            variant_id.as_str(),
+            row.entity_kind(),
+        );
         let model = snapshot
             .manifest()
             .model_defaults()
@@ -2827,7 +2859,7 @@ impl SemanticInspector {
             GenerationKind::Image,
         )
         .with_model(model)
-        .with_prompt(desc_ref)
+        .with_prompt(prompt)
         .with_source_entity(entity_id.clone(), variant_id.clone());
         if include_default_primary_ref && variant_str != "default" {
             request = request.with_input(app::InputBinding::new(
@@ -6624,7 +6656,14 @@ impl SemanticInspector {
             .iter()
             .map(|(id, _)| id.clone())
             .collect::<BTreeSet<_>>();
-        let variant = unique_id(&slugify(&name), "variant", &taken);
+        let is_style_bible = state.read(cx).entity_kind == Some(app::EntityKind::Style)
+            && name == t!("workspace.inspector.variant_suggestion.bible");
+        let base = if is_style_bible {
+            STYLE_BIBLE_VARIANT.to_owned()
+        } else {
+            slugify(&name)
+        };
+        let variant = unique_id(&base, "variant", &taken);
         let current_variant = self
             .selected_variant
             .clone()
@@ -6721,6 +6760,216 @@ impl SemanticInspector {
                 cx.notify();
             }) {
                 logging::warn!(reason = ?error, "inspector add variant update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn open_style_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.conflict.is_some() || self.description_dirty(cx) {
+            return;
+        }
+        let Some(address) = self.selected.clone() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(description) =
+            variant_description(&snapshot, &address, SymbolId::DEFAULT_VARIANT)
+        else {
+            return;
+        };
+        let bible_exists = variant_exists(&snapshot, &address, STYLE_BIBLE_VARIANT);
+        let inspector = cx.weak_entity();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(suggest_short_style_cue(&description))
+        });
+        let submit_inspector = inspector.clone();
+        let state = cx.new(|cx| {
+            let input_subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |_: &mut StyleSplitState, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let Some(inspector) = submit_inspector.upgrade() else {
+                            return;
+                        };
+                        let dialog_state = cx.entity();
+                        window.defer(cx, move |window, cx| {
+                            inspector.update(cx, |inspector, cx| {
+                                inspector.split_style_default(dialog_state, window, cx);
+                            });
+                        });
+                    }
+                    InputEvent::Change => {
+                        window.refresh();
+                        cx.notify();
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+            StyleSplitState {
+                input,
+                full_description: description.trim().to_owned().into(),
+                bible_exists,
+                error: None,
+                rejection_generation: 0,
+                submitting: false,
+                _input_subscription: input_subscription,
+            }
+        });
+        let focus = state.clone();
+        window.on_next_frame(move |window, cx| {
+            let input = focus.read(cx).input.read(cx).focus_handle(cx);
+            window.focus(&input, cx);
+        });
+        let dialog_state = state.clone();
+        window.open_app_dialog(cx, move |_, cx| {
+            let (submitting, valid) = {
+                let state = dialog_state.read(cx);
+                (state.submitting, style_cue_valid(&state.cue(cx)))
+            };
+            let confirm_state = dialog_state.clone();
+            let confirm_inspector = inspector.clone();
+            AppDialog::new("semantic-inspector-style-split")
+                .size(DialogSize::Small)
+                .title(t!("workspace.inspector.style_split.action"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("workspace.inspector.style_split.confirm"))
+                        .primary_disabled(submitting || !valid),
+                )
+                .child(dialog_state.clone())
+                .on_confirm(move |_, window, cx| {
+                    let Some(inspector) = confirm_inspector.upgrade() else {
+                        return true;
+                    };
+                    inspector.update(cx, |inspector, cx| {
+                        inspector.split_style_default(confirm_state.clone(), window, cx);
+                    });
+                    false
+                })
+        });
+    }
+
+    fn style_split_transaction(
+        &self,
+        cue: &str,
+        cx: &App,
+    ) -> Result<app::ProjectTransaction, SharedString> {
+        let localized = |error: app::AppError| {
+            SharedString::from(crate::i18n::localize_error(&error).message)
+        };
+        let handle = self.app_state.read(cx).handle();
+        let epoch = handle.project_epoch().map_err(localized)?;
+        let snapshot = handle.semantic_snapshot().map_err(localized)?;
+        let unavailable = || SharedString::from(t!("workspace.inspector.variant_unavailable"));
+        let address = self.selected.as_deref().ok_or_else(unavailable)?;
+        let row = snapshot.resolve_row(address).ok_or_else(unavailable)?;
+        let source = snapshot.text(row.file()).ok_or_else(|| {
+            SharedString::from(t!("workspace.inspector.diagnostic_source_unavailable"))
+        })?;
+        let description = variant_description(&snapshot, address, SymbolId::DEFAULT_VARIANT)
+            .ok_or_else(unavailable)?;
+        let bible = variant_description(&snapshot, address, STYLE_BIBLE_VARIANT);
+        let updated = plan_style_default_split_xml(
+            source,
+            cue,
+            &description,
+            &t!("workspace.inspector.variant_suggestion.bible"),
+            bible.as_deref(),
+        )
+        .ok_or_else(unavailable)?;
+        let path = app::WorkspacePath::parse(row.file()).map_err(|error| localized(error.into()))?;
+        Ok(
+            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::text(
+                path,
+                app::FileRevision::from_bytes(source.as_bytes()),
+                0..source.len(),
+                source.to_owned(),
+                updated,
+            )),
+        )
+    }
+
+    fn split_style_default(
+        &mut self,
+        state: Entity<StyleSplitState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cue = state.read(cx).cue(cx);
+        if self.saving
+            || self.selected_variant.as_deref() != Some(SymbolId::DEFAULT_VARIANT)
+            || !style_cue_valid(&cue)
+        {
+            return;
+        }
+        let transaction = match self.style_split_transaction(&cue, cx) {
+            Ok(transaction) => transaction,
+            Err(message) => {
+                state.update(cx, |state, cx| state.reject(message, cx));
+                return;
+            }
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let origin = self.saved_origin(cx);
+        self.saving = true;
+        self.error = None;
+        state.update(cx, |state, cx| {
+            state.submitting = true;
+            state.error = None;
+            cx.notify();
+        });
+        window.refresh();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .commit_project_edit(transaction, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                let current = inspector.origin_matches(&origin, cx);
+                if current {
+                    inspector.saving = false;
+                }
+                match result {
+                    Ok(_) => {
+                        state.update(cx, |state, cx| {
+                            state.submitting = false;
+                            cx.notify();
+                        });
+                        window.close_dialog(cx);
+                        if current
+                            && let Some(address) = inspector.selected.clone()
+                            && let Ok(snapshot) = handle.semantic_snapshot()
+                        {
+                            inspector.set_description(&cue, window, cx);
+                            inspector.last_saved_description = cue;
+                            inspector.sync_variant_inputs(
+                                &snapshot,
+                                &address,
+                                Some(SymbolId::DEFAULT_VARIANT),
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        let message: SharedString =
+                            crate::i18n::localize_error(&error).message.into();
+                        if current {
+                            inspector.error = Some(message.clone());
+                        }
+                        state.update(cx, |state, cx| state.reject(message, cx));
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector style split update failed");
             }
         })
         .detach();
@@ -7216,6 +7465,126 @@ fn variant_description(
     variant_row(snapshot, address, variant)
         .and_then(|row| row.description().or_else(|| row.summary()))
         .map(str::to_owned)
+}
+
+fn single_project_style(snapshot: &project_model::SemanticSnapshot) -> Option<&SymbolId> {
+    let mut styles = snapshot.global_rows().filter(|row| {
+        row.category() == app::SymbolCategory::Entity
+            && row.members().is_empty()
+            && row.entity_kind() == Some(app::EntityKind::Style)
+    });
+    let style = styles.next()?;
+    styles.next().is_none().then(|| style.root())
+}
+
+pub(crate) fn entity_image_prompt(
+    snapshot: &project_model::SemanticSnapshot,
+    entity_id: &SymbolId,
+    variant_id: &str,
+    entity_kind: Option<app::EntityKind>,
+) -> String {
+    let desc_ref = if variant_id == SymbolId::DEFAULT_VARIANT {
+        format!("@{{{entity_id}#desc}}")
+    } else {
+        format!("@{{{entity_id}/{variant_id}#desc}}")
+    };
+    if entity_kind == Some(app::EntityKind::Style) {
+        let bible = format!("{entity_id}/{STYLE_BIBLE_VARIANT}");
+        return if variant_id == SymbolId::DEFAULT_VARIANT && snapshot.row(&bible).is_some() {
+            format!("@{{{bible}#desc}}")
+        } else {
+            desc_ref
+        };
+    }
+    let style_prefix = single_project_style(snapshot)
+        .map(|style| format!("@{{{style}}} "))
+        .unwrap_or_default();
+    let skeleton = match entity_kind {
+        Some(app::EntityKind::Location) => t!("canvas.semantic.entity_generate.prompt.location"),
+        Some(app::EntityKind::Character) => t!("canvas.semantic.entity_generate.prompt.character"),
+        Some(app::EntityKind::Prop) => t!("canvas.semantic.entity_generate.prompt.prop"),
+        _ => return format!("{style_prefix}{desc_ref}"),
+    };
+    format!("{style_prefix}{desc_ref} {skeleton}")
+}
+
+fn style_cue_valid(cue: &str) -> bool {
+    !cue.is_empty() && cue.chars().count() <= app::STYLE_DEFAULT_MAX_CHARS
+}
+
+fn punctuation_offsets<'a>(
+    text: &'a str,
+    full_width: &'a [char],
+    before_whitespace: &'a [char],
+) -> impl Iterator<Item = usize> + 'a {
+    text.char_indices()
+        .filter(move |(offset, character)| {
+            full_width.contains(character)
+                || (before_whitespace.contains(character)
+                    && text
+                        .get(offset + character.len_utf8()..)
+                        .and_then(|rest| rest.chars().next())
+                        .is_none_or(char::is_whitespace))
+        })
+        .map(|(offset, _)| offset)
+}
+
+fn style_cue_content(line: &str) -> &str {
+    let is_marker =
+        |character: char| character.is_whitespace() || ['-', '*', '#', '•'].contains(&character);
+    let line = line.trim_matches(is_marker);
+    let unnumbered = line.trim_start_matches(|character: char| character.is_ascii_digit());
+    let line = [". ", ") ", "、", "）"]
+        .into_iter()
+        .find_map(|marker| unnumbered.strip_prefix(marker))
+        .unwrap_or(line);
+    let content = punctuation_offsets(line, &['：'], &[':'])
+        .next()
+        .and_then(|offset| line.split_at_checked(offset))
+        .filter(|(label, _)| {
+            label.chars().count() <= STYLE_CUE_LABEL_CHARS && !label.contains(['，', '。'])
+        })
+        .map_or(line, |(_, content)| content.trim_start_matches(['：', ':']));
+    content.trim_matches(is_marker)
+}
+
+fn suggest_short_style_cue(full_desc: &str) -> String {
+    let Some(line) = full_desc
+        .lines()
+        .map(style_cue_content)
+        .find(|line| !line.is_empty())
+    else {
+        return String::new();
+    };
+    let sentence = punctuation_offsets(line, &['。', '！', '？', '；'], &['.', '!', '?', ';'])
+        .next()
+        .and_then(|end| line.get(..end))
+        .unwrap_or(line);
+    let limit = sentence
+        .char_indices()
+        .nth(STYLE_CUE_SUGGESTION_CHARS)
+        .map(|(offset, _)| offset);
+    let cue = limit
+        .and_then(|limit| {
+            let end = punctuation_offsets(sentence, &['，', '、', '：'], &[',', ':'])
+                .take_while(|offset| *offset <= limit)
+                .last()
+                .or_else(|| {
+                    sentence
+                        .char_indices()
+                        .take_while(|(offset, _)| *offset <= limit)
+                        .filter(|(_, character)| character.is_whitespace())
+                        .map(|(offset, _)| offset)
+                        .last()
+                })
+                .unwrap_or(limit);
+            sentence.get(..end)
+        })
+        .unwrap_or(sentence);
+    cue.trim_end_matches(|character: char| {
+        character.is_whitespace() || "。.，,、；;：:".contains(character)
+    })
+    .to_owned()
 }
 
 fn normalized_anchor(anchor: &str) -> String {
@@ -9487,6 +9856,68 @@ impl Render for AddVariantState {
     }
 }
 
+impl Render for StyleSplitState {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let cue_length = self.cue(cx).chars().count();
+        let error = self.error.clone().or_else(|| {
+            (cue_length > app::STYLE_DEFAULT_MAX_CHARS).then(|| {
+                t!(
+                    "workspace.inspector.style_split.cue_too_long",
+                    max = app::STYLE_DEFAULT_MAX_CHARS
+                )
+                .into()
+            })
+        });
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
+            .child(
+                Field::new(t!("workspace.inspector.style_split.cue"))
+                    .id("semantic-inspector-style-split-cue")
+                    .description(t!(
+                        "workspace.inspector.style_split.cue_hint",
+                        max = app::STYLE_DEFAULT_MAX_CHARS
+                    ))
+                    .rejection_generation(self.rejection_generation)
+                    .error(error.clone())
+                    .child(
+                        InputField::new(&self.input)
+                            .invalid(error.is_some())
+                            .disabled(self.submitting)
+                            .aria_label(t!("workspace.inspector.style_split.cue").into_owned())
+                            .w_full(),
+                    ),
+            )
+            .child(
+                Field::new(t!("workspace.inspector.variant_suggestion.bible"))
+                    .description(if self.bible_exists {
+                        t!("workspace.inspector.style_split.bible_append")
+                    } else {
+                        t!("workspace.inspector.style_split.bible_new")
+                    })
+                    .child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Inset)
+                            .padding(theme.style.space.control_gap)
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                typography(
+                                    div().w_full().min_w_0().line_clamp(4),
+                                    TypographyRole::Caption,
+                                    Size::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(self.full_description.clone()),
+                            ),
+                    ),
+            )
+    }
+}
+
 fn generation_source_for_media(
     app_state: &AppState,
     path: &app::WorkspacePath,
@@ -10854,6 +11285,40 @@ impl Render for SemanticInspector {
                         .child(media_list),
                 )
         });
+        let style_split_notice = (is_entity
+            && is_default_variant
+            && !scratch_selected
+            && row.entity_kind() == Some(app::EntityKind::Style)
+            && variant_description(&snapshot, &address, SymbolId::DEFAULT_VARIANT).is_some_and(
+                |description| description.chars().count() > app::STYLE_DEFAULT_MAX_CHARS,
+            ))
+        .then(|| {
+            let enabled =
+                !self.saving && self.conflict.is_none() && !self.description_dirty(cx);
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(InlineAlert::new(
+                    "semantic-inspector-style-split-notice",
+                    t!("workspace.inspector.style_split.notice"),
+                ))
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        action_button_sized(
+                            "semantic-inspector-style-split-open",
+                            enabled,
+                            Size::Small,
+                            cx,
+                        )
+                        .secondary()
+                        .label(t!("workspace.inspector.style_split.action"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_style_split(window, cx);
+                        })),
+                    ),
+                )
+        });
         let description_field = has_variant.then(|| {
             Field::new(t!("workspace.inspector.description")).child(
                 TextareaField::new(&self.description_input)
@@ -10969,6 +11434,9 @@ impl Render for SemanticInspector {
             }
             if let Some(media) = media_section {
                 body = body.child(media);
+            }
+            if let Some(notice) = style_split_notice {
+                body = body.child(notice);
             }
             if let Some(description) = description_field {
                 body = body.child(description);
@@ -19776,6 +20244,30 @@ fn variant_insertion(
     }
 }
 
+fn plan_style_default_split_xml(
+    source: &str,
+    short_cue: &str,
+    full_description: &str,
+    bible_name: &str,
+    existing_bible: Option<&str>,
+) -> Option<String> {
+    let (range, replacement) = match existing_bible {
+        Some(existing) => {
+            let merged = if existing.trim().is_empty() {
+                full_description.to_owned()
+            } else {
+                format!("{existing}\n\n{full_description}")
+            };
+            description_replacement(source, STYLE_BIBLE_VARIANT, &merged)?
+        }
+        None => variant_insertion(source, STYLE_BIBLE_VARIANT, bible_name, full_description)?,
+    };
+    let updated = apply_local_edit(source, range, &replacement);
+    let (range, replacement) =
+        description_replacement(&updated, SymbolId::DEFAULT_VARIANT, short_cue)?;
+    Some(apply_local_edit(&updated, range, &replacement))
+}
+
 fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
     let Some((_, open_end, close_end)) = variant_element(source, variant) else {
         return Vec::new();
@@ -21082,7 +21574,10 @@ mod tests {
         ScriptedMediaProvider, ScriptedTextProvider, ScriptedTextStep, TextEvent,
     };
     use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
-    use project_model::{Diagnostic, DiagnosticCode, DiagnosticError, Severity, SymbolId};
+    use project_model::{
+        Diagnostic, DiagnosticCode, DiagnosticError, SemanticUpdate, Severity, SourceFile,
+        SymbolId, parse_source, update_snapshot,
+    };
 
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
@@ -21091,7 +21586,8 @@ mod tests {
         PendingEdit, ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent,
         ThumbnailRequest, VideoPromptFormat, add_input_menu_entries,
         alias_replacement, canvas_image_candidates, compact_candidate_title, compact_path,
-        description_replacement, empty_state_variant, entity_name_value_range, fenced_markdown,
+        description_replacement, empty_state_variant, entity_image_prompt,
+        entity_name_value_range, fenced_markdown,
         generation_model_options, generation_outcome_error, generation_provider_options,
         generation_warning_kind, image_extension, input_picker_bound_targets,
         input_picker_filtered_candidates,
@@ -21100,6 +21596,7 @@ mod tests {
         media_path, media_primary_badge_label, media_reference, media_reorder_replacement,
         media_rows, media_set_primary_label, media_warning, normalized_media_key,
         parameter_control, parse_parameter_lines, pending_replacement,
+        plan_style_default_split_xml, suggest_short_style_cue,
         preview_slot_source_details, resolve_media_label, select_options_changed,
         semantic_thumbnail_presentation, semantic_thumbnail_request, slugify, unique_id,
         variant_description_for_copy, input_roles_for_generation, variant_element_range, variant_insertion,
@@ -21184,6 +21681,160 @@ mod tests {
         );
         assert!(updated.contains("<desc>New</desc>"));
         assert!(updated.contains("<desc>Keep</desc>"));
+    }
+
+    #[test]
+    fn style_cue_suggestions_take_the_first_axis_without_its_label() {
+        let cases = [
+            (
+                "媒介与工艺：手绘水彩与铅笔线稿，纸张肌理清晰。边缘留白。\n色彩与光线：低饱和暖灰。",
+                "手绘水彩与铅笔线稿，纸张肌理清晰",
+            ),
+            (
+                "Medium and craft: Hand-painted gouache on rough paper. Visible brush edges.\nColor: muted ochre.",
+                "Hand-painted gouache on rough paper",
+            ),
+            (
+                "\n  Medium and craft:\n  - Shot on 35mm at f1.4, with soft halation and gentle grain across every frame\n",
+                "Shot on 35mm at f1.4",
+            ),
+            (
+                "Cinematic photoreal rendering with restrained contrast and natural skin",
+                "Cinematic photoreal rendering with",
+            ),
+            ("1. 媒介：定格黏土动画", "定格黏土动画"),
+            ("16:9 widescreen film still", "16:9 widescreen film still"),
+            ("  \n", ""),
+        ];
+        for (description, expected) in cases {
+            assert_eq!(suggest_short_style_cue(description), expected);
+        }
+        assert_eq!(
+            suggest_short_style_cue(&"墨".repeat(60)),
+            "墨".repeat(super::STYLE_CUE_SUGGESTION_CHARS)
+        );
+    }
+
+    #[test]
+    fn style_split_moves_the_full_description_and_keeps_the_default_media() {
+        let source = "<entity id=\"ink\" kind=\"style\" name=\"Ink\">\n  <variant id=\"default\" name=\"Base\">\n    <desc>Medium: ink &amp; wash.\nColor: grey.</desc>\n    <media id=\"board\" src=\"media/imports/board.png\" name=\"Board\" />\n  </variant>\n</entity>";
+        let updated = plan_style_default_split_xml(
+            source,
+            "Ink & wash",
+            "Medium: ink & wash.\nColor: grey.",
+            "Art bible",
+            None,
+        )
+        .expect("split");
+        assert_eq!(
+            updated,
+            "<entity id=\"ink\" kind=\"style\" name=\"Ink\">\n  <variant id=\"default\" name=\"Base\">\n    <desc>Ink &amp; wash</desc>\n    <media id=\"board\" src=\"media/imports/board.png\" name=\"Board\" />\n  </variant>\n  <variant id=\"bible\" name=\"Art bible\">\n    <desc>Medium: ink &amp; wash.\nColor: grey.</desc>\n  </variant>\n</entity>"
+        );
+    }
+
+    #[test]
+    fn style_split_appends_to_an_existing_bible() {
+        let source = "<entity id=\"ink\" kind=\"style\" name=\"Ink\">\n  <variant id=\"default\" name=\"Base\">\n    <desc>Long text</desc>\n  </variant>\n  <variant id=\"bible\" name=\"Rules\">\n    <desc>Existing</desc>\n    <media id=\"board\" src=\"media/imports/board.png\" name=\"Board\" />\n  </variant>\n</entity>";
+        let updated = plan_style_default_split_xml(
+            source,
+            "Short",
+            "Long text",
+            "Art bible",
+            Some("Existing"),
+        )
+        .expect("split");
+        assert_eq!(
+            updated,
+            source
+                .replace("<desc>Long text</desc>", "<desc>Short</desc>")
+                .replace("<desc>Existing</desc>", "<desc>Existing\n\nLong text</desc>")
+        );
+    }
+
+    fn entity_snapshot(entities: &[(&str, &str, &[&str])]) -> project_model::SemanticSnapshot {
+        let update = entities.iter().fold(
+            SemanticUpdate::new().with_defaults(app::CreativeDefaults::default()),
+            |update, (id, kind, variants)| {
+                let variants = variants
+                    .iter()
+                    .map(|variant| {
+                        format!("<variant id=\"{variant}\" name=\"{variant}\"><desc>Look</desc></variant>")
+                    })
+                    .collect::<String>();
+                let text =
+                    format!("<entity id=\"{id}\" kind=\"{kind}\" name=\"{id}\">{variants}</entity>");
+                update.with_file(parse_source(
+                    SourceFile::new(
+                        format!("entities/{id}.xml"),
+                        "rev-1".to_owned(),
+                        Arc::from(text.as_bytes()),
+                    ),
+                    None,
+                ))
+            },
+        );
+        update_snapshot(None, update)
+    }
+
+    #[test]
+    fn entity_image_prompts_follow_the_kind_and_the_single_project_style() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let id = |value: &str| SymbolId::parse(value).expect("id");
+        let snapshot = entity_snapshot(&[
+            ("inn", "location", &["default", "night"]),
+            ("hero", "character", &["default"]),
+            ("lamp", "prop", &["default"]),
+            ("mood", "other", &["default"]),
+            ("ink", "style", &["default"]),
+        ]);
+        assert_eq!(
+            entity_image_prompt(&snapshot, &id("inn"), "night", Some(app::EntityKind::Location)),
+            "@{ink} @{inn/night#desc} Wide 3/4 establishing view with clear foreground, midground, and background depth, unoccupied space with still furnishings, single coherent light direction."
+        );
+        assert!(
+            entity_image_prompt(&snapshot, &id("hero"), "default", Some(app::EntityKind::Character))
+                .starts_with("@{ink} @{hero#desc} Horizontal character turnaround reference sheet:")
+        );
+        assert!(
+            entity_image_prompt(&snapshot, &id("lamp"), "default", Some(app::EntityKind::Prop))
+                .starts_with("@{ink} @{lamp#desc} 2x2 prop multi-angle reference sheet:")
+        );
+        assert_eq!(
+            entity_image_prompt(&snapshot, &id("mood"), "default", Some(app::EntityKind::Other)),
+            "@{ink} @{mood#desc}"
+        );
+        assert_eq!(
+            entity_image_prompt(&snapshot, &id("ink"), "default", Some(app::EntityKind::Style)),
+            "@{ink#desc}"
+        );
+        let mood_prompt = |entities: &[(&str, &str, &[&str])]| {
+            entity_image_prompt(
+                &entity_snapshot(entities),
+                &id("mood"),
+                "default",
+                Some(app::EntityKind::Other),
+            )
+        };
+        assert_eq!(mood_prompt(&[("mood", "other", &["default"])]), "@{mood#desc}");
+        assert_eq!(
+            mood_prompt(&[
+                ("mood", "other", &["default"]),
+                ("ink", "style", &["default"]),
+                ("oil", "style", &["default"]),
+            ]),
+            "@{mood#desc}"
+        );
+    }
+
+    #[test]
+    fn style_images_use_the_bible_only_for_the_default_variant() {
+        let snapshot = entity_snapshot(&[("ink", "style", &["default", "bible", "night"])]);
+        let ink = SymbolId::parse("ink").expect("id");
+        let prompt =
+            |variant| entity_image_prompt(&snapshot, &ink, variant, Some(app::EntityKind::Style));
+        assert_eq!(prompt("default"), "@{ink/bible#desc}");
+        assert_eq!(prompt("bible"), "@{ink/bible#desc}");
+        assert_eq!(prompt("night"), "@{ink/night#desc}");
     }
 
     #[test]
@@ -21543,7 +22194,14 @@ mod tests {
                 "workspace.inspector.variant_suggestion.close_up",
             ]
         );
-        assert!(!variant_suggestions(Some(app::EntityKind::Style)).is_empty());
+        assert_eq!(
+            variant_suggestions(Some(app::EntityKind::Style)),
+            &[
+                "workspace.inspector.variant_suggestion.bible",
+                "workspace.inspector.variant_suggestion.alternate",
+                "workspace.inspector.variant_suggestion.refined",
+            ]
+        );
         assert!(!variant_suggestions(Some(app::EntityKind::Other)).is_empty());
         assert!(variant_suggestions(Some(app::EntityKind::Voice)).is_empty());
         assert!(variant_suggestions(None).is_empty());
@@ -23957,6 +24615,78 @@ summary: First episode
                 .block_on(project.harness.handle().read_project_file(&project.path))
                 .is_err()
         );
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn style_split_writes_nothing_on_cancel_and_both_variants_on_confirm(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let handle = project.harness.handle();
+        let path = app::WorkspacePath::parse("entities/ink.xml").expect("style path");
+        let description = format!("Medium: ink wash. {}", "Soft grey paper. ".repeat(8));
+        let source = format!(
+            "<entity id=\"ink\" kind=\"style\" name=\"Ink\">\n  <variant id=\"default\" name=\"Base\">\n    <desc>{description}</desc>\n  </variant>\n</entity>\n"
+        );
+        project
+            .runtime
+            .block_on(handle.write_project_file(&path, &source, None))
+            .expect("style written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let read_style = || {
+            let bytes = project
+                .runtime
+                .block_on(handle.read_project_file(&path))
+                .expect("style read");
+            String::from_utf8(bytes).expect("utf8")
+        };
+        let mut inspector_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+            let inspector =
+                cx.new(|cx| SemanticInspector::new(project.state.clone(), window, cx));
+            inspector_slot = Some(inspector.clone());
+            gpui_kit::component::Root::new(inspector, window, cx)
+        });
+        let inspector = inspector_slot.expect("inspector");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select("ink", window, cx);
+                inspector.open_style_split(window, cx);
+            });
+        });
+        wait_for_dialog(window, &project.runtime);
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("semantic-inspector-style-split-cancel", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+        assert_eq!(read_style(), source);
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.open_style_split(window, cx));
+        });
+        wait_for_dialog(window, &project.runtime);
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("semantic-inspector-style-split-primary", cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.is_saving() && inspector.last_saved_description == "ink wash"
+        });
+        let updated = read_style();
+        assert!(updated.contains("<desc>ink wash</desc>"), "{updated}");
+        assert!(updated.contains("<variant id=\"bible\""), "{updated}");
+        assert!(updated.contains(&format!("<desc>{description}</desc>")), "{updated}");
         project
             .runtime
             .block_on(project.harness.shutdown())

@@ -578,12 +578,39 @@ workspace.inspector.variant_suggestion.damaged:
 workspace.inspector.variant_suggestion.close_up:
   en: 'Close-up'
   zh-CN: '特写'
+workspace.inspector.variant_suggestion.bible:
+  en: 'Art bible'
+  zh-CN: '美术细则'
 workspace.inspector.variant_suggestion.alternate:
   en: 'Alternate'
   zh-CN: '备选'
 workspace.inspector.variant_suggestion.refined:
   en: 'Refined'
   zh-CN: '精修'
+workspace.inspector.style_split.notice:
+  en: 'This description goes into image prompts as is. Keep one short sentence here and move the full details to an Art bible variant.'
+  zh-CN: '这段描述会原样写入图片提示词。建议这里只保留一句短句，把完整细节移到“美术细则”变体。'
+workspace.inspector.style_split.action:
+  en: 'Split into short cue & bible'
+  zh-CN: '拆分为短句与美术细则'
+workspace.inspector.style_split.confirm:
+  en: 'Split'
+  zh-CN: '拆分'
+workspace.inspector.style_split.cue:
+  en: 'Short style cue'
+  zh-CN: '风格短句'
+workspace.inspector.style_split.cue_hint:
+  en: 'One sentence, up to %{max} characters. It replaces the base description.'
+  zh-CN: '一句话，最多 %{max} 个字符，将替换基础描述。'
+workspace.inspector.style_split.cue_too_long:
+  en: 'Keep the cue within %{max} characters.'
+  zh-CN: '短句不能超过 %{max} 个字符。'
+workspace.inspector.style_split.bible_new:
+  en: 'The full current description moves to a new variant. Style images stay on the base variant.'
+  zh-CN: '当前的完整描述会移到新变体，风格图片仍留在基础变体。'
+workspace.inspector.style_split.bible_append:
+  en: 'This variant already exists. Its text is kept, and the current description is added after it. Style images stay on the base variant.'
+  zh-CN: '该变体已存在，原有内容会保留，当前描述追加在后面。风格图片仍留在基础变体。'
 workspace.inspector.variant_name_required:
   en: 'Enter a variant name.'
   zh-CN: '请输入变体名称。'

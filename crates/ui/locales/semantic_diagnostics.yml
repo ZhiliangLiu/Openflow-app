@@ -20,6 +20,9 @@ semantic_diagnostics.project_model.identity.duplicate_search_name:
 semantic_diagnostics.project_model.xml.unknown_attribute:
   en: 'Unknown attribute "%{field}"'
   zh-CN: '未知属性“%{field}”'
+semantic_diagnostics.project_model.style.default_long:
+  en: 'The base style description is long and goes into image prompts as is. Keep one short sentence and move the details to an Art bible variant'
+  zh-CN: '风格的基础描述过长，会原样写入图片提示词。请只保留一句短句，把细节移到“美术细则”变体'
 semantic_diagnostics.project_model.entity.default_variant_missing:
   en: 'The default variant is missing'
   zh-CN: '缺少默认变体'

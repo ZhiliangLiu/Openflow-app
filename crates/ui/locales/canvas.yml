@@ -319,6 +319,15 @@ canvas.semantic.entity_generate.with_default_image:
 canvas.semantic.entity_generate.description_only:
   en: 'Use current description only'
   zh-CN: '仅用当前描述'
+canvas.semantic.entity_generate.prompt.location:
+  en: 'Wide 3/4 establishing view with clear foreground, midground, and background depth, unoccupied space with still furnishings, single coherent light direction.'
+  zh-CN: '3/4 广角空间主视图，前景、中景与背景层次分明，空间空置、陈设静止，单一主光方向。'
+canvas.semantic.entity_generate.prompt.character:
+  en: 'Horizontal character turnaround reference sheet: head close-up, front full body, right-side 90-degree full body, and back full body of the same person, neutral expression, empty hands, clean neutral gray backdrop, even soft studio light.'
+  zh-CN: '横版人物设定四视图，依次排列头部特写、正面全身、右侧90度全身与背面全身，同一人物五官与服装完全一致，表情自然、双手空置，干净中性灰背景，均匀棚拍柔光。'
+canvas.semantic.entity_generate.prompt.prop:
+  en: '2x2 prop multi-angle reference sheet: upper left front, upper right right-side 90-degree, lower left back, lower right material detail close-up, consistent form and wear, standalone object on clean light gray backdrop with even studio light.'
+  zh-CN: '2x2 道具多角度设定图，左上正面、右上右侧90度、左下背面、右下材质细节特写，形制与磨损完全一致，独立置于干净浅灰背景，均匀棚拍柔光。'
 canvas.semantic.edge.prompt_desc:
   en: 'Prompt · Description'
   zh-CN: '提示词 · 描述'
