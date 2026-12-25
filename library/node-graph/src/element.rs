@@ -80,6 +80,8 @@ use crate::contracts::Viewport;
 use crate::controller::GraphController;
 use crate::data::GraphData;
 use crate::edge_path::EdgeGeometry;
+use crate::edge_path::cubic_pieces;
+use crate::edge_path::cubics;
 use crate::edge_path::port_anchor;
 use crate::interaction::FrameInputs;
 use crate::interaction::Interaction;
@@ -108,6 +110,8 @@ use crate::wgpu_canvas::CanvasUniforms;
 use crate::wgpu_canvas::CardInstance;
 use crate::wgpu_canvas::CircleInstance;
 use crate::wgpu_canvas::DynamicCanvasOverlay;
+use crate::wgpu_canvas::EDGE_JOINS_END;
+use crate::wgpu_canvas::EDGE_JOINS_START;
 use crate::wgpu_canvas::EdgeInstance;
 use crate::wgpu_canvas::HardwareRenderTimings;
 use crate::wgpu_canvas::MAX_OFFSCREEN_DIMENSION;
@@ -849,29 +853,27 @@ impl Element for GraphCanvas {
                                         .find(|port| port.id == connection.from.port)
                                 })
                                 .map(|port| port.direction);
-                            let from_rect = graph.node_rect(&connection.from.node);
-                            let target = connection.target.as_ref().and_then(|target| {
-                                graph
-                                    .port(target)
-                                    .map(|hit| (hit, graph.node_rect(&target.node)))
-                            });
-                            (from, direction, from_rect, target)
+                            let target = connection
+                                .target
+                                .as_ref()
+                                .and_then(|target| graph.port(target));
+                            (from, direction, target)
                         })
                     };
-                    if let Some((from, direction, from_rect, target)) = resolved {
+                    if let Some((from, direction, target)) = resolved {
                         let target = target.filter(|_| connection.valid);
                         let (start, end) = if matches!(direction, Some(PortDirection::Input)) {
                             let start = match &target {
-                                Some((hit, rect)) => (hit.position, hit.side, *rect),
-                                None => (connection.end, crate::contracts::PortSide::Right, None),
+                                Some(hit) => (hit.position, hit.side),
+                                None => (connection.end, crate::contracts::PortSide::Right),
                             };
-                            (start, (from.position, from.side, from_rect))
+                            (start, (from.position, from.side))
                         } else {
                             let end = match &target {
-                                Some((hit, rect)) => (hit.position, hit.side, *rect),
-                                None => (connection.end, render::opposite_side(from.side), None),
+                                Some(hit) => (hit.position, hit.side),
+                                None => (connection.end, render::opposite_side(from.side)),
                             };
-                            ((from.position, from.side, from_rect), end)
+                            ((from.position, from.side), end)
                         };
                         if !render::paint_connection_preview(
                             start,
@@ -2357,7 +2359,11 @@ fn preview_edge_geometry(
     let to_size = to_resized.or(to_node.size)?;
     let from_position = from_moved.copied().unwrap_or(from_node.position);
     let to_position = to_moved.copied().unwrap_or(to_node.position);
-    data.preview_edge_geometry(edge, from_position, from_size, to_position, to_size)
+    data.edge_geometry_between(
+        edge,
+        Rect::new(from_position, from_size),
+        Rect::new(to_position, to_size),
+    )
 }
 
 fn port_screen(
@@ -3743,27 +3749,25 @@ fn push_world_edge_instances(
     };
     match geometry.style {
         crate::contracts::EdgeStyle::Bezier => {
-            let Some(mut start) = geometry.points.first().copied() else {
-                return;
-            };
-            let mut index = 1;
-            while geometry.points.len() >= index + 3 {
-                if let (Some(&control_a), Some(&control_b), Some(&end)) = (
-                    geometry.points.get(index),
-                    geometry.points.get(index + 1),
-                    geometry.points.get(index + 2),
-                ) {
-                    out.push(EdgeInstance {
-                        point0: [start.x, start.y],
-                        point1: [control_a.x, control_a.y],
-                        point2: [control_b.x, control_b.y],
-                        point3: [end.x, end.y],
-                        color,
-                        width_and_style: [width, 1.0 + dynamic_offset],
-                    });
-                    start = end;
+            let first = out.len();
+            for [start, control_a, control_b, end] in cubics(&geometry.points).flat_map(cubic_pieces)
+            {
+                let joins_start = if out.len() > first {
+                    EDGE_JOINS_START
+                } else {
+                    0.0
+                };
+                if let Some(previous) = out.get_mut(first..).and_then(<[_]>::last_mut) {
+                    previous.width_and_style[1] += EDGE_JOINS_END;
                 }
-                index += 3;
+                out.push(EdgeInstance {
+                    point0: [start.x, start.y],
+                    point1: [control_a.x, control_a.y],
+                    point2: [control_b.x, control_b.y],
+                    point3: [end.x, end.y],
+                    color,
+                    width_and_style: [width, 1.0 + dynamic_offset + joins_start],
+                });
             }
         }
         crate::contracts::EdgeStyle::Polyline => {
@@ -3832,13 +3836,24 @@ fn push_dashed_edge_instances(
                 let end_ratio = (next_consumed / length).min(1.0);
                 let start = [cursor.x + dx * start_ratio, cursor.y + dy * start_ratio];
                 let end = [cursor.x + dx * end_ratio, cursor.y + dy * end_ratio];
+                let tangent = [dx / length * DASH_LENGTH, dy / length * DASH_LENGTH];
+                let continues_dash = remaining < DASH_LENGTH;
+                if continues_dash && let Some(previous) = out.last_mut() {
+                    previous.point2 = [start[0] - tangent[0], start[1] - tangent[1]];
+                    previous.width_and_style[1] += EDGE_JOINS_END;
+                }
+                let joins_start = if continues_dash {
+                    EDGE_JOINS_START
+                } else {
+                    0.0
+                };
                 out.push(EdgeInstance {
                     point0: start,
-                    point1: start,
-                    point2: end,
+                    point1: [start[0] + tangent[0], start[1] + tangent[1]],
+                    point2: [end[0] - tangent[0], end[1] - tangent[1]],
                     point3: end,
                     color,
-                    width_and_style: [width, dynamic_offset],
+                    width_and_style: [width, dynamic_offset + joins_start],
                 });
                 emitted += 1;
             }
@@ -4559,6 +4574,89 @@ mod tests {
     }
 
     #[test]
+    fn long_edge_pieces_share_flagged_joins_and_hide_as_one_range() {
+        let geometry = EdgeGeometry::compute(
+            crate::EdgeStyle::Bezier,
+            Point::new(0.0, 0.0),
+            PortSide::Right,
+            Point::new(900.0, 300.0),
+            PortSide::Left,
+        );
+        let mut retained = vec![hidden_edge_instance()];
+        push_world_edge_instances(
+            &mut retained,
+            &geometry,
+            [1.0, 1.0, 1.0, 0.5],
+            2.0,
+            EdgeDimMode::StaticHighFanout,
+        );
+        let range = 1..retained.len();
+        assert!((2..=8).contains(&range.len()));
+        let pieces = &retained[range.clone()];
+        for pair in pieces.windows(2) {
+            assert_eq!(pair[0].point3, pair[1].point0);
+        }
+        let styles: Vec<f32> = pieces.iter().map(|piece| piece.width_and_style[1]).collect();
+        let last = styles.len() - 1;
+        assert_eq!(styles[0], 5.0 + EDGE_JOINS_END);
+        assert_eq!(styles[last], 5.0 + EDGE_JOINS_START);
+        assert!(
+            styles[1..last]
+                .iter()
+                .all(|style| *style == 5.0 + EDGE_JOINS_START + EDGE_JOINS_END)
+        );
+
+        let mut saved = HashMap::new();
+        let mut patches = Vec::new();
+        let hidden: HashSet<usize> = range.clone().collect();
+        sync_hidden_indices(
+            &mut retained,
+            &mut saved,
+            &hidden,
+            hidden_edge_instance(),
+            &mut patches,
+        );
+        assert_eq!(patches.len(), range.len());
+        assert!(retained.iter().all(|piece| piece.color[3] == 0.0));
+        patches.clear();
+        sync_hidden_indices(
+            &mut retained,
+            &mut saved,
+            &HashSet::new(),
+            hidden_edge_instance(),
+            &mut patches,
+        );
+        assert_eq!(patches.len(), range.len());
+        assert!(retained[range].iter().all(|piece| piece.color[3] == 0.5));
+    }
+
+    #[test]
+    fn dash_crossing_a_sample_is_flagged_as_joined() {
+        let geometry = EdgeGeometry {
+            style: crate::EdgeStyle::Dashed,
+            from: Point::new(0.0, 0.0),
+            from_side: PortSide::Right,
+            to: Point::new(5.0, 15.0),
+            to_side: PortSide::Left,
+            points: Vec::new(),
+            samples: vec![
+                Point::new(0.0, 0.0),
+                Point::new(5.0, 0.0),
+                Point::new(5.0, 15.0),
+            ],
+            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(5.0, 15.0)),
+            obstacle_area: None,
+        };
+        let mut out = Vec::new();
+        push_dashed_edge_instances(&mut out, &geometry, [1.0, 1.0, 1.0, 0.5], 2.0, 0.0);
+        let styles: Vec<f32> = out.iter().map(|dash| dash.width_and_style[1]).collect();
+        assert_eq!(styles, vec![EDGE_JOINS_END, EDGE_JOINS_START, 0.0]);
+        assert_eq!(out[0].point3, out[1].point0);
+        assert_eq!(out[0].point2, [5.0, -8.0]);
+        assert_eq!(out[1].point1, [5.0, 8.0]);
+    }
+
+    #[test]
     fn push_dashed_edge_instances_terminates_and_caps_huge_or_overflowing_segments() {
         let huge = EdgeGeometry {
             style: crate::EdgeStyle::Dashed,
@@ -4569,6 +4667,7 @@ mod tests {
             points: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
             samples: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
             bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0e8, 1.0)),
+            obstacle_area: None,
         };
         let mut out = Vec::new();
         push_dashed_edge_instances(&mut out, &huge, [1.0, 1.0, 1.0, 1.0], 2.0, 0.0);
@@ -4583,6 +4682,7 @@ mod tests {
             points: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
             samples: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
             bounds: Rect::new(Point::new(-1.0e20, 0.0), Size::new(2.0e20, 1.0)),
+            obstacle_area: None,
         };
         let mut out_overflow = Vec::new();
         push_dashed_edge_instances(
@@ -4603,6 +4703,7 @@ mod tests {
             points: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
             samples: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
             bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
+            obstacle_area: None,
         };
         let mut out_non_finite = Vec::new();
         push_dashed_edge_instances(

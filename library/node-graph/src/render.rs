@@ -642,34 +642,29 @@ pub(crate) fn paint_edge_batch_fast<'a>(
     let half = thickness * 0.5;
     let mut rects = Vec::new();
     for geometry in geometries {
-        let (Some(start), Some(end)) = (geometry.samples.first(), geometry.samples.last()) else {
-            continue;
-        };
-        let p0 = screen_point(*start, viewport, origin);
-        let p1 = screen_point(*end, viewport, origin);
-        let mid_x = (f32::from(p0.x) + f32::from(p1.x)) * 0.5;
-        let x0 = f32::from(p0.x);
-        let y0 = f32::from(p0.y);
-        let x1 = f32::from(p1.x);
-        let y1 = f32::from(p1.y);
-        let h1_left = x0.min(mid_x);
-        let h1_width = (x0 - mid_x).abs().max(thickness);
-        rects.push(Bounds::new(
-            point(px(h1_left), px(y0 - half)),
-            PixelSize::new(px(h1_width), px(thickness)),
-        ));
-        let v_top = y0.min(y1);
-        let v_height = (y0 - y1).abs().max(thickness);
-        rects.push(Bounds::new(
-            point(px(mid_x - half), px(v_top)),
-            PixelSize::new(px(thickness), px(v_height)),
-        ));
-        let h2_left = mid_x.min(x1);
-        let h2_width = (mid_x - x1).abs().max(thickness);
-        rects.push(Bounds::new(
-            point(px(h2_left), px(y1 - half)),
-            PixelSize::new(px(h2_width), px(thickness)),
-        ));
+        for pair in geometry.elbow().windows(2) {
+            let [start, end] = pair else {
+                continue;
+            };
+            let start = screen_point(*start, viewport, origin);
+            let end = screen_point(*end, viewport, origin);
+            let (start_x, start_y) = (f32::from(start.x), f32::from(start.y));
+            let (end_x, end_y) = (f32::from(end.x), f32::from(end.y));
+            let (left, right) = (start_x.min(end_x), start_x.max(end_x));
+            let (top, bottom) = (start_y.min(end_y), start_y.max(end_y));
+            let corner = if right - left >= bottom - top {
+                point(px(left), px(top - half))
+            } else {
+                point(px(left - half), px(top))
+            };
+            rects.push(Bounds::new(
+                corner,
+                PixelSize::new(
+                    px((right - left).max(thickness)),
+                    px((bottom - top).max(thickness)),
+                ),
+            ));
+        }
     }
     if rects.is_empty() {
         return;
@@ -806,22 +801,14 @@ pub(crate) fn paint_node_batches(
 }
 
 pub(crate) fn paint_connection_preview(
-    start: (Point, PortSide, Option<Rect>),
-    end: (Point, PortSide, Option<Rect>),
+    start: (Point, PortSide),
+    end: (Point, PortSide),
     viewport: Viewport,
     origin: PixelPoint,
     theme: &AppTheme,
     window: &mut Window,
 ) -> bool {
-    let geometry = EdgeGeometry::compute_between(
-        EdgeStyle::Bezier,
-        start.0,
-        start.1,
-        end.0,
-        end.1,
-        start.2,
-        end.2,
-    );
+    let geometry = EdgeGeometry::compute(EdgeStyle::Bezier, start.0, start.1, end.0, end.1);
     paint_edge(
         &geometry,
         viewport,
