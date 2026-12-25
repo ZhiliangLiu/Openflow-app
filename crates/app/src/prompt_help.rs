@@ -3220,6 +3220,11 @@ fn unquoted_prose(text: &str) -> String {
     for reference in scan_references(text, std::slice::from_ref(&range)) {
         blank_range(&mut prose, reference.span());
     }
+    blank_quotations(&mut prose);
+    prose
+}
+
+fn blank_quotations(prose: &mut String) {
     for (open, close) in QUOTATION_MARKS {
         let mut cursor = 0;
         while let Some(start) = prose
@@ -3246,10 +3251,17 @@ fn unquoted_prose(text: &str) -> String {
                 continue;
             }
             cursor = end + close.len();
-            blank_range(&mut prose, start..cursor);
+            blank_range(prose, start..cursor);
         }
     }
+}
+
+fn is_quoted(prompt: &str, range: Range<usize>) -> bool {
+    let mut prose = prompt.to_owned();
+    blank_quotations(&mut prose);
     prose
+        .get(range)
+        .is_some_and(|text| !text.is_empty() && text.trim().is_empty())
 }
 
 fn is_cjk(character: char) -> bool {
@@ -3606,14 +3618,14 @@ fn compile_diagnostic(
                 diagnostic.code().as_str(),
                 "warning",
                 format!(
-                    "The character name `{name}` comes from entity `{address}`{file}, not from the proposed prompt. Do not rewrite the prompt for it; tell the user to replace the name in that entity file with a visual description."
+                    "The character name `{name}` comes from entity `{address}`{file}, not from the proposed prompt. Do not rewrite the prompt for it; tell the user to describe the look without that name in the description in that entity file."
                 ),
                 Some(address.to_owned()),
                 diagnostic.expected().map(str::to_owned),
                 range,
             )
         }
-        None if blocks_character_names => {
+        None if blocks_character_names && !is_quoted(prompt, diagnostic.range().clone()) => {
             let written = range
                 .clone()
                 .and_then(|range| prompt.get(range))
@@ -3692,7 +3704,9 @@ fn push_lint_finding(
     };
     let quoted = format!("`{subject}`");
     let is_reported = reported.iter().any(|existing| {
-        existing.code() == finding.code && existing.message().contains(&quoted)
+        existing.code() == finding.code
+            && existing.field().is_some()
+            && existing.message().contains(&quoted)
     });
     if !is_reported {
         validation.push(diagnostic);
@@ -5727,6 +5741,30 @@ mod tests {
     }
 
     #[test]
+    fn character_names_in_tagged_dialogue_do_not_block_the_proposal() {
+        let code = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
+        let prompt = "He says, <d>[Chinese] 林霄，快走。</d>\n林霄 runs.";
+        let start = prompt.find("林霄").expect("name");
+        let spoken = name_diagnostic(start..start + "林霄".len());
+        let mut validation = empty_validation();
+        validation.push(compile_diagnostic(&spoken, prompt, true));
+        assert!(validation.blocking.is_empty());
+        assert_eq!(validation.warnings.len(), 1);
+
+        push_lint_finding(&mut validation, prompt, &lint_finding(code, 2, "林霄", "name"));
+        let written = prompt.rfind("林霄").expect("name");
+        assert_eq!(validation.blocking.len(), 1);
+        assert_eq!(
+            validation.blocking[0].range(),
+            Some(&(written..written + "林霄".len()))
+        );
+
+        let reference = "@{linxiao#name} runs.";
+        let direct = compile_diagnostic(&name_diagnostic(0..15), reference, true);
+        assert_eq!(direct.severity(), "error");
+    }
+
+    #[test]
     fn character_names_from_an_entity_only_warn_and_name_the_source_file() {
         let code = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
         let prompt = "@{pier}，她说：“林霄。”";
@@ -5741,8 +5779,14 @@ mod tests {
             prompt,
             &lint_finding(code, 1, "老吴", "`老吴` in entities/pier.xml"),
         );
+        push_lint_finding(
+            &mut validation,
+            prompt,
+            &lint_finding(code, 1, "老吴", "`老吴` in entities/lamp.xml"),
+        );
         assert!(validation.blocking.is_empty());
-        assert_eq!(validation.warnings.len(), 2);
+        assert_eq!(validation.warnings.len(), 3);
+        assert_eq!(validation.warnings[2].message(), "`老吴` in entities/lamp.xml");
         assert_eq!(validation.warnings[0].field(), Some("pier/default"));
         assert!(validation.warnings[0].message().contains("`pier/default`"));
         assert!(validation.warnings[0].message().contains("`entities/pier.xml`"));

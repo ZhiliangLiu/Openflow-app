@@ -1723,6 +1723,11 @@ async fn propose_prompt_blocks_written_character_names_and_only_warns_about_enti
         ("call-written", "林霄 stands in the rain.", "invalid"),
         ("call-entity", "@{pier} in rain", "valid"),
         ("call-dialogue", "A man says, “林霄。”", "valid"),
+        (
+            "call-tagged-dialogue",
+            "A man says, <d>[Chinese] 林霄，快走。</d>",
+            "valid",
+        ),
     ];
     let mut responses = cases
         .iter()
