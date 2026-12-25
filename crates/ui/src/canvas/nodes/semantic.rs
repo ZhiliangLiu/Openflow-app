@@ -1396,6 +1396,28 @@ fn canvas_after_patches(
     Some(session.document().clone())
 }
 
+fn unplaced_card_patches(placements: &[ViewPatch], moves: &[ViewPatch]) -> Vec<ViewPatch> {
+    let moved: HashSet<&NodeId> = moves
+        .iter()
+        .filter_map(|patch| match patch {
+            ViewPatch::MoveNode { node, .. } => Some(node),
+            _ => None,
+        })
+        .collect();
+    placements
+        .iter()
+        .filter_map(|patch| match patch {
+            ViewPatch::SetLayout { layout } if !moved.contains(layout.id()) => {
+                Some(ViewPatch::MoveNode {
+                    node: layout.id().clone(),
+                    position: layout.position(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn is_move_patch(patch: &ViewPatch) -> bool {
     matches!(patch, ViewPatch::MoveNode { .. })
 }
@@ -2821,6 +2843,7 @@ struct CanvasEditBase {
 #[derive(Clone, Debug)]
 enum CanvasNoticeAction {
     ArrangeAgain { scope: ArrangeScope },
+    ArrangeAll,
 }
 
 #[derive(Clone, Debug)]
@@ -2833,6 +2856,7 @@ struct ArrangeRequest {
 struct ArrangementPlan {
     patches: Vec<ViewPatch>,
     input_nodes: HashSet<NodeId>,
+    film_order_conflict: bool,
 }
 
 #[derive(Default)]
@@ -4556,6 +4580,11 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    fn show_film_order_notice(&mut self, cx: &mut Context<Self>) {
+        self.show_transient_notice(t!("canvas.semantic.notice.arrange_film_order").into(), cx);
+        self.notice_action = Some(CanvasNoticeAction::ArrangeAll);
+    }
+
     fn handle_canvas_edit_error(
         &mut self,
         scope: &'static str,
@@ -6118,6 +6147,10 @@ impl SemanticCanvasPanel {
         ) else {
             return;
         };
+        if plan.film_order_conflict {
+            self.show_film_order_notice(cx);
+            return;
+        }
         if plan.patches.is_empty() {
             return;
         }
@@ -6237,12 +6270,22 @@ impl SemanticCanvasPanel {
                     .with_snap_grid(self.snap_to_grid.then_some(8.0))
             })
             .and_then(|input| input.compute())
-            .and_then(|arrangement| arrangement.into_patches(&arrangement_document));
+            .and_then(|arrangement| {
+                let film_order_conflict = arrangement.film_order_conflict();
+                let patches = arrangement.into_patches(&arrangement_document)?;
+                Ok((patches, film_order_conflict))
+            });
         match arrangement {
-            Ok(patches) => Some(ArrangementPlan {
-                patches,
-                input_nodes,
-            }),
+            Ok((mut patches, film_order_conflict)) => {
+                if !patches.is_empty() {
+                    patches.extend(unplaced_card_patches(&placement_patches, &patches));
+                }
+                Some(ArrangementPlan {
+                    patches,
+                    input_nodes,
+                    film_order_conflict,
+                })
+            }
             Err(error) => {
                 logging::debug!(reason = ?error, "canvas.arrange_failed");
                 None
@@ -6280,6 +6323,9 @@ impl SemanticCanvasPanel {
             self.flush_queued_canvas_edits(cx);
             return;
         };
+        if plan.film_order_conflict {
+            self.show_film_order_notice(cx);
+        }
         if plan.patches.is_empty() {
             self.flush_queued_canvas_edits(cx);
             cx.notify();
@@ -8265,16 +8311,22 @@ impl SemanticCanvasPanel {
             window,
             cx,
         );
-        let action = action.map(|action| match action {
-            CanvasNoticeAction::ArrangeAgain { scope } => {
-                action_button("semantic-canvas-notice-arrange", true, cx)
-                    .label(t!("canvas.semantic.notice.arrange_again"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.clear_notice();
-                        cx.notify();
-                        this.arrange_canvas(Some(scope.clone()), Some(window), cx);
-                    }))
-            }
+        let action = action.map(|action| {
+            let (label, scope) = match action {
+                CanvasNoticeAction::ArrangeAgain { scope } => {
+                    (t!("canvas.semantic.notice.arrange_again"), scope)
+                }
+                CanvasNoticeAction::ArrangeAll => {
+                    (t!("canvas.semantic.arrange"), ArrangeScope::All)
+                }
+            };
+            action_button("semantic-canvas-notice-arrange", true, cx)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.clear_notice();
+                    cx.notify();
+                    this.arrange_canvas(Some(scope.clone()), Some(window), cx);
+                }))
         });
         div()
             .absolute()
@@ -11187,7 +11239,8 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveGeneration, CanvasThumbnail, CanvasThumbnails, CardLayoutEntry, EMPTY_CANVAS_VARIANT,
+        ActiveGeneration, CanvasNoticeAction, CanvasThumbnail, CanvasThumbnails, CardLayoutEntry,
+        EMPTY_CANVAS_VARIANT,
         GenerationPreview, LoadSequence, PendingPromptDrop, ProjectionLine, ProjectionPurpose,
         Selection, SemanticCanvasFitView, SemanticCanvasPanel, SemanticCanvasResetZoom,
         SemanticCanvasToggleSnap, SemanticCard, SemanticCardData, SemanticCardStatus,
@@ -11210,8 +11263,8 @@ mod tests {
     use crate::design::media::generation::{AmbientMotion, GenerationStatus};
     use crate::state::{AppState, ErrorCenter, UiPreferences, WorkspaceLayoutState};
     use app::{
-        CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, MediaContent, MediaNodeKind,
-        NewSemanticProject, NodeId, NoteContent, Point, SemanticCanvasEdit,
+        ArrangeScope, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, MediaContent,
+        MediaNodeKind, NewSemanticProject, NodeId, NoteContent, Point, SemanticCanvasEdit,
         SymbolId, ViewPatch, WorkspacePath,
     };
     use gpui_kit::base::test_support::texts;
@@ -13264,6 +13317,85 @@ mod tests {
             card_position,
             Some(Point::new(240.0, 160.0).expect("point"))
         );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn arranging_shots_that_skip_a_neighbour_shows_a_notice_and_moves_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        for id in ["shot-a", "shot-b", "shot-c"] {
+            let path = WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml"))
+                .expect("node path");
+            let text = format!(
+                "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n"
+            );
+            runtime
+                .block_on(handle.write_project_file(&path, &text, None))
+                .expect("node written");
+        }
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+        let text = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}}},"nodes":[]}"#;
+        let revision = handle
+            .semantic_source_revision(&path)
+            .expect("revision")
+            .expect("source revision");
+        runtime
+            .block_on(handle.write_project_file(&path, text, Some(revision)))
+            .expect("canvas written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&path))
+            .expect("canvas view");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (panel, window) =
+            cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let skipping = ["shot-a", "shot-c"]
+                    .map(|id| NodeId::parse(id).expect("node id"))
+                    .to_vec();
+                panel.arrange_canvas(Some(ArrangeScope::SmartSelection(skipping)), None, cx);
+                assert!(panel.in_flight_canvas_edits.is_empty());
+                assert_eq!(
+                    panel.notice().map(ToString::to_string),
+                    Some(t!("canvas.semantic.notice.arrange_film_order").to_string())
+                );
+                assert!(matches!(
+                    panel.notice_action,
+                    Some(CanvasNoticeAction::ArrangeAll)
+                ));
+                panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+                assert!(!panel.in_flight_canvas_edits.is_empty());
+            });
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 

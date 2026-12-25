@@ -9,7 +9,7 @@ Choose `More` → `Assemble film` in the workspace, pick `Assemble film` in the 
 ## Shots and Order
 
 - Only **video generation nodes** on the current canvas are shots. Image generation nodes are keyframes and are not included.
-- Shot order follows `Sequence` links between shots when present; without `Sequence` links, shots are ordered left to right and then top to bottom on the canvas.
+- Shot order follows `Sequence` links between shots when present; without `Sequence` links, shots are read column by column on the canvas: columns from left to right, and shots from top to bottom inside a column. Shots whose widths overlap by at least half of the narrower card count as one column, so a card that is slightly out of line keeps its place. `Arrange canvas` never changes this order.
 - A shot contributes its **adopted video output**. Shots without an adopted video are left out of the film and listed under `{count} shots have no video yet`.
 - Each clip row has a checkbox. All clips are checked by default. Uncheck a clip to leave it out of the preview and the generated film. Openflow remembers the selection with the canvas (see [Saved Film Settings](#saved-film-settings)).
 

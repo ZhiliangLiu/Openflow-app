@@ -242,6 +242,9 @@ canvas.semantic.notice.change_not_applied:
 canvas.semantic.notice.arrange_stale:
   en: 'The Assistant just changed this canvas; arrange again to include the new nodes.'
   zh-CN: 'AI 助手刚修改了这个画布，请重新排列以包含新节点。'
+canvas.semantic.notice.arrange_film_order:
+  en: 'Arranging only these shots would change the film order, so nothing moved. Arrange the whole canvas instead.'
+  zh-CN: '只排列这些镜头会改变成片顺序，已保持不动。可以改为排列整张画布。'
 canvas.semantic.notice.arrange_again:
   en: 'Arrange again'
   zh-CN: '重新排列'

@@ -32,10 +32,10 @@ pub use agent::{
 };
 pub use canvas::{
     ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocument, CanvasNode,
-    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, MediaNodeKind,
-    NodeId, NodeLayoutHint, NoteContent, Point,
+    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, FilmShot, MediaContent,
+    MediaNodeKind, NodeId, NodeLayoutHint, NoteContent, Point,
     ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
-    NodeLayout, SemanticNodeRole, Size, ViewPatch, Viewport,
+    NodeLayout, SemanticNodeRole, Size, ViewPatch, Viewport, film_order,
 };
 pub use connectors::{
     ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,

@@ -7,6 +7,7 @@ use rust_sugiyama::from_vertices_and_edges;
 
 use crate::document::{CanvasDocument, CanvasNodeType, NodeId, Point, Size};
 use crate::error::CanvasError;
+use crate::film::{FilmShot, film_order};
 use crate::session::ViewPatch;
 use crate::structure::selection_roots_v2;
 
@@ -79,6 +80,7 @@ pub struct ArrangementInput {
 #[derive(Clone, Debug, Default)]
 pub struct Arrangement {
     positions: Vec<(NodeId, Point)>,
+    film_order_conflict: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,7 +123,8 @@ impl ProjectionLine {
 #[derive(Clone, Debug)]
 struct LayoutNode {
     id: NodeId,
-    position: Option<Point>,
+    position: Point,
+    size: Option<Size>,
     fallback_role: SemanticNodeRole,
 }
 
@@ -275,6 +278,10 @@ impl Arrangement {
         &self.positions
     }
 
+    pub fn film_order_conflict(&self) -> bool {
+        self.film_order_conflict
+    }
+
     pub fn into_patches(self, document: &CanvasDocument) -> Result<Vec<ViewPatch>, CanvasError> {
         let mut patches = Vec::new();
         for (id, position) in &self.positions {
@@ -308,14 +315,16 @@ impl CanvasDocument {
         for layout in self.layouts() {
             nodes.push(LayoutNode {
                 id: layout.id().clone(),
-                position: Some(layout.position()),
+                position: layout.position(),
+                size: layout.size(),
                 fallback_role: SemanticNodeRole::Other,
             });
         }
         for node in self.nodes() {
             nodes.push(LayoutNode {
                 id: node.id().clone(),
-                position: Some(node.position()),
+                position: node.position(),
+                size: node.size(),
                 fallback_role: role_for_node_type(node.node_type()),
             });
         }
@@ -390,34 +399,48 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             .measured
             .get(root)
             .ok_or(CanvasError::MissingDimensions)?;
-        let position = node.position.ok_or(CanvasError::InvalidCommand)?;
-        items.push((node, size, position));
+        items.push((node, size, node.position));
     }
-    let horizontal = mode == SelectionMode::Horizontal;
-    items.sort_by(|left, right| {
-        if horizontal {
-            left.2
-                .x()
-                .total_cmp(&right.2.x())
-                .then(left.2.y().total_cmp(&right.2.y()))
-        } else {
-            left.2
-                .y()
-                .total_cmp(&right.2.y())
-                .then(left.2.x().total_cmp(&right.2.x()))
-        }
-    });
+    let only_videos = items
+        .iter()
+        .all(|(node, _, _)| node_role(input, node) == SemanticNodeRole::GenerationVideo);
+    if only_videos {
+        let ranks: HashMap<&NodeId, usize> = canvas_film_order(input, &HashMap::new())
+            .into_iter()
+            .enumerate()
+            .map(|(rank, id)| (id, rank))
+            .collect();
+        items.sort_by_key(|(node, _, _)| ranks.get(&node.id).copied());
+    } else {
+        let horizontal = mode == SelectionMode::Horizontal;
+        items.sort_by(|left, right| {
+            let by_x = left.2.x().total_cmp(&right.2.x());
+            let by_y = left.2.y().total_cmp(&right.2.y());
+            let by_position = if horizontal {
+                by_x.then(by_y)
+            } else {
+                by_y.then(by_x)
+            };
+            by_position.then_with(|| left.0.id.cmp(&right.0.id))
+        });
+    }
     let columns = match mode {
         SelectionMode::Horizontal => items.len(),
         SelectionMode::Vertical => 1,
         SelectionMode::Grid => (items.len() as f64).sqrt().ceil() as usize,
     };
     let rows = items.len().div_ceil(columns);
+    let cell = |index: usize| {
+        if only_videos && mode == SelectionMode::Grid {
+            (index / rows, index % rows)
+        } else {
+            (index % columns, index / columns)
+        }
+    };
     let mut column_widths = vec![0.0_f64; columns];
     let mut row_heights = vec![0.0_f64; rows];
     for (index, (_, size, _)) in items.iter().enumerate() {
-        let column = index % columns;
-        let row = index / columns;
+        let (column, row) = cell(index);
         column_widths[column] = column_widths[column].max(size.width());
         row_heights[row] = row_heights[row].max(size.height());
     }
@@ -443,8 +466,7 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     }
     let mut positions = Vec::with_capacity(items.len());
     for (index, (node, size, _)) in items.iter().enumerate() {
-        let column = index % columns;
-        let row = index / columns;
+        let (column, row) = cell(index);
         let world_x = column_positions[column]
             + if mode == SelectionMode::Vertical {
                 (column_widths[column] - size.width()) / 2.0
@@ -462,7 +484,124 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         let position = Point::new(world_x, world_y)?;
         positions.push((node.id.clone(), position));
     }
-    Ok(Arrangement { positions })
+    Ok(Arrangement {
+        positions,
+        film_order_conflict: false,
+    })
+}
+
+fn node_role(input: &LayoutInput, node: &LayoutNode) -> SemanticNodeRole {
+    input
+        .hints
+        .get(&node.id)
+        .map_or(node.fallback_role, NodeLayoutHint::role)
+}
+
+fn canvas_film_order<'a>(
+    input: &'a LayoutInput,
+    moved: &HashMap<&NodeId, Point>,
+) -> Vec<&'a NodeId> {
+    let shots = input
+        .nodes
+        .iter()
+        .filter(|node| node_role(input, node) == SemanticNodeRole::GenerationVideo)
+        .map(|node| {
+            let position = moved.get(&node.id).copied().unwrap_or(node.position);
+            FilmShot::new(&node.id, position, node.size)
+        })
+        .collect();
+    let sequence: Vec<(&NodeId, &NodeId)> = input
+        .edges
+        .iter()
+        .filter(|edge| edge.purpose == ProjectionPurpose::Sequence)
+        .map(|edge| (&edge.source, &edge.target))
+        .collect();
+    film_order(shots, &sequence)
+}
+
+fn place_keeping_film_order(
+    input: &LayoutInput,
+    local: &[(f64, f64)],
+    videos: &[usize],
+) -> Result<Arrangement, CanvasError> {
+    let mut world = Vec::with_capacity(input.roots.len());
+    for root in &input.roots {
+        let node = node_of(input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
+        world.push((node.position.x(), node.position.y()));
+    }
+    let anchored: Vec<usize> = if videos.is_empty() {
+        (0..world.len()).collect()
+    } else {
+        videos.to_vec()
+    };
+    let top_left = |points: &[(f64, f64)]| {
+        anchored
+            .iter()
+            .filter_map(|index| points.get(*index))
+            .fold((f64::INFINITY, f64::INFINITY), |(left, top), (x, y)| {
+                (left.min(*x), top.min(*y))
+            })
+    };
+    let base = top_left(local);
+    let mut anchors = vec![top_left(&world)];
+    anchors.extend(videos.iter().filter_map(|video| {
+        let (world_x, world_y) = world.get(*video)?;
+        let (local_x, local_y) = local.get(*video)?;
+        Some((world_x - (local_x - base.0), world_y - (local_y - base.1)))
+    }));
+    let current_order = canvas_film_order(input, &HashMap::new());
+    let mut allowed_overlaps = None;
+    for (anchor_x, anchor_y) in anchors {
+        let left = snap_coordinate(anchor_x, input.snap_grid);
+        let top = snap_coordinate(anchor_y, input.snap_grid);
+        let mut positions = Vec::with_capacity(input.roots.len());
+        for (root, (local_x, local_y)) in input.roots.iter().zip(local) {
+            let x = snap_coordinate(left + (local_x - base.0), input.snap_grid);
+            let y = snap_coordinate(top + (local_y - base.1), input.snap_grid);
+            positions.push((root.clone(), Point::new(x, y)?));
+        }
+        let (keeps_film_order, overlaps) = {
+            let moved: HashMap<&NodeId, Point> = positions
+                .iter()
+                .map(|(id, position)| (id, *position))
+                .collect();
+            (
+                canvas_film_order(input, &moved) == current_order,
+                overlapped_unselected_cards(input, &moved),
+            )
+        };
+        let allowed = *allowed_overlaps.get_or_insert(overlaps);
+        if keeps_film_order && overlaps <= allowed {
+            return Ok(Arrangement {
+                positions,
+                film_order_conflict: false,
+            });
+        }
+    }
+    Ok(Arrangement {
+        positions: Vec::new(),
+        film_order_conflict: true,
+    })
+}
+
+fn overlapped_unselected_cards(input: &LayoutInput, moved: &HashMap<&NodeId, Point>) -> usize {
+    let size_of = |id: &NodeId, stored: Option<Size>| input.measured.get(id).copied().or(stored);
+    input
+        .nodes
+        .iter()
+        .filter(|node| !moved.contains_key(&node.id))
+        .filter_map(|node| Some((node.position, size_of(&node.id, node.size)?)))
+        .filter(|(position, size)| {
+            moved.iter().any(|(id, moved_position)| {
+                size_of(id, None).is_some_and(|moved_size| {
+                    position.x() < moved_position.x() + moved_size.width()
+                        && moved_position.x() < position.x() + size.width()
+                        && position.y() < moved_position.y() + moved_size.height()
+                        && moved_position.y() < position.y() + size.height()
+                })
+            })
+        })
+        .count()
 }
 
 fn identify_hub_roots(
@@ -716,7 +855,6 @@ struct SpineData {
     heights: Vec<f64>,
     roles: Vec<SemanticNodeRole>,
     sort_keys: Vec<String>,
-    world: Vec<Point>,
     lifted: HashMap<(usize, usize), LiftedEdge>,
     port_ranks: Vec<u8>,
 }
@@ -728,13 +866,6 @@ struct SpineRowLayout {
     right_columns: Vec<Vec<usize>>,
     right_column_lefts: Vec<f64>,
     band_height: f64,
-}
-
-struct VideoBlock {
-    videos: Vec<usize>,
-    mean_y: f64,
-    sort_key: String,
-    min_root: usize,
 }
 
 fn image_like_role(role: SemanticNodeRole) -> bool {
@@ -809,7 +940,6 @@ fn build_spine_data(input: &LayoutInput) -> Result<SpineData, CanvasError> {
     let mut heights = Vec::with_capacity(count);
     let mut roles = Vec::with_capacity(count);
     let mut sort_keys = Vec::with_capacity(count);
-    let mut world = Vec::with_capacity(count);
     let mut roots_by_name = HashMap::with_capacity(count);
     for (index, root) in input.roots.iter().enumerate() {
         roots_by_name.insert(root.as_str().to_owned(), index);
@@ -832,7 +962,6 @@ fn build_spine_data(input: &LayoutInput) -> Result<SpineData, CanvasError> {
                 .get(root)
                 .map_or_else(String::new, |hint| hint.sort_key().to_owned()),
         );
-        world.push(node.position.ok_or(CanvasError::InvalidCommand)?);
     }
     let lifted = lift_spine_edges(input, &roots_by_name);
     let mut port_ranks = vec![2u8; count];
@@ -853,7 +982,6 @@ fn build_spine_data(input: &LayoutInput) -> Result<SpineData, CanvasError> {
         heights,
         roles,
         sort_keys,
-        world,
         lifted,
         port_ranks,
     })
@@ -897,70 +1025,11 @@ fn reverse_adjacency(forward: &[Vec<usize>]) -> Vec<Vec<usize>> {
     reverse
 }
 
-fn compare_video_order(left: usize, right: usize, data: &SpineData) -> Ordering {
-    data.world[left]
-        .y()
-        .total_cmp(&data.world[right].y())
-        .then_with(|| data.sort_keys[left].cmp(&data.sort_keys[right]))
-        .then_with(|| left.cmp(&right))
-}
-
-fn topological_video_order(
-    members: &[usize],
-    order_adjacency: &[Vec<usize>],
-    data: &SpineData,
-) -> Result<Vec<usize>, CanvasError> {
-    let member_set: HashSet<usize> = members.iter().copied().collect();
-    let mut indegree: HashMap<usize, usize> =
-        members.iter().map(|node| (*node, 0usize)).collect();
-    for &source in members {
-        if let Some(targets) = order_adjacency.get(source) {
-            for &target in targets {
-                if member_set.contains(&target) {
-                    if let Some(value) = indegree.get_mut(&target) {
-                        *value += 1;
-                    }
-                }
-            }
-        }
-    }
-    let mut done = HashSet::new();
-    let mut ordered = Vec::with_capacity(members.len());
-    while ordered.len() < members.len() {
-        let candidate = members
-            .iter()
-            .copied()
-            .filter(|node| !done.contains(node) && indegree.get(node).copied().unwrap_or(0) == 0)
-            .min_by(|left, right| compare_video_order(*left, *right, data));
-        let Some(chosen) = candidate else {
-            let mut remaining: Vec<usize> = members
-                .iter()
-                .copied()
-                .filter(|node| !done.contains(node))
-                .collect();
-            remaining.sort_by(|left, right| compare_video_order(*left, *right, data));
-            ordered.extend(remaining);
-            break;
-        };
-        done.insert(chosen);
-        ordered.push(chosen);
-        if let Some(targets) = order_adjacency.get(chosen) {
-            for &target in targets {
-                if member_set.contains(&target) && !done.contains(&target) {
-                    if let Some(value) = indegree.get_mut(&target) {
-                        *value = value.saturating_sub(1);
-                    }
-                }
-            }
-        }
-    }
-    Ok(ordered)
-}
-
 fn order_spine_videos(
+    input: &LayoutInput,
     data: &SpineData,
     any_forward: &[Vec<usize>],
-) -> Result<(Vec<usize>, Vec<usize>), CanvasError> {
+) -> (Vec<usize>, Vec<usize>) {
     let count = data.widths.len();
     let is_video: Vec<bool> = data
         .roles
@@ -1013,56 +1082,35 @@ fn order_spine_videos(
         list.sort_unstable();
         list.dedup();
     }
-    let mut visited = vec![false; count];
-    let mut blocks = Vec::new();
+    let mut group_of: Vec<Option<usize>> = vec![None; count];
     for start in 0..count {
-        if !is_video[start] || visited[start] {
+        if !is_video[start] || group_of[start].is_some() {
             continue;
         }
-        let mut members = Vec::new();
         let mut stack = vec![start];
-        visited[start] = true;
+        group_of[start] = Some(start);
         while let Some(node) = stack.pop() {
-            members.push(node);
             for &neighbor in &undirected[node] {
-                if !visited[neighbor] {
-                    visited[neighbor] = true;
+                if group_of[neighbor].is_none() {
+                    group_of[neighbor] = Some(start);
                     stack.push(neighbor);
                 }
             }
         }
-        members.sort_unstable();
-        let ordered = topological_video_order(&members, &order_adjacency, data)?;
-        let mean_y =
-            members.iter().map(|node| data.world[*node].y()).sum::<f64>() / members.len() as f64;
-        let sort_key = members
-            .iter()
-            .map(|node| data.sort_keys[*node].clone())
-            .min()
-            .unwrap_or_default();
-        let min_root = members.iter().copied().min().unwrap_or(start);
-        blocks.push(VideoBlock {
-            videos: ordered,
-            mean_y,
-            sort_key,
-            min_root,
-        });
     }
-    blocks.sort_by(|left, right| {
-        left.mean_y
-            .total_cmp(&right.mean_y)
-            .then_with(|| left.sort_key.cmp(&right.sort_key))
-            .then_with(|| left.min_root.cmp(&right.min_root))
-    });
-    let mut videos = Vec::new();
-    let mut block_of_row = Vec::new();
-    for (block_index, block) in blocks.into_iter().enumerate() {
-        for video in block.videos {
-            videos.push(video);
-            block_of_row.push(block_index);
-        }
-    }
-    Ok((videos, block_of_row))
+    let index_of: HashMap<&NodeId, usize> = input
+        .roots
+        .iter()
+        .enumerate()
+        .map(|(index, root)| (root, index))
+        .collect();
+    canvas_film_order(input, &HashMap::new())
+        .into_iter()
+        .filter_map(|id| {
+            let video = *index_of.get(id)?;
+            Some((video, (*group_of.get(video)?)?))
+        })
+        .unzip()
 }
 
 fn compute_video_memberships(
@@ -1665,7 +1713,7 @@ fn compute_shot_spine(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     let any_forward = build_forward_adjacency(&data, false);
     let dep_forward = build_forward_adjacency(&data, true);
     let dep_reverse = reverse_adjacency(&dep_forward);
-    let (spine_videos, block_of_row) = order_spine_videos(&data, &any_forward)?;
+    let (spine_videos, block_of_row) = order_spine_videos(input, &data, &any_forward);
     let (up_videos, down_videos) =
         compute_video_memberships(&data, &spine_videos, &dep_forward);
     let mut connected = vec![false; count];
@@ -1847,38 +1895,11 @@ fn compute_shot_spine(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             &mut layout,
         );
     }
-    let mut anchor_x = f64::INFINITY;
-    let mut anchor_y = f64::INFINITY;
-    let mut local_video_x = f64::INFINITY;
-    let mut local_video_y = f64::INFINITY;
-    for &video in &spine_videos {
-        anchor_x = anchor_x.min(data.world[video].x());
-        anchor_y = anchor_y.min(data.world[video].y());
-        if let Some(&(x, y)) = layout.get(&video) {
-            local_video_x = local_video_x.min(x);
-            local_video_y = local_video_y.min(y);
-        }
-    }
-    if !anchor_x.is_finite()
-        || !anchor_y.is_finite()
-        || !local_video_x.is_finite()
-        || !local_video_y.is_finite()
-    {
-        return Err(CanvasError::InvalidCommand);
-    }
-    let offset_x = anchor_x - local_video_x;
-    let offset_y = anchor_y - local_video_y;
-    let mut positions = Vec::with_capacity(count);
-    for (index, root) in input.roots.iter().enumerate() {
-        let (local_x, local_y) = layout
-            .get(&index)
-            .copied()
-            .ok_or(CanvasError::InvalidCommand)?;
-        let world_x = snap_coordinate(offset_x + local_x, input.snap_grid);
-        let world_y = snap_coordinate(offset_y + local_y, input.snap_grid);
-        positions.push((root.clone(), Point::new(world_x, world_y)?));
-    }
-    Ok(Arrangement { positions })
+    let local = (0..count)
+        .map(|index| layout.get(&index).copied())
+        .collect::<Option<Vec<_>>>()
+        .ok_or(CanvasError::InvalidCommand)?;
+    place_keeping_film_order(input, &local, &spine_videos)
 }
 
 fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
@@ -1927,7 +1948,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
                 .get(root)
                 .map_or_else(String::new, |hint| hint.sort_key().to_owned()),
         );
-        world.push(node.position.ok_or(CanvasError::InvalidCommand)?);
+        world.push(node.position);
     }
 
     let mut lifted: HashMap<(usize, usize), LiftedEdge> = HashMap::new();
@@ -2196,7 +2217,10 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         let world_y = snap_coordinate(origin_y + local_y, input.snap_grid);
         positions.push((root.clone(), Point::new(world_x, world_y)?));
     }
-    Ok(Arrangement { positions })
+    Ok(Arrangement {
+        positions,
+        film_order_conflict: false,
+    })
 }
 
 fn build_flow_component(

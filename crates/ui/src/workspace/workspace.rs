@@ -16,7 +16,7 @@ use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
+use project_model::{FilmClip, FilmTimeline, MissingVideoShot};
 use rust_i18n::t;
 use theme::{AppTheme, SharedAppTheme, TypographyRole};
 
@@ -4779,7 +4779,7 @@ impl WorkspaceShell {
         if let Some(canvas) = &self.semantic_canvas {
             let panel = canvas.read(cx);
             let projection = panel.projection();
-            let mut positioned = Vec::new();
+            let mut shots = Vec::new();
             for card in projection.cards() {
                 let Some(address) = card.address() else {
                     continue;
@@ -4788,18 +4788,10 @@ impl WorkspaceShell {
                     continue;
                 };
                 if is_video_shot(&symbol) {
-                    positioned.push((card.position().x(), card.position().y(), symbol));
-                }
-            }
-            positioned.sort_by(|left, right| {
-                left.0
-                    .total_cmp(&right.0)
-                    .then_with(|| left.1.total_cmp(&right.1))
-            });
-            let mut symbols = Vec::new();
-            for (_, _, symbol) in positioned {
-                if !symbols.contains(&symbol) {
-                    symbols.push(symbol);
+                    let size = card.size().and_then(|size| {
+                        app::Size::new(f64::from(size.width), f64::from(size.height)).ok()
+                    });
+                    shots.push(app::FilmShot::new(symbol, card.position(), size));
                 }
             }
             let card_symbol = |node: &app::NodeId| {
@@ -4818,7 +4810,7 @@ impl WorkspaceShell {
                     (source != target).then_some((source, target))
                 })
                 .collect::<Vec<_>>();
-            ordered = order_shot_symbols(symbols, &sequence_edges);
+            ordered = app::film_order(shots, &sequence_edges);
         }
         ordered
     }

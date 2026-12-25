@@ -1838,7 +1838,7 @@ fn shot_spine_smart_selection_moves_only_selected_nodes_and_keeps_spine_anchor()
 }
 
 #[test]
-fn shot_spine_breaks_conflicting_cycles_in_current_y_order() {
+fn shot_spine_starts_a_sequence_cycle_at_the_first_shot_of_the_film() {
     let names = ["shot-a", "shot-b", "shot-c"];
     let initial = [
         ("shot-a", 0.0, 50.0),
@@ -1881,8 +1881,8 @@ fn shot_spine_breaks_conflicting_cycles_in_current_y_order() {
     let shot_a = positions[&id("shot-a")].y();
     let shot_b = positions[&id("shot-b")].y();
     let shot_c = positions[&id("shot-c")].y();
-    assert!(shot_b < shot_a);
-    assert!(shot_a < shot_c);
+    assert!(shot_b < shot_c);
+    assert!(shot_c < shot_a);
 }
 
 struct SpineRng(u64);

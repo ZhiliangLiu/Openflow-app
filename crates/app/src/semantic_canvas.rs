@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use canvas::{
     CanvasDocument, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
-    MediaContent, MediaNodeKind, NodeId, NodeLayout, ViewPatch, Viewport,
+    FilmShot, MediaContent, MediaNodeKind, NodeId, NodeLayout, ViewPatch, Viewport, film_order,
 };
 use project_model::{
     EntityKind, GenerationKind, InputRole, NodeKey, SelectorValue, SymbolId, SymbolRow,
-    SymbolScope, Target, order_shot_symbols, resolve_in_scope,
+    SymbolScope, Target, resolve_in_scope,
 };
 use providers::{ExclusiveRolePair, InputRoleSpec};
 use types::CancellationToken;
@@ -2849,21 +2849,18 @@ pub(crate) async fn film_ordered_shots<'a>(
     let ids = rows
         .iter()
         .filter_map(|row| NodeId::parse(row.root().as_str()).ok());
-    let mut positions = generation_card_positions(&document, ids);
-    positions.sort_by(|(_, left), (_, right)| {
-        left.x()
-            .total_cmp(&right.x())
-            .then_with(|| left.y().total_cmp(&right.y()))
-    });
-    let shots = positions
+    let positions = generation_card_positions(&document, ids);
+    let (shots, cards): (Vec<_>, Vec<_>) = positions
         .iter()
-        .filter_map(|(id, _)| {
-            rows.iter().copied().find(|row| {
+        .filter_map(|(id, position)| {
+            let row = rows.iter().copied().find(|row| {
                 row.root().as_str() == id.as_str()
                     && row.generation_kind() == Some(GenerationKind::Video)
-            })
+            })?;
+            let size = document.layout(id).and_then(NodeLayout::size);
+            Some((row, FilmShot::new(row.root().clone(), *position, size)))
         })
-        .collect::<Vec<_>>();
+        .unzip();
     let mut edges = Vec::new();
     for shot in &shots {
         let target = Target::symbol(shot.root().clone(), Vec::new());
@@ -2875,8 +2872,7 @@ pub(crate) async fn film_ordered_shots<'a>(
             }
         }
     }
-    let symbols = shots.iter().map(|shot| shot.root().clone()).collect();
-    Ok(order_shot_symbols(symbols, &edges)
+    Ok(film_order(cards, &edges)
         .iter()
         .filter_map(|symbol| shots.iter().copied().find(|shot| shot.root() == symbol))
         .collect())

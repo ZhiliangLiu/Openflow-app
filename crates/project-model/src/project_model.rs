@@ -16,8 +16,8 @@ pub mod syntax;
 
 pub use assemble_film::{
     FILM_DOCUMENT_VERSION, FilmAudioClip, FilmAudioTrack, FilmAudioTracks, FilmClip, FilmDocument,
-    FilmMixSettings, FilmTimeline, MissingVideoShot, PersistedClipTrim, order_shot_symbols,
-    parse_film_document, serialize_film_document,
+    FilmMixSettings, FilmTimeline, MissingVideoShot, PersistedClipTrim, parse_film_document,
+    serialize_film_document,
 };
 pub use batch_recipe::{
     batch_recipe_media_paths, compute_batch_recipe_fingerprint, inherited_generation_model,
