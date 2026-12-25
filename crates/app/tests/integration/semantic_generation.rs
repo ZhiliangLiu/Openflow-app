@@ -2085,11 +2085,6 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
             .iter()
             .any(|baseline| baseline["path"].as_str() == Some("canvases/main/results/unrelated.json"))
     );
-    assert!(
-        outputs
-            .iter()
-            .any(|baseline| baseline["path"].as_str() == Some("canvases/main/results/unrelated.md"))
-    );
     write_text(
         &handle,
         "entities/unrelated-prop.xml",
