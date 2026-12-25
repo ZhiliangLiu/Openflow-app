@@ -480,19 +480,32 @@ impl<'a> EdgeActivity<'a> {
         self.preview.resized.as_ref().map(|(id, _)| id)
     }
 
-    fn cards(&self) -> HashSet<&'a NodeId> {
-        self.selection
+    fn cards(self) -> impl Iterator<Item = &'a NodeId> {
+        let Self {
+            selection, preview, ..
+        } = self;
+        let unlit = Self {
+            lit_node: None,
+            ..self
+        };
+        let moved = preview
+            .moved
+            .keys()
+            .filter(move |id| !selection.contains_node(id));
+        let resized = self
+            .resized_card()
+            .filter(|id| !selection.contains_node(id) && !preview.moved.contains_key(*id));
+        let lit = self.lit_node.filter(|id| !unlit.contains_card(id));
+        selection
             .nodes()
             .iter()
-            .chain(self.preview.moved.keys())
-            .chain(self.resized_card())
-            .chain(self.lit_node)
-            .collect()
+            .chain(moved)
+            .chain(resized)
+            .chain(lit)
     }
 
     fn card_edge_count(&self, data: &GraphData) -> usize {
         self.cards()
-            .into_iter()
             .map(|id| data.edges_of_node(id).len())
             .sum()
     }
@@ -4954,6 +4967,26 @@ mod tests {
         let crowded = width_of(100, &hub);
         assert!(crowded > resting && crowded < resting + (active - resting) * 0.1);
         assert_eq!(width_of(100, &edge), active);
+    }
+
+    #[test]
+    fn a_card_that_is_active_for_several_reasons_counts_once() {
+        let data = hub_with_spokes(3);
+        let hub = NodeId::new("hub");
+        let spoke = NodeId::new("spoke-1");
+        let mut preview = Preview::default();
+        preview.moved.insert(hub.clone(), Point::default());
+        preview.moved.insert(spoke.clone(), Point::default());
+        preview.resized = Some((spoke.clone(), Size::new(10.0, 10.0)));
+        let activity = EdgeActivity {
+            selection: &Selection::new([hub], []),
+            preview: &preview,
+            presentation: &EdgePresentation::new(),
+            hovered_edge: None,
+            lit_node: Some(&spoke),
+        };
+        assert_eq!(activity.cards().count(), 2);
+        assert_eq!(activity.card_edge_count(&data), 4);
     }
 
     #[test]
