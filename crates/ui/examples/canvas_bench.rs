@@ -5,13 +5,14 @@ use std::time::Instant;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CanvasDocument, CreativeDefaults, NewSemanticProject, Point,
-    ProjectLocation, SemanticCanvasView, Viewport, WorkspacePath,
+    AppError, AppHandle, CanvasDocument, CreativeDefaults, NewSemanticProject, NodeId, NodeLayout,
+    Point, ProjectLocation, SemanticCanvasView, Viewport, WorkspacePath,
 };
 use gpui_kit::*;
 use theme::{ThemePreference, ThemeRegistry};
 use ui::bench_fixtures::{
-    DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, build_dense_semantic_fixture,
+    DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, DenseSemanticFixture,
+    build_dense_semantic_fixture,
 };
 use ui::canvas::nodes::semantic::SemanticCanvasPanel;
 use ui::perf::{BudgetResult, FrameTimer};
@@ -22,6 +23,11 @@ const WINDOW_HEIGHT: f32 = 800.0;
 const FIRST_FRAME_BUDGET_MS: f64 = 500.0;
 const FRAME_P95_BUDGET_MS: f64 = 16.7;
 const FRAME_P99_BUDGET_MS: f64 = 33.0;
+const HUB_IDENTIFIER: &str = "first-hub";
+const HUB_CONSUMERS: usize = 100;
+const HUB_CONSUMER_COLUMNS: usize = 10;
+const HUB_COLUMN_SPACING: f64 = 400.0;
+const HUB_ROW_SPACING: f64 = 260.0;
 
 struct BenchView {
     canvas: Entity<SemanticCanvasPanel>,
@@ -73,6 +79,7 @@ enum BenchMode {
     Pan,
     Zoom,
     Drag,
+    DragHub,
     Fit,
     SelectAll,
 }
@@ -84,6 +91,7 @@ impl BenchMode {
             "pan" => Some(Self::Pan),
             "zoom" => Some(Self::Zoom),
             "drag" => Some(Self::Drag),
+            "drag-hub" => Some(Self::DragHub),
             "fit" => Some(Self::Fit),
             "select-all" => Some(Self::SelectAll),
             _ => None,
@@ -96,6 +104,7 @@ impl BenchMode {
             Self::Pan => "pan",
             Self::Zoom => "zoom",
             Self::Drag => "drag",
+            Self::DragHub => "drag-hub",
             Self::Fit => "fit",
             Self::SelectAll => "select-all",
         }
@@ -240,7 +249,7 @@ fn apply_mode_step(
                 panel.set_zoom(target_zoom, cx);
             });
         }
-        BenchMode::Drag => {
+        BenchMode::Drag | BenchMode::DragHub => {
             let direction = if (step / 20).is_multiple_of(2) {
                 1.0
             } else {
@@ -300,9 +309,84 @@ async fn write_fixture(handle: &AppHandle, path: &str, text: &str) -> Result<(),
     Ok(())
 }
 
+fn build_fixture(
+    mode: BenchMode,
+    nodes: usize,
+    edges: usize,
+) -> Result<DenseSemanticFixture, AppError> {
+    match mode {
+        BenchMode::DragHub => add_hub(build_dense_semantic_fixture(
+            nodes,
+            edges.saturating_sub(HUB_CONSUMERS),
+        )?),
+        BenchMode::Static
+        | BenchMode::Pan
+        | BenchMode::Zoom
+        | BenchMode::Drag
+        | BenchMode::Fit
+        | BenchMode::SelectAll => build_dense_semantic_fixture(nodes, edges),
+    }
+}
+
+fn add_hub(mut fixture: DenseSemanticFixture) -> Result<DenseSemanticFixture, AppError> {
+    let top = fixture
+        .canvas
+        .layouts()
+        .iter()
+        .map(|layout| layout.position().y())
+        .fold(0.0, f64::max)
+        + HUB_ROW_SPACING * 2.0;
+    let rows = HUB_CONSUMERS.div_ceil(HUB_CONSUMER_COLUMNS);
+    let mut layouts = vec![card_layout(
+        HUB_IDENTIFIER,
+        0.0,
+        top + HUB_ROW_SPACING * (rows - 1) as f64 / 2.0,
+    )?];
+    layouts.extend(
+        fixture
+            .canvas
+            .layouts()
+            .iter()
+            .map(|layout| layout.as_ref().clone()),
+    );
+    fixture.files.push(image_card_file(HUB_IDENTIFIER, ""));
+    let reference = format!("    <ref role=\"reference-image\" target=\"{HUB_IDENTIFIER}\" />\n");
+    for index in 0..HUB_CONSUMERS {
+        let identifier = format!("hub-consumer{index}");
+        let column = index % HUB_CONSUMER_COLUMNS;
+        let row = index / HUB_CONSUMER_COLUMNS;
+        layouts.push(card_layout(
+            &identifier,
+            (column + 1) as f64 * HUB_COLUMN_SPACING,
+            top + row as f64 * HUB_ROW_SPACING,
+        )?);
+        fixture.files.push(image_card_file(&identifier, &reference));
+    }
+    fixture.canvas = fixture.canvas.with_layout(layouts).map_err(AppError::from)?;
+    fixture.generation_nodes += HUB_CONSUMERS + 1;
+    fixture.lines += HUB_CONSUMERS;
+    Ok(fixture)
+}
+
+fn card_layout(identifier: &str, x: f64, y: f64) -> Result<NodeLayout, AppError> {
+    let position = Point::new(x, y).map_err(AppError::from)?;
+    let id = NodeId::parse(identifier).map_err(AppError::from)?;
+    Ok(NodeLayout::new(id, position))
+}
+
+fn image_card_file(identifier: &str, references: &str) -> (String, String) {
+    (
+        format!("canvases/main/nodes/{identifier}.xml"),
+        format!(
+            "<image-gen id=\"{identifier}\" name=\"{identifier}\">\n  <params model=\"poster-preview\" provider=\"studio\" />\n  <inputs>\n{references}  </inputs>\n  <prompt>benchmark {identifier}</prompt>\n</image-gen>\n"
+        ),
+    )
+}
+
 async fn prepare_project(
     handle: &AppHandle,
     directory: &Path,
+    mode: BenchMode,
     nodes: usize,
     edges: usize,
     requested_zoom: Option<f64>,
@@ -314,7 +398,7 @@ async fn prepare_project(
                 .with_creative_defaults(CreativeDefaults::default()),
         )
         .await?;
-    let fixture = build_dense_semantic_fixture(nodes, edges)?;
+    let fixture = build_fixture(mode, nodes, edges)?;
     for (path, text) in &fixture.files {
         write_fixture(handle, path, text).await?;
     }
@@ -411,7 +495,7 @@ fn main() {
                     Some(parsed) => mode = parsed,
                     None => {
                         eprintln!(
-                            "canvas-bench invalid --mode value: {value} (expected static|pan|zoom|drag|fit|select-all)"
+                            "canvas-bench invalid --mode value: {value} (expected static|pan|zoom|drag|drag-hub|fit|select-all)"
                         );
                         std::process::exit(1);
                     }
@@ -475,6 +559,7 @@ fn main() {
     let (view, zoom) = match runtime.block_on(prepare_project(
         &handle,
         &directory,
+        mode,
         nodes,
         edges,
         requested_zoom,
@@ -554,8 +639,23 @@ fn main() {
 mod tests {
     use super::{
         BenchMode, BudgetVerdict, DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING,
-        fit_zoom, resolve_zoom,
+        HUB_CONSUMERS, HUB_IDENTIFIER, build_fixture, fit_zoom, resolve_zoom,
     };
+
+    #[test]
+    fn drag_hub_puts_the_hub_first_and_keeps_the_requested_edge_count() {
+        let fixture = build_fixture(BenchMode::DragHub, 1000, 3000).expect("fixture");
+        assert_eq!(fixture.lines, 3000);
+        let first = fixture.canvas.layouts().first().expect("first layout");
+        assert_eq!(first.id().as_str(), HUB_IDENTIFIER);
+        let hub_reference = format!("target=\"{HUB_IDENTIFIER}\"");
+        let hub_edges = fixture
+            .files
+            .iter()
+            .map(|(_, text)| text.matches(&hub_reference).count())
+            .sum::<usize>();
+        assert_eq!(hub_edges, HUB_CONSUMERS);
+    }
 
     #[test]
     fn fits_a_thousand_node_grid_into_the_window() {
@@ -594,6 +694,7 @@ mod tests {
         assert_eq!(BenchMode::parse("pan"), Some(BenchMode::Pan));
         assert_eq!(BenchMode::parse("zoom"), Some(BenchMode::Zoom));
         assert_eq!(BenchMode::parse("drag"), Some(BenchMode::Drag));
+        assert_eq!(BenchMode::parse("drag-hub"), Some(BenchMode::DragHub));
         assert_eq!(BenchMode::parse("fit"), Some(BenchMode::Fit));
         assert_eq!(BenchMode::parse("select-all"), Some(BenchMode::SelectAll));
         assert_eq!(BenchMode::parse("unknown"), None);
