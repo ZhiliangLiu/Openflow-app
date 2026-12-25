@@ -7,12 +7,12 @@ of the whole archive, so the values below are the digests the plugin system repo
 
 | Package | Source | SHA-256 |
 | --- | --- | --- |
-| `example-media-provider-1.1.ofplugin` | `examples/plugins/mediaProviderV11` | `b22dc20b02419f0bc54feaf3e2f5a4456575bbd4da21738006f5747de8ea9b9c` |
-| `example-media-provider-1.1-malformed.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-malformed-catalog` | `81da1e2b5c6e218ec5ba425568edeb00ee62872ff98f7d283e8f2c8047aa5ad2` |
-| `example-media-provider-1.1-unknown-staging.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-unknown-staging` | `0489b6d37fee18549419cb6b81e6106464113f080d068d29283da23effab7dba` |
-| `example-media-provider-1.2.ofplugin` | `examples/plugins/mediaProviderV12` | `b30c2bb6dce010ffd2829ee28ac0d36feda5eb14952f70359ab329b6de52cbbf` |
-| `example-media-provider-1.2-malformed.ofplugin` | `examples/plugins/mediaProviderV12`, feature `failure-malformed-catalog` | `f4d1d4ed7b3f7022fbfefc1f53643ef5ef7311730728c44b1266e52938fd47b7` |
-| `example-media-provider-1.2-unknown-staging.ofplugin` | `examples/plugins/mediaProviderV12`, feature `failure-unknown-staging` | `b34b64d1c4d4b6544800207c3e45ab2f3ca342196ce7bfe12cf8b043bbf28632` |
+| `example-media-provider-1.1.ofplugin` | `examples/plugins/mediaProviderV11` | `7c41eea4a9803231e480f21b5ab32940b8ca6d31bb9001821e472001acb63753` |
+| `example-media-provider-1.1-malformed.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-malformed-catalog` | `89305d0ab48e4f5e866d615b91392e064694fa470b9297b9b94dad37dbef68d6` |
+| `example-media-provider-1.1-unknown-staging.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-unknown-staging` | `70f53153d852520302916d7cc4c19403b84af517be5e80c72d63ba0a14824ff6` |
+| `example-media-provider-1.2.ofplugin` | `examples/plugins/mediaProviderV12` | `985e5227906010aa037d6ba4101f1492fa05e8e4f677871b761360fb4e61a46b` |
+| `example-media-provider-1.2-malformed.ofplugin` | `examples/plugins/mediaProviderV12`, feature `failure-malformed-catalog` | `83ccf583765ea3a0388c1bf279be0dc480120a3081d0cce515752400df224c57` |
+| `example-media-provider-1.2-unknown-staging.ofplugin` | `examples/plugins/mediaProviderV12`, feature `failure-unknown-staging` | `eace8f0b37a5a277086c70ede30d606c0c036944087c1b1f9059b032766c78e4` |
 | `example-media-provider.ofplugin` | `examples/plugins/mediaProvider` | `d9bfd5e059957b3df37295652735a681eed48eb2172d92411eed4eed25b37666` |
 
 ## Rebuild
