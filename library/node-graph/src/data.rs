@@ -27,6 +27,8 @@ use crate::spatial::marquee_selects;
 const REPLACE_BUDGET: Duration = Duration::from_millis(16);
 const LAYERED_CONTENT_FALLBACK_HEIGHT: f32 = 32.0;
 const MAX_SEPARATE_CARD_QUERIES: usize = 16;
+const MAX_ROUTE_WORKERS: usize = 8;
+const MIN_EDGES_PER_ROUTE_WORKER: usize = 128;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -1576,18 +1578,13 @@ impl GraphData {
             slots.extend(self.spread_node_ends(id));
         }
         slots.extend(self.edges_affected_by_cards(&stale.card_rects));
+        let slots: Vec<usize> = slots.into_iter().collect();
         let mut changed = Vec::new();
-        for slot in slots {
+        for (slot, geometry) in slots.iter().copied().zip(self.compute_geometry(&slots)) {
             let Some(record) = self.edges.get(slot).and_then(Option::as_ref) else {
                 continue;
             };
             let edge = &record.edge;
-            let geometry = self
-                .sized_rect(&edge.from.node)
-                .zip(self.sized_rect(&edge.to.node))
-                .and_then(|(from_rect, to_rect)| {
-                    self.edge_geometry_between(edge, from_rect, to_rect)
-                });
             if geometry.is_some() {
                 trace!("edge geometry computed");
             }
@@ -1607,6 +1604,35 @@ impl GraphData {
             changed.push(id);
         }
         changed
+    }
+
+    fn compute_geometry(&self, slots: &[usize]) -> Vec<Option<Arc<EdgeGeometry>>> {
+        let compute = |slot: &usize| {
+            let edge = &self.edges.get(*slot)?.as_ref()?.edge;
+            let from_rect = self.sized_rect(&edge.from.node)?;
+            let to_rect = self.sized_rect(&edge.to.node)?;
+            self.edge_geometry_between(edge, from_rect, to_rect)
+        };
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_ROUTE_WORKERS)
+            .min(slots.len() / MIN_EDGES_PER_ROUTE_WORKER);
+        if workers < 2 {
+            return slots.iter().map(compute).collect();
+        }
+        std::thread::scope(|scope| {
+            let running: Vec<_> = slots
+                .chunks(slots.len().div_ceil(workers))
+                .map(|part| scope.spawn(move || part.iter().map(compute).collect::<Vec<_>>()))
+                .collect();
+            running
+                .into_iter()
+                .flat_map(|worker| match worker.join() {
+                    Ok(geometry) => geometry,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                })
+                .collect()
+        })
     }
 
     fn spread_node_ends(&mut self, id: &NodeId) -> Vec<usize> {
@@ -2139,6 +2165,46 @@ mod tests {
         data.replace(vec![a, b, moved_blocker], vec![graph_edge]);
         let direct = data.edge_geometry(&edge_id).expect("direct geometry");
         assert_eq!(direct.points.len(), 4);
+    }
+
+    #[test]
+    fn large_boards_route_every_edge_like_a_single_edge() {
+        let columns = 30;
+        let count = columns * 20;
+        let nodes: Vec<GraphNode> = (0..count)
+            .map(|index| {
+                let mut card = node(
+                    &format!("n{index}"),
+                    (index % columns) as f32 * 300.0,
+                    (index / columns) as f32 * 180.0,
+                    200.0,
+                    100.0,
+                );
+                card.ports = vec![port("in", PortSide::Left), port("out", PortSide::Right)];
+                card
+            })
+            .collect();
+        let edges: Vec<GraphEdge> = (0..count)
+            .map(|index| {
+                let source = format!("n{index}");
+                let target = format!("n{}", (index * 7 + 33) % count);
+                edge(&format!("e{index}"), (&source, "out"), (&target, "in"))
+            })
+            .collect();
+        let data = GraphData::new(nodes, edges.clone());
+        assert!(edges.len() >= 2 * MIN_EDGES_PER_ROUTE_WORKER);
+        let mut bent = 0;
+        for edge in &edges {
+            let rects = data
+                .sized_rect(&edge.from.node)
+                .zip(data.sized_rect(&edge.to.node));
+            let (from_rect, to_rect) = rects.expect("card rects");
+            let single = data.edge_geometry_between(edge, from_rect, to_rect);
+            let stored = data.edge_geometry(&edge.id).expect("stored geometry");
+            assert_eq!(single.as_deref(), Some(&*stored));
+            bent += usize::from(stored.points.len() > 4);
+        }
+        assert!(bent > 0);
     }
 
     #[test]
