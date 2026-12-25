@@ -386,15 +386,40 @@ fn hovered_or_focused_card_lights_its_edges_only_while_the_canvas_rests(cx: &mut
     }));
 
     let (_, events) = capture(|| {
-        for _ in 0..2 {
-            cx.background_executor.advance_clock(wait);
-            cx.run_until_parked();
-        }
+        cx.background_executor.advance_clock(wait);
+        cx.run_until_parked();
     });
     assert_eq!(
         last_field(&events, "node graph frame", "lit_card"),
         Some("true")
     );
+}
+
+#[gpui_kit::test]
+fn focused_card_wins_over_the_card_under_a_resting_pointer(cx: &mut TestAppContext) {
+    let (mut nodes, edges) = edge_fixture();
+    nodes.push(node("without-edges", 0.0, 300.0, 200.0, 100.0));
+    let (host, cx) = open_host(cx, nodes, edges);
+    let lit_after_wait = |cx: &mut VisualTestContext| {
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        let (_, events) = capture(|| {
+            host.update(cx, |_, cx| cx.notify());
+            frame(cx);
+        });
+        last_field(&events, "node graph frame", "lit_card") == Some("true")
+    };
+    frame(cx);
+
+    cx.simulate_mouse_move(host_point(100.0, 90.0), None, Modifiers::default());
+    frame(cx);
+    assert!(lit_after_wait(cx));
+
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new().with_focused_node(Some(NodeId::new("without-edges"))),
+    );
+    assert!(!lit_after_wait(cx));
 }
 
 #[gpui_kit::test]

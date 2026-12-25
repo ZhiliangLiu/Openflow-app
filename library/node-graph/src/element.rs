@@ -1636,9 +1636,10 @@ impl GraphCanvas {
         state.last_viewport = Some(viewport);
         let gesture_active = state.interaction.borrow().is_gesture_active();
         let light_delay = theme.style.motion.fast;
-        let light_target = hovered_node
-            .as_ref()
-            .or(self.edge_presentation.focused_node())
+        let light_target = self
+            .edge_presentation
+            .focused_node()
+            .or(hovered_node.as_ref())
             .filter(|id| {
                 self.edge_presentation.visible()
                     && !self.graph.read(cx).edges_of_node(id).is_empty()
@@ -1653,6 +1654,7 @@ impl GraphCanvas {
         {
             let window_handle = window.window_handle();
             let timer = cx.background_executor().timer(light_delay);
+            state.lit_card.changes_at = Some(now + light_delay);
             state.lit_card.timer = Some(cx.spawn(async move |cx| {
                 timer.await;
                 cx.update(|cx| {
