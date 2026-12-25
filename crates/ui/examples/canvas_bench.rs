@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
@@ -28,6 +29,12 @@ const HUB_CONSUMERS: usize = 100;
 const HUB_CONSUMER_COLUMNS: usize = 10;
 const HUB_COLUMN_SPACING: f64 = 400.0;
 const HUB_ROW_SPACING: f64 = 260.0;
+const HUB_GRIP_X: f32 = 140.0;
+const HUB_GRIP_Y: f32 = 16.0;
+const HUB_PRESS_STEP: usize = 2;
+const HUB_TRAVEL_STEPS: usize = 20;
+const HUB_STEP_X_PX: f32 = 4.0;
+const HUB_STEP_Y_PX: f32 = 2.0;
 
 struct BenchView {
     canvas: Entity<SemanticCanvasPanel>,
@@ -158,6 +165,16 @@ fn schedule_frame(
             }
         };
         if let Some((recorded, first_frame_ms, percentiles, check)) = finished {
+            let (finished_mode, last_step) = {
+                let state = state.borrow();
+                (state.mode, state.step.saturating_sub(1))
+            };
+            if finished_mode == BenchMode::DragHub && !release_hub(last_step, &canvas, window, cx) {
+                eprintln!(
+                    "canvas-bench drag-hub failed: the hub card did not move, so the frames do not measure a drag"
+                );
+                std::process::exit(1);
+            }
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
             let passed = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
@@ -249,7 +266,8 @@ fn apply_mode_step(
                 panel.set_zoom(target_zoom, cx);
             });
         }
-        BenchMode::Drag | BenchMode::DragHub => {
+        BenchMode::DragHub => dispatch_hub_drag(step, canvas, window, cx),
+        BenchMode::Drag => {
             let direction = if (step / 20).is_multiple_of(2) {
                 1.0
             } else {
@@ -280,6 +298,102 @@ fn apply_mode_step(
                 });
             }
         }
+    }
+}
+
+fn dispatch_hub_drag(
+    step: usize,
+    canvas: &Entity<SemanticCanvasPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(position) = hub_pointer(step, canvas, cx) else {
+        return;
+    };
+    match step.cmp(&HUB_PRESS_STEP) {
+        Ordering::Less => {}
+        Ordering::Equal => {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..MouseDownEvent::default()
+                }),
+                cx,
+            );
+        }
+        Ordering::Greater => {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        }
+    }
+}
+
+fn release_hub(
+    step: usize,
+    canvas: &Entity<SemanticCanvasPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let start = hub_position(canvas, cx);
+    let Some(position) = hub_pointer(step, canvas, cx) else {
+        return false;
+    };
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+        cx,
+    );
+    hub_position(canvas, cx) != start
+}
+
+fn hub_position(canvas: &Entity<SemanticCanvasPanel>, cx: &App) -> Option<Point> {
+    canvas
+        .read(cx)
+        .projection()
+        .cards()
+        .iter()
+        .find(|card| card.id().as_str() == HUB_IDENTIFIER)
+        .map(|card| card.position())
+}
+
+fn hub_pointer(
+    step: usize,
+    canvas: &Entity<SemanticCanvasPanel>,
+    cx: &App,
+) -> Option<gpui_kit::Point<Pixels>> {
+    let start = hub_position(canvas, cx)?;
+    let viewport = canvas.read(cx).viewport();
+    let travel = hub_travel(step) as f32;
+    let world_x = start.x() as f32 + HUB_GRIP_X;
+    let world_y = start.y() as f32 + HUB_GRIP_Y;
+    Some(point(
+        px(world_x * viewport.zoom + viewport.offset.x + travel * HUB_STEP_X_PX),
+        px(world_y * viewport.zoom + viewport.offset.y + travel * HUB_STEP_Y_PX),
+    ))
+}
+
+fn hub_travel(step: usize) -> usize {
+    if step <= HUB_PRESS_STEP {
+        return 0;
+    }
+    let period = HUB_TRAVEL_STEPS * 2 - 2;
+    let phase = (step - HUB_PRESS_STEP - 1) % period;
+    if phase < HUB_TRAVEL_STEPS {
+        phase + 1
+    } else {
+        period + 1 - phase
     }
 }
 
@@ -639,8 +753,19 @@ fn main() {
 mod tests {
     use super::{
         BenchMode, BudgetVerdict, DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING,
-        HUB_CONSUMERS, HUB_IDENTIFIER, build_fixture, fit_zoom, resolve_zoom,
+        HUB_CONSUMERS, HUB_IDENTIFIER, HUB_PRESS_STEP, HUB_TRAVEL_STEPS, build_fixture, fit_zoom,
+        hub_travel, resolve_zoom,
     };
+
+    #[test]
+    fn drag_hub_moves_on_every_frame_and_never_returns_to_the_start() {
+        assert_eq!(hub_travel(HUB_PRESS_STEP), 0);
+        for step in HUB_PRESS_STEP + 1..HUB_PRESS_STEP + HUB_TRAVEL_STEPS * 4 {
+            assert!((1..=HUB_TRAVEL_STEPS).contains(&hub_travel(step)));
+            assert_eq!(hub_travel(step).abs_diff(hub_travel(step - 1)), 1);
+        }
+        assert_eq!(hub_travel(HUB_PRESS_STEP + HUB_TRAVEL_STEPS), HUB_TRAVEL_STEPS);
+    }
 
     #[test]
     fn drag_hub_puts_the_hub_first_and_keeps_the_requested_edge_count() {
