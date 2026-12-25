@@ -61,10 +61,21 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 - `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it when the prompt should reference the entity by description without attaching its media.
 - `@{<entity>#anchor}` or `@{<entity>/<variant>#anchor}` does the same with the English anchor; use it in an English prompt body when the look should be described without attaching media.
-- Bare `@{<entity>}` or `@{<entity>/<variant>}` binds the primary media and expands text: in image/video prompts a Character entity compiles to the model's native slot marker followed by the visual description with no name, while text prompts and non-character entities keep the name and description.
+- Bare `@{<entity>}` or `@{<entity>/<variant>}` binds the primary media and expands text: text prompts keep the name and description of every entity, while image/video prompts follow the table below.
 - Video models that take an English prompt body (MiniMax H3/Hailuo, Gemini Omni/Veo) expand a bare reference to the slot marker (Gemini Omni/Veo show none) followed by the variant's English anchor, with no display name or `<desc>`, for every entity kind. A variant without an English anchor expands as described above, so add the anchor when `<desc>` is not in English; see `protocol/entity`.
-- In image/video prompts a bare Character reference compiles to the marker plus visual description with no name; a Character's `#name` is for text prompts and quoted dialogue only and warns outside quotes. For prompt-writing anchor phrasing, see `image-prompting` and `workflow` reference `references/methods/promptWriting.md`.
+- A Character's `#name` is for text prompts and quoted dialogue only and warns outside quotes. For prompt-writing anchor phrasing, see `image-prompting` and `workflow` reference `references/methods/promptWriting.md`.
 - `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` binds only the primary image; see `protocol/gen-node` for `<inputs>` and `protocol/canvas` for derived cards and the reference rail.
+
+Bare references in image/video prompts:
+
+| Entity kind | Text after the marker |
+| --- | --- |
+| Character, Location | `<desc>` only; the display name is left out, because a name such as "Lin Xiao's bedroom" draws a person |
+| Prop | Name and `<desc>`; `<desc>` only when the name contains a character's name or alias |
+| Style | The short cue in the `default` variant |
+| Other | Name and `<desc>` |
+
+A style image, from `@{style}` or `@{style#image}`, binds as `style-reference` when the model has that slot, otherwise as the lowest-priority `reference-image` with a note that it supplies only style. By convention a style entity keeps the one-sentence cue and the style image in `default`, and its full guidelines in the `bible` variant without media; use `@{style/bible#desc}` only to generate the style confirmation image. The procedure is in `workflow` reference `references/globalStyle.md`.
 
 ## Authoring
 

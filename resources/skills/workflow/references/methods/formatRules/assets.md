@@ -6,29 +6,21 @@ Prompt templates and slots for asset images (character sheets, scene images, pro
 
 | Item | Rule |
 |---|---|
-| Style | Start with the semantic style reference—`@{<style-id>}`, or `@{<style-id>/<variant>}` for an image-type variant—that this image needs ([style selection](#style-selection-by-image-type)); the compiler expands the style description and binds its style image when available. Never paste style text or use a canvas style node. In a file with several images, every image repeats its own semantic reference; no "same as above" |
+| Style | Start with `@{<style-id>}` ([style reference](#style-reference)). Never paste style text or use a canvas style node. In a file with several images, every image repeats the reference; no "same as above" |
 | Placeholders | `{…}` is required; omit the conditional reference line described for each template when there is no real reference |
 | References | Semantic `@{...}` references to Library entities, variants, or same-canvas nodes; never documents or sections, and never hand-write model-native markers. See `protocol/mentions`. Reference-sheet `<image-gen>` nodes use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) for the description-only reference per `asset-design` |
 | Wording | Literal visual language only; see skill `image-prompting` section "Literal visual language". Quoted dialogue is exempt |
 | Generation parameters | Model, ratio, and resolution are platform settings; choose reference mode by actual capability according to the active model schema or Inspector UI |
-| Text and annotations | Apart from actual text or patterns the story needs, write no explanatory text, watermarks, or dimension annotations |
+| Positive wording | Say what fills the frame ("the image shows only the set itself"), because a named exclusion is often drawn. Exclusions such as text, watermarks or people go only in the model's dedicated negative field, when it has one |
+| Text in the image | Only actual text or patterns the story needs, copied exactly |
 | Numbers in the image | Phone numbers, license plates, house numbers, building numbers, tracking numbers follow the story, in the same form as the asset table and script |
 | Length | One asset, one goal; about 150–300 Chinese characters in a Chinese-language project (equivalent concise length elsewhere) |
 
-### Style selection by image type
+### Style reference
 
-Style text is frozen in a Library style entity (`entities/<style-id>.xml`), one axis per line. Select the axes this image delivers; if a variant holds those lines, reference `@{<style-id>/<variant>}`; with only the default variant, use `@{<style-id>#desc}` for description text or `@{<style-id>}` when the style image should also bind. A paragraph counts as one line per sentence. Match line prefixes to the axis names in [determining the style](references/globalStyle.md) section 1, or match by content when there are no prefixes. This table selects; it is not prompt text—take style from the Library style entity, never from here.
-
-| Image type | Style axes | Basis |
-|---|---|---|
-| Character reference sheet / front portrait close-up | Medium and craft, Realism, Shape and line, Body proportions, Palette, Material and texture, Finish, Boundary | Delivers identity and inherent material color; the sheet's light is fixed by `lighting/studio-neutral`, so the film's light axis would fight it ([asset design](references/methods/assetDesign.md) 4) |
-| Scene main view | Medium and craft, Realism, Shape and line, Palette, Light and shadow, Material and texture, Space and composition, Information density, Finish, Boundary | Delivers space and base light; camera position and shot size are written in this prompt ([asset design](references/methods/assetDesign.md) 4) |
-| Prop 2×2 | Medium and craft, Realism, Shape and line, Palette, Material and texture, Finish, Boundary | Product-photography light, so no light axis ([asset design](references/methods/assetDesign.md) 4) |
-| Variant | The axes of its base type | A variant follows its asset template (section 6) |
-| Retouch | None | The four-line template already names what stays; a style reference only makes the model resample (section 6) |
-| Style confirmation image | All lines | It is the style sample itself ([determining the style](references/globalStyle.md) 8) |
-
-For an unlisted type, select axes by what the image must deliver using the Basis column; do not copy a whole row when only part applies or fall back to the whole block. When stored text has no axis names, match each line by what it describes; when one line covers more than one axis, keep the whole line rather than cutting it to a smaller axis.
+- An asset prompt starts with `@{<style-id>}`: it expands the short `default` cue and binds the style image at low priority, so identity and space references win.
+- Retouching omits the style; the four-line template already names what stays, and a style reference only makes the model resample (section 6).
+- The style confirmation image uses `@{<style-id>/bible#desc}`, because it is the sample that tests the full text ([determining the style](references/globalStyle.md) 8).
 
 ## 2. Layout (default when creating new)
 
@@ -46,40 +38,40 @@ Prefer confirmed layouts and old images that are good enough. Multiple views alw
 {style reference} Character reference sheet, the same character as {identity or species, age or growth stage, build}.
 Appearance anchors: {outline, build, head features, skin or fur, color scheme, clothing and necessary identifying objects}.
 Arranged horizontally in one frame: head close-up, front full body, right-side 90° full body, back full body.
-Identity and state consistent across views, full-body scale consistent, {applicable body structure} fully preserved, no cropping, no overlap.
-{natural static pose}, neutral expression, empty hands, {simple background and even soft lighting or flat-fill method matching the style}, no rim light.
-Preserve confirmed clothing, emblems and any necessary text or patterns; no story scene, extra characters, held props, action sequence, unrelated explanatory text, watermark or dimension annotations.
+Identity and state consistent across views, full-body scale consistent, {applicable body structure} complete from head to feet, clear space between views.
+{natural static pose}, neutral expression, both hands open and empty, {plain background and even soft lighting or flat-fill method matching the style}.
+Confirmed clothing, emblems and {necessary text or patterns} shown exactly; the image shows only this one character's reference sheet on the plain background.
 ```
 
-Replace `{style reference}` with the semantic style reference `@{<style-id>}` or its image-type variant. When there is a real reference, add one line citing its semantic `@{...}` address and stating exactly which confirmed content changes and which parts are preserved; in an `<image-gen>` prompt, use `@{<entity>#desc}` for the referenced Library asset and follow `asset-design` and `protocol/mentions`.
+Replace `{style reference}` with `@{<style-id>}`. When there is a real reference, add one line citing its semantic `@{...}` address and stating exactly which confirmed content changes and which parts are preserved; in an `<image-gen>` prompt, use `@{<entity>#desc}` for the referenced Library asset and follow `asset-design` and `protocol/mentions`.
 
 Layout constraints: close-up keeps the complete head down to around the collarbone; the three full-body views keep top of head, body, limbs, and feet without cropping; views do not occlude one another. If both blank-expression and smiling close-ups are needed, make a separate image and write "the same teeth and jaw".
 
 ## 4. Scene main view
 
 ```text
-{style reference} Scene main view: {scene name, interior or exterior, geographic or architectural type, time of day and weather}.
-Foreground: {elements entering the space}; midground: {main activity area and fixed objects}; background: {boundaries and distant structures}.
-Spatial relationships: {entrances and exits, passages, stable landmarks and necessary relative positions}, preserving {activity space required by the story}.
-Materials and visuals: {materials, color scheme, real surface marks, and lighting or flat-fill method matching the style}, one key light source, one shadow direction.
-Single-frame main view, wide 3/4 view, {observation height and direction}, clear structure; no people, human shadows, story animals, story actions or annotations.
+{style reference} Scene main view: {location type and setting: interior or exterior, geographic or architectural type, era}.
+Foreground: {elements entering the space}; midground: {central open area and fixed objects}; background: {boundaries and distant structures}.
+Spatial relationships: {entrances and exits, passages, stable landmarks and necessary relative positions}, with {open floor area and clear sightlines}.
+Materials and visuals: {materials, color scheme, real surface marks}; fixed light sources: {windows, doorways, lamps and where they sit}, one key light source, one shadow direction.
+Single-frame main view, wide 3/4 view, {observation height and direction}, clear structure; the space stands empty and still, and the image shows only the set itself.
 ```
 
-Replace `{style reference}` with the semantic style reference. When there is a real reference, add one line citing the semantic `@{<location-id>}` address to preserve layout and materials, stating which time of day, state, or viewpoint changes; follow `asset-design` and `protocol/mentions` for the `@{<entity>#desc}` convention.
+Replace `{style reference}` with `@{<style-id>}`. Write the location type instead of the entity name: a name such as "Lin Xiao's bedroom" puts a person into the picture. Time of day and weather enter only for a variant that changes them. When there is a real reference, add one line citing the semantic `@{<location-id>}` address to preserve layout and materials, stating which time of day, state, or viewpoint changes; follow `asset-design` and `protocol/mentions` for the `@{<entity>#desc}` convention.
 
 One image, one location; when a location is too wide, write "this image shows only this part of it". For a four-direction reference sheet, follow the layout the user confirmed.
 
 ## 5. Prop assets
 
 ```text
-{style reference} Prop asset, the only object is {name, form, purpose, material, color scheme, size relationships and state}.
+{style reference} Prop asset, the only object is {object category, form, functional structure, material, color scheme, size relationships and state}.
 Key structure: {functional parts, decoration, details that affect story recognition}.
 Presentation: {default 2×2: upper left front, upper right right side 90°, lower left back, lower right detail close-up; replace this item when the user has confirmed another layout}.
-Same structure and state across views, complete display, no cropping, {neutral background with soft even lighting, or flat fill matching the style}.
-No people, hands, extra objects or story background; {actual text to preserve: exact copy + typeface, weight and color, or write "surface blank, no branding"}, no unrelated annotations or watermarks.
+Same structure and state across views, the whole object visible in every full view, {neutral background with soft even lighting, or flat fill matching the style}.
+{actual text to preserve: exact copy + typeface, weight and color, or write "plain blank surface"}; the object stands alone, and the image shows only the object on the plain background.
 ```
 
-Replace `{style reference}` with the semantic style reference. When there is a real reference, add one line citing the semantic `@{<prop-id>}` address to preserve structure, stating which confirmed state changes; follow `asset-design` and `protocol/mentions` for the `@{<entity>#desc}` convention.
+Replace `{style reference}` with `@{<style-id>}`. Lead with the object category ("a brass pocket watch"), never with its owner. When there is a real reference, add one line citing the semantic `@{<prop-id>}` address to preserve structure, stating which confirmed state changes; follow `asset-design` and `protocol/mentions` for the `@{<entity>#desc}` convention.
 
 A detail close-up enlarges only structures that actually exist; the prop stands alone, without people, arms, or a holding pose.
 
@@ -110,8 +102,9 @@ Changing two or more places, or composition, identity, or shot size, goes back t
 
 Check each item before handing off, report results in the reply line by line with a basis (for example "layout: horizontal four-view present"), write "unchecked" when unsure, never write "all passed", and never paste the self-check into the prompt.
 
-- [ ] The prompt starts with the semantic style reference for its image type (`@{<style-id>}` or variant) and does not paste style text or use a canvas style node
+- [ ] The prompt starts with the short reference `@{<style-id>}` (the confirmation image with `@{<style-id>/bible#desc}`, retouching with none) and does not paste style text or use a canvas style node
 - [ ] The confirmed layout is present with every slot required by its template; the asset is one goal at about 150–300 Chinese characters in a Chinese-language project (equivalent concise length elsewhere)
-- [ ] The required exclusions for the asset type are stated, and merged story, held props, annotations, and watermarks are absent
+- [ ] Empty space, empty hands and a clean background are written as positive states; exclusions sit only in a dedicated negative field the model supports
+- [ ] `check_creative_document` ran on the entity XML (`entities/*.xml`) and on the node prompt; errors are fixed and warnings judged
 - [ ] XML source uses semantic `@{...}` for style and real references and no hand-written model-native markers; model, ratio, and resolution are set in node parameters, not the body
 - [ ] A conditional reference line names the real Library reference and states which confirmed content changes and which parts are preserved

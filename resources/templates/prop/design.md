@@ -3,7 +3,7 @@ name: Prop design
 kind: drafting
 description: 'Shape, scale, material, and marking skeleton for story-critical prop entities.'
 ---
-道具名称与用途：{名称与功能}。
+物体类别与形制：{明确物体类别、整体形制与功能结构}。
 
 造型与比例：{整体轮廓、尺寸参照}。
 主体材质：{材质、颜色、表面反光与质感}。

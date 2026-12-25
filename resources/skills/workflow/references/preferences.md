@@ -62,7 +62,7 @@ Library entities are the single source for characters, locations, props, styles,
 
 ## Prompts and generation
 
-- The style entity in the Library (`kind="style"`) is the source of art style text and any style reference image. Reference it with `@{<style-id>}` (or a variant for a selected axis subset); never copy its text into `AGENTS.md` or a canvas note. Read `references/globalStyle.md` before writing or updating the style.
+- The style entity in the Library (`kind="style"`) is the source of art style text and any style reference image. Reference it with `@{<style-id>}`, which expands its short `default` cue; never copy its text into `AGENTS.md` or a canvas note. Read `references/globalStyle.md` before writing or updating the style.
 - Assets: take them by reference; do not re-describe appearance. Generation model: per "Model and prompt rules"; TTS voice and music source: TBD, write when decided.
 - **Generate audio for video: on by default** (generate sound in the same pass when the model supports it). In prompts, still write room tone, sound events, and positive diegetic-sound wording (`Only on-location ambience and diegetic sound: ...`); do not omit the sound block just because audio is on by default. The routes for a fixed voice, narration, and external lip sync are in `references/methods/sound.md` section 1. MiniMax H3's `non_diegetic_music: N/A` syntax belongs to `references/methods/formatRules/minimaxH3.md`.
 

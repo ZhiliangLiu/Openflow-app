@@ -28,6 +28,15 @@ Give each person, place, and key object one stable ID at first appearance and re
 - Merge two names only on evidence in the text (same event, explicit naming, a reveal), and cite the section. Suspected matches stay separate and marked unknown, because a wrong merge spreads into the script, the assets, and every shot.
 - When the novel hides an identity, keep one ID and record who knows it from which episode; the public and revealed looks become variants (skill `asset-design`).
 
+**Locations in two passes.** Novels describe a room through its owner and what happens there. Copied into an asset, those names and actions make the image model draw people in an empty set.
+
+1. **Evidence pass**: collect the spatial facts with their citations: layout, entrances, fixed furniture, materials, wear, windows and lamps. Character names are fine here, because this text stays in the working notes and the asset table.
+2. **Visual rewrite pass**: write the entity `<desc>` as what a camera sees after every person has left the space. Turn ownership and action into the physical trace they leave, and drop what leaves none. Give the location a neutral spatial `name`, and keep the character-tied name as an `<alias>` so the script's wording still finds it.
+
+| Novel | Evidence note | Entity |
+|---|---|---|
+| "林晓又在窗边写了一夜的信" | 林晓的卧室；窗边书桌，常熬夜写信 `@{novel-ch003/p04}` | `name`: 东厢卧室; `<alias>`: 林晓的卧室; `<desc>`: 窗下一张旧木书桌，桌面有墨渍，烛台积着蜡泪 |
+
 ## 4. Cut episodes by unit of change
 
 A unit ends when desire, knowledge, relationship, risk, or available path has changed. One chapter may hold none, and several chapters may form one. Never divide chapters or word count evenly across episodes: length measures prose, not events.
