@@ -92,7 +92,7 @@ The Assistant has a built-in read-only tool, `check_creative_document`, that fin
 | Script (`kind: script` in the front matter) | Scene header form and numbering, `出场人物` / `Cast` that differs from `人物` / `Characters`, dialogue lines over 38 characters, `△` action lines over 80 characters, camera and post-production tags such as `[BGM]`, and likely misspellings of character or location names (one character apart), also across the project's other scripts |
 | Storyboard (`kind: storyboard` in the front matter) | Missing columns, unreadable durations, clips over the length limit, a total more than 10% off the target, `接着演` / `Continue` rows whose opening state is empty or does not match the row above, `@{...}` references that do not resolve, and scripted dialogue left out or repeated |
 | Prompt (generation node `.xml`) | Character names outside dialogue, wording that points to another clip such as `same as above`, cut times that do not increase, trigger words such as `softly` or `god rays`, and, when the Assistant supplies a limit, prompt length |
-| Entity (`entities/*.xml`) | Character names left in the text of locations, props, and styles, which would otherwise reach every prompt that references the entity |
+| Entity (`entities/*.xml`) | Character names left in the text of locations, props, and styles, which would otherwise reach every prompt that references the entity, and a base style description over 80 characters |
 
 - **Results**: Each finding gives its line and is an error or a warning. The result also lists checks that were skipped because something was missing, such as a target duration or a script.
 - **Storyboard inputs**: The script defaults to the first one the storyboard references, the target comes from a line such as `目标时长：50 秒` or `Target duration: 50 s`, and the clip limit is 15 seconds. Name another script, target, or limit in your message when these do not fit.
@@ -372,7 +372,7 @@ The preview body is selectable and scrolls inside the panel with a scrollbar; wi
 | Template Name | Kind | Path | Purpose |
 | :--- | :--- | :--- | :--- |
 | `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s face, hair, build, and posture for an entity description, in any style |
-| `Character variant state` | `Drafting` | `character/variant-state.md` | Complete visible state of a costume, age, or injury variant: clothing, hair and makeup, accessories, and marks |
+| `Character variant state` | `Drafting` | `character/variant-state.md` | Complete visible state of a costume, age, or injury variant: age and build, clothing, hair and makeup, accessories, and marks |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
 | `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured 11-column shot breakdown table for `docs/*.md`, with a scene header and each shot's clip and input mode, join, viewing task, camera, and opening and ending state |
 | `Idea bank` | `Drafting` | `doc/idea-bank.md` | List of sharp or risky ideas cut in review, with the reason and a final verdict for each |

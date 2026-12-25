@@ -1,9 +1,9 @@
 ---
 name: Character profile
 kind: drafting
-description: 'Structured realistic character face, body and personality skeleton for entity <desc>.'
+description: 'Structured character face, hair, build and posture skeleton for entity <desc>.'
 ---
-一位{年龄}岁左右、{地域外貌，如东亚面孔}的{男／女}性人物，五官比例自然。
+一位{年龄}岁左右、{地域外貌，如东亚面孔}的{男／女}性人物。
 
 脸型：{脸型}，颧骨{平缓／微高}，{其他特征}。
 眉毛：{眉形}，{浓淡}，{其他特征}。

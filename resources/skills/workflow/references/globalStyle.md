@@ -95,11 +95,8 @@ Save the final text as a global Library style entity under `entities/<style-id>.
     <media id="style-image" src="media/imports/film-style.png" />
   </variant>
   <variant id="bible" name="Art bible">
-    <desc>Medium and realism: Hand-drawn 2D cel animation, clearly stylized.
-Palette: Saturated warm amber and cream base (70%), teal accent (5%).
-Material and texture: Flat color on skin and clothing, watercolor backgrounds.
-Lighting contrast: Gentle contrast, shadows stop at mid-gray, soft edges.
-Shape and line: Closed black outlines of even weight; 6.5 heads tall.</desc>
+    <desc>Medium and realism: Hand-drawn 2D cel animation, clearly stylized, expressions twice as large as in real life.
+{the other bible lines from section 7, copied exactly, one axis per line}</desc>
   </variant>
 </entity>
 ```
