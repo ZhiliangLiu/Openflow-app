@@ -2,8 +2,9 @@ use crate::contracts::{
     Diagnostic, DiagnosticCode, FileDelta, MANIFEST_FILE_NAME, MAX_PROMPT_CHARACTERS,
     MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, NodeKey, ProjectManifest,
     RelatedLocation, STYLE_DEFAULT_MAX_CHARS, SemanticSnapshot, SemanticUpdate, Severity,
-    SourceFile, SourceLocation, StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, SymbolScope, Target, Usage,
-    UsageOrigin, is_valid_scratch_session, media_address, selector_text,
+    SourceFile, SourceLocation, StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow,
+    SymbolScope, Target, Usage, UsageOrigin, is_valid_scratch_session, media_address,
+    selector_text,
 };
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
@@ -4309,7 +4310,16 @@ const IMPLICIT_REFERENCE_PRIORITY: u32 = 2;
 const IMPLICIT_STYLE_FALLBACK_PRIORITY: u32 = 10;
 
 fn is_visual_prompt(consumer: &Consumer) -> bool {
-    matches!(consumer, Consumer::ImagePrompt | Consumer::VideoPrompt)
+    match consumer {
+        Consumer::ImagePrompt | Consumer::VideoPrompt => true,
+        Consumer::AudioPrompt(_)
+        | Consumer::TextPrompt(_)
+        | Consumer::Input(_)
+        | Consumer::ExpandedDocument
+        | Consumer::EntityDescription
+        | Consumer::Chat
+        | Consumer::Display => false,
+    }
 }
 
 fn style_aware_role(
@@ -5061,6 +5071,9 @@ fn reference_effect_with_mode(
     if let Some(selector) = selector {
         if selector_is_text(selector) {
             push_field_text(&mut effect, target, selector);
+            if selector == SelectorValue::Desc && is_visual_prompt(&consumer) {
+                effect.push_long_style_default(target);
+            }
             return effect;
         }
         if selector == SelectorValue::Output {
@@ -7246,7 +7259,12 @@ fn compile_with_prompt(
             &[],
         );
         for diagnostic in &effect.diagnostics {
-            diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
+            diagnostics.push(
+                diagnostic
+                    .clone()
+                    .with_range(usage.range.clone())
+                    .with_revision(revision.clone()),
+            );
         }
         if matches!(role, InputRole::SystemContext | InputRole::ControlPose) {
             for fragment in expand_effect_fragments(snapshot, &effect, &mut glossary) {
@@ -7312,6 +7330,7 @@ fn compile_with_prompt(
         ));
     }
     let mut expanded_names_warned: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut long_styles_reported: BTreeSet<String> = BTreeSet::new();
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, (usage, resolved)) in prompt_usages.iter().zip(prompt_resolved).enumerate() {
         if !prompt_ranges.is_empty() {
@@ -7442,7 +7461,17 @@ fn compile_with_prompt(
                 {
                     continue;
                 }
-                diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
+                if diagnostic.code() == DiagnosticCode::STYLE_DEFAULT_LONG
+                    && !long_styles_reported.insert(resolved.address().to_owned())
+                {
+                    continue;
+                }
+                diagnostics.push(
+                    diagnostic
+                        .clone()
+                        .with_range(usage.range.clone())
+                        .with_revision(revision.clone()),
+                );
             }
             parameters.extend(effect.parameters.iter().cloned());
             let effect_fragments = expand_effect_fragments(snapshot, &effect, &mut glossary);

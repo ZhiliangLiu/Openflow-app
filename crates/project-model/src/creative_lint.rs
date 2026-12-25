@@ -1812,18 +1812,27 @@ fn expanded_character_names<'a>(
     names: &'a [CharacterName],
 ) -> Vec<&'a CharacterName> {
     let mut texts = Vec::new();
+    let expands_description = match resolved.category() {
+        SymbolCategory::Entity | SymbolCategory::Variant => true,
+        SymbolCategory::Project
+        | SymbolCategory::Media
+        | SymbolCategory::Document
+        | SymbolCategory::Section
+        | SymbolCategory::GenerationNode
+        | SymbolCategory::TimeMarker => false,
+    };
     match resolved.target().selector() {
         Some(selector) => texts.extend(field_text(resolved, selector)),
-        None if matches!(
-            resolved.category(),
-            SymbolCategory::Entity | SymbolCategory::Variant
-        ) =>
-        {
-            let kind = resolved.entity_kind();
+        None if expands_description => {
             let description = resolved.description().unwrap_or_default();
-            let bound_by_image =
-                kind == Some(EntityKind::Character) && resolved.media().is_some();
-            if kind == Some(EntityKind::Prop) || (description.is_empty() && !bound_by_image) {
+            let checks_name = match resolved.entity_kind() {
+                Some(EntityKind::Prop | EntityKind::Voice | EntityKind::Other) | None => true,
+                Some(EntityKind::Location | EntityKind::Style) => description.is_empty(),
+                Some(EntityKind::Character) => {
+                    description.is_empty() && resolved.media().is_none()
+                }
+            };
+            if checks_name {
                 texts.push(resolved.display_name().to_owned());
             }
             texts.push(description.to_owned());
@@ -2246,17 +2255,24 @@ mod tests {
     <desc>墙上贴着林月和老陈的合影，周小舟的帽子挂在门后，牌子写着“苏晴”。</desc>
   </variant>
 </entity>"#;
-        let snapshot = update_snapshot(
-            Some(&fixture_snapshot()),
-            SemanticUpdate::new().with_file(parse_source(
-                SourceFile::new(
-                    "entities/room.xml".to_owned(),
-                    "rev-1".to_owned(),
-                    Arc::from(room.as_bytes()),
-                ),
-                None,
-            )),
-        );
+        let cat = r#"<entity id="cat" kind="other" name="林月的猫">
+  <variant id="default" name="默认">
+    <desc>橘色短毛猫。</desc>
+  </variant>
+</entity>"#;
+        let update = [("entities/room.xml", room), ("entities/cat.xml", cat)]
+            .into_iter()
+            .fold(SemanticUpdate::new(), |update, (path, source)| {
+                update.with_file(parse_source(
+                    SourceFile::new(
+                        path.to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(source.as_bytes()),
+                    ),
+                    None,
+                ))
+            });
+        let snapshot = update_snapshot(Some(&fixture_snapshot()), update);
         let name = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
         let prompt = "周小舟推门。\n“周小舟，走。”\n@{room}\n“@{room#desc}”";
         let report = lint_prompt_with_scripts(
@@ -2283,6 +2299,9 @@ mod tests {
         }));
         let without_scripts = lint_prompt(prompt, Some(&snapshot), &PromptLintOptions::default());
         assert_eq!(located(&without_scripts), [(3, name), (3, name)]);
+        let named = lint_prompt("@{cat}", Some(&snapshot), &PromptLintOptions::default());
+        assert_eq!(located(&named), [(1, name)]);
+        assert!(named.findings[0].message.contains("entities/cat.xml"));
     }
 
     #[test]

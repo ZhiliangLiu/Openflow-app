@@ -4,8 +4,8 @@ use project_model::{
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
     ModelSchema, NodeState, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
-    STYLE_DEFAULT_MAX_CHARS, SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile, compile_for_preview,
-    compile_prompt_for_preview, complete,
+    STYLE_DEFAULT_MAX_CHARS, SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile,
+    compile_for_preview, compile_prompt_for_preview, complete,
     definition, hover, parse_source, parse_source_in_scope, plan_reference_repair, plan_rename, plan_run,
     reference_effect, resolve, update_snapshot,
 };
@@ -1550,16 +1550,26 @@ fn long_default_style_descriptions_are_reported_once() {
             .cloned()
             .collect::<Vec<_>>()
     };
-    for prompt in ["@{long}", "@{long/default} 与 @{long}"] {
+    for prompt in [
+        "@{long}",
+        "@{long/default} 与 @{long}",
+        "@{long#desc}",
+        "@{long/default#desc}",
+        "@{long#desc} 与 @{long}",
+    ] {
         let found = findings(prompt);
         assert_eq!(found.len(), 1, "{prompt}");
         assert_eq!(found[0].severity(), Severity::Info);
         assert_eq!(found[0].field(), Some("long"));
         assert_eq!(found[0].value(), Some("81"));
         assert_eq!(found[0].range().start, 0);
+        assert_eq!(found[0].revision(), "rev-1");
         assert_eq!(found[0].related()[0].path(), Some("entities/long.xml"));
+        assert_eq!(found[0].related()[0].revision(), "rev-1");
     }
-    assert!(findings("@{limit}").is_empty());
+    for prompt in ["@{limit}", "@{limit#desc}", "@{long#name}"] {
+        assert!(findings(prompt).is_empty(), "{prompt}");
+    }
 }
 
 #[test]

@@ -346,6 +346,11 @@ impl Diagnostic {
         self
     }
 
+    pub(crate) fn with_revision(mut self, revision: impl Into<String>) -> Self {
+        self.revision = revision.into();
+        self
+    }
+
     pub fn code(&self) -> DiagnosticCode {
         self.code
     }
