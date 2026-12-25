@@ -8,6 +8,7 @@ const ROW_GAP: f64 = 96.0;
 const GROUP_GAP: f64 = 192.0;
 const STACK_GAP: f64 = 32.0;
 const COLUMN_GAP: f64 = 96.0;
+const ROW_STACK_LIMIT: usize = 6;
 const COLUMN_CARD_LIMIT: usize = 8;
 const COLUMN_ROW_DRIFT: usize = 3;
 const UNCONNECTED_MIN_WIDTH: f64 = 1600.0;
@@ -186,9 +187,11 @@ pub(crate) fn place_in_zones(
     }
     for (&(_, row), stack) in &mut row_stacks {
         stack.sort_by_key(|card| link_ranks[*card]);
-        let height = stack.iter().map(|card| cards[*card].height).sum::<f64>()
-            + STACK_GAP * stack.len().saturating_sub(1) as f64;
-        row_heights[row] = row_heights[row].max(height);
+        for column in stack.chunks(ROW_STACK_LIMIT) {
+            let height = column.iter().map(|card| cards[*card].height).sum::<f64>()
+                + STACK_GAP * column.len().saturating_sub(1) as f64;
+            row_heights[row] = row_heights[row].max(height);
+        }
     }
     let row_tops = row_tops(&row_heights, &video_groups(film, &targets, &video_rows, &zones));
 
@@ -221,13 +224,15 @@ pub(crate) fn place_in_zones(
         lane.sort_by_key(|(row, _)| *row);
         image_columns.extend(in_columns(lane.as_slice()));
     }
-    let mut row_columns: BTreeMap<usize, Column> = BTreeMap::new();
+    let mut row_columns: BTreeMap<(usize, usize), Column> = BTreeMap::new();
     for ((depth, row), stack) in row_stacks {
-        let column = row_columns.entry(depth).or_default();
-        let mut top = row_tops[row];
-        for card in stack {
-            column.push((card, top));
-            top += cards[card].height + STACK_GAP;
+        for (wrap, wrapped) in stack.chunks(ROW_STACK_LIMIT).enumerate() {
+            let column = row_columns.entry((depth, wrap)).or_default();
+            let mut top = row_tops[row];
+            for &card in wrapped {
+                column.push((card, top));
+                top += cards[card].height + STACK_GAP;
+            }
         }
     }
     image_columns.extend(row_columns.into_values().rev());

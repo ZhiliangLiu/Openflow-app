@@ -341,6 +341,27 @@ fn adding_one_image_to_a_shot_moves_only_that_row_and_the_cards_below() {
 }
 
 #[test]
+fn a_row_with_many_images_wraps_them_into_a_column_to_the_left() {
+    let names: Vec<String> = (1..=8).map(|index| format!("take-{index}")).collect();
+    let mut cards = vec![("shot-1", VIDEO), ("shot-2", VIDEO)];
+    cards.extend(names.iter().map(|name| (name.as_str(), IMAGE)));
+    let lines = names
+        .iter()
+        .map(|name| link(name, "shot-1", ProjectionPurpose::StructuralInput))
+        .collect();
+    let rectangles = Board::in_a_row(&cards, lines).arrange_all();
+    assert_no_overlaps(&rectangles, "wrapped images");
+    assert_eq!(rectangles["take-1"].left, rectangles["take-6"].left);
+    assert_eq!(rectangles["take-7"].top, rectangles["shot-1"].top);
+    assert_eq!(rectangles["take-7"].left, rectangles["take-8"].left);
+    assert_eq!(rectangles["take-7"].right() + 96.0, rectangles["take-1"].left);
+    assert_eq!(
+        rectangles["shot-2"].top,
+        rectangles["take-6"].bottom() + 192.0
+    );
+}
+
+#[test]
 fn document_order_does_not_change_the_arrangement() {
     let mut random = SplitMix(0x0dd);
     for case in 0..100 {

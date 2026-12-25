@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::document::{Point, Size};
 
@@ -16,12 +16,16 @@ impl<Id> FilmShot<Id> {
         Self {
             id,
             position,
-            width: size.map_or(DEFAULT_GENERATION_CARD_WIDTH, |size| size.width()),
+            width: size
+                .map(|size| f64::from(size.width() as f32))
+                .filter(|width| width.is_finite() && *width > 0.0)
+                .unwrap_or(DEFAULT_GENERATION_CARD_WIDTH),
         }
     }
 
     fn shares_column_with(&self, anchor: &Self) -> bool {
-        let overlap = (anchor.position.x() + anchor.width - self.position.x()).min(self.width);
+        let offset = self.position.x() - anchor.position.x();
+        let overlap = (anchor.width - offset).min(self.width);
         overlap * 2.0 >= anchor.width.min(self.width)
     }
 }
@@ -88,25 +92,26 @@ fn follow_sequence(count: usize, links: &[(usize, usize)]) -> Vec<usize> {
         }
     }
     let mut remaining: BTreeSet<usize> = (0..count).collect();
-    let mut preferred: VecDeque<usize> = VecDeque::new();
+    let mut follow_rank = vec![usize::MAX; count];
+    let mut ready: BTreeSet<(usize, usize)> = (0..count)
+        .filter(|shot| waiting_for[*shot] == 0)
+        .map(|shot| (usize::MAX, shot))
+        .collect();
     let mut ordered = Vec::with_capacity(count);
     while let Some(&first) = remaining.first() {
-        let chosen = preferred
-            .iter()
-            .chain(remaining.iter())
-            .copied()
-            .find(|shot| waiting_for[*shot] == 0)
-            .unwrap_or(first);
+        let chosen = ready.pop_first().map_or(first, |(_, shot)| shot);
         remaining.remove(&chosen);
-        preferred.retain(|shot| *shot != chosen);
         ordered.push(chosen);
-        for &successor in successors[chosen].iter().rev() {
+        for &successor in &successors[chosen] {
             if !remaining.contains(&successor) {
                 continue;
             }
+            if follow_rank[successor] == usize::MAX {
+                follow_rank[successor] = remaining.len();
+            }
             waiting_for[successor] -= 1;
-            if !preferred.contains(&successor) {
-                preferred.push_front(successor);
+            if waiting_for[successor] == 0 {
+                ready.insert((follow_rank[successor], successor));
             }
         }
     }

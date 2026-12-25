@@ -26,7 +26,7 @@ use crate::canvas::CanvasInsets;
 use crate::canvas::inline_prompt::{CanvasInlinePromptPanel, InlinePromptEvent};
 use crate::canvas::nodes::semantic::{
     ProjectionPurpose, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
-    SemanticInspectorTarget, media_preview_path,
+    SemanticGenerationCategory, SemanticInspectorTarget, media_preview_path,
 };
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
@@ -4765,16 +4765,7 @@ impl WorkspaceShell {
         self.sync_canvas_insets(cx);
     }
 
-    fn canvas_ordered_shot_symbols(
-        &self,
-        cx: &App,
-        snapshot: &app::SemanticSnapshot,
-    ) -> Vec<app::SymbolId> {
-        let is_video_shot = |symbol: &app::SymbolId| {
-            snapshot.resolve_row(symbol.as_str()).is_some_and(|row| {
-                row.generation_kind() == Some(project_model::GenerationKind::Video)
-            })
-        };
+    fn canvas_ordered_shot_symbols(&self, cx: &App) -> Vec<app::SymbolId> {
         let mut ordered = Vec::new();
         if let Some(canvas) = &self.semantic_canvas {
             let panel = canvas.read(cx);
@@ -4787,7 +4778,7 @@ impl WorkspaceShell {
                 let Ok(symbol) = app::SymbolId::parse(address) else {
                     continue;
                 };
-                if is_video_shot(&symbol) {
+                if card.generation() == Some(SemanticGenerationCategory::Video) {
                     let size = card.size().and_then(|size| {
                         app::Size::new(f64::from(size.width), f64::from(size.height)).ok()
                     });
@@ -5013,7 +5004,7 @@ impl WorkspaceShell {
             return;
         };
         self.assemble_film_snapshot_version = Some(snapshot.version());
-        let ordered = self.canvas_ordered_shot_symbols(cx, &snapshot);
+        let ordered = self.canvas_ordered_shot_symbols(cx);
         let canvas = self
             .semantic_canvas
             .as_ref()
