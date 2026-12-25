@@ -24,8 +24,8 @@ If the geometry differs on a platform, whole-graph arrangement there may overlap
 
 ## Related
 
-- [canvas module specification](../docs/architecture/modules/canvas.md#open-questions)
-- [canvas work order](../docs/migration/tasks/canvas.md)
-- [remediation work order CV-7](../docs/migration/tasks/remediation.md#cv-7)
-- [layout implementation](../crates/canvas/src/layout.rs)
-- [layout tests](../crates/canvas/tests/integration/layout.rs)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#open-questions)
+- [canvas work order](../../docs/migration/tasks/canvas.md)
+- [remediation work order CV-7](../../docs/migration/tasks/remediation.md#cv-7)
+- [layout implementation](../../crates/canvas/src/layout.rs)
+- [layout tests](../../crates/canvas/tests/integration/layout.rs)

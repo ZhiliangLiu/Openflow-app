@@ -73,23 +73,23 @@ The pinned version, types and fields are validated by the [canvas protocol](proj
 
 ### Arrangement
 
-- Whole-canvas and smart selection arrangement place cards in four fixed zones from left to right: references, images, videos, audio. Unconnected cards go below them. A zone without cards takes no width. The lines are the projected edges that the caller passes in; only lines between arranged cards count. The zones start 160 px apart, and every sort ends with the node ID, so document order never changes the result.
+- Whole-canvas and smart selection arrangement place cards in four fixed zones from left to right: references, images, videos, audio. Unconnected cards go below them. A zone without cards takes no width. The lines are the projected edges that the caller passes in; only lines between arranged cards count. The caller also passes the links from the entities of the derived reference rail to the cards that use them, and a card with only such links still counts as connected. The zones are 160 px apart, and every sort ends with the node ID, so document order never changes the result.
 
   | Zone | Cards | Placement |
   |---|---|---|
   | References | Connected entities, documents, notes and other roles | Sorted by role, median row of the videos that use the card, natural title. The top aims at that row; cards stack downward 96 px apart. |
-  | Images | Connected image generation cards, imported images and imported videos | An image that one video uses sits in the row of that video: first frame, last frame, reference, prompt, then natural title, 32 px apart. An image that several videos use sits in a sub-column at the left of the zone, at the median row. The source of another image moves one sub-column to the left. |
+  | Images | Connected image generation cards, imported images and imported videos | An image that one video uses sits in the row of that video: first frame, last frame, reference, prompt, then natural title, 32 px apart. After 6 images the row continues in another sub-column to the left. An image that several videos use sits in a sub-column at the left of the zone, at the median row. The source of another image moves one sub-column to the left. An image linked only to a rail entity is placed like a shared image, at the median row of the videos that use the entity directly or through another card; when no video uses it, the image goes to a row below the videos. |
   | Videos | Every video generation card, connected or not | One column in film order. A row is as high as the video or its own image stack. Rows are 96 px apart, or 192 px when no sequence or image links the two videos. |
   | Audio | Connected audio generation cards and imported audio | At the row of its video, stacked 32 px apart. |
   | Below | Every other card | Grouped by role, natural title; each role starts a new line. The line width is the width of the zones, at least 1600 px. |
 
 - A bridge image between two videos belongs to the row of the later video, because the row comes from the videos a card feeds; only a card that feeds none takes the row of a video that feeds it. Connected cards without any video get rows of their own below the videos.
-- A reference or shared image sub-column holds at most 8 cards, and a card more than 3 rows above the lowest card of its sub-column starts a new one. These limits are constants, so adding an image to a video moves only cards in that row and below. `stack_in_columns` holds this rule, and `ui` uses it for the derived reference rail.
+- A reference or shared image sub-column holds at most 8 cards, and a card more than 3 rows above the lowest card of its sub-column starts a new one. These limits are constants, so adding an image to a video moves only cards in that row and below, unless the image is the first to need a new or wider sub-column, which shifts the sub-columns to its left. `stack_in_columns` holds this rule, and `ui` uses it for the derived reference rail.
 - The result is anchored at the current top-left of the videos, or of all arranged cards when there is no video.
-- `film_order` is the only place that turns card positions into the order of the film. `app` (prompt help, seams, film assembly), `ui` and the arrangement all call it. It sorts by x, groups cards whose x range overlaps the leftmost card of the group by at least half of the narrower width, reads each group top to bottom and then follows the `Sequence` lines. The width is the stored one, or `DEFAULT_GENERATION_CARD_WIDTH`.
+- `film_order` is the only place that turns card positions into the order of the film. `app` (prompt help, seams, film assembly), `ui` and the arrangement all call it. It sorts by x, groups cards whose x range overlaps the leftmost card of the group by at least half of the narrower width, reads each group top to bottom and then follows the `Sequence` lines. The width is the stored one rounded to single precision, which is what `ui` holds, or `DEFAULT_GENERATION_CARD_WIDTH`.
 - Arranging the whole canvas or a smart selection keeps the film order of the whole canvas. When no simple placement of a selection keeps it, the arrangement has no positions and `film_order_conflict()` returns true; `ui` shows a notice that offers arranging the whole canvas.
 - Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. A selection of only video generation cards follows the film order instead, and grid mode then fills column by column. These modes never refuse. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are absolute. Fewer than two selection roots means no change.
-- `measured` must cover every node that takes part in the arrangement: all nodes for whole-graph arrangement and every selected node for selection arrangement. When a required size is missing, return `MissingDimensions`.
+- `measured` must cover every node that takes part in the arrangement: all nodes for whole-graph arrangement and every selected node for selection arrangement. When a required size is missing, return `MissingDimensions`. A layout entry whose card no longer exists has no size, so `ui` leaves such entries out of the document it arranges.
 - Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. A layout command records one structural history item. Fit view in a semantic project updates the viewport in local state.
 
 ### Clipboard
@@ -266,6 +266,7 @@ pub enum ArrangeScope {
 pub struct ArrangementInput { }
 impl ArrangementInput {
     pub fn with_node_hints(self, hints: &[(NodeId, NodeLayoutHint)]) -> Self;
+    pub fn with_reference_links(self, reference_links: Vec<(NodeId, NodeId)>) -> Self;
     pub fn with_snap_grid(self, grid: Option<f64>) -> Self;
     pub fn compute(self) -> Result<Arrangement, CanvasError>;
 }

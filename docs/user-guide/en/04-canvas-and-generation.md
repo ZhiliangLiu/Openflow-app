@@ -43,13 +43,13 @@ Three entry points run the same arrangement engine:
 | Zone | What it holds | How it is ordered |
 | :--- | :--- | :--- |
 | References | The [reference rail](#reference-rail) with the characters, locations, props, styles, voices and other entities the canvas uses | By type, then next to the shots that use them, then by name |
-| Images | Generated images, imported images, and imported videos used as input | An image used by one shot sits in the row of that shot: first frame, last frame, reference, prompt, then by name. An image used by several shots sits at the left of the zone, near the middle one of those shots. An image made from another image stands to the right of its source. |
+| Images | Generated images, imported images, and imported videos used as input | An image used by one shot sits in the row of that shot: first frame, last frame, reference, prompt, then by name. After six images, the row continues in another column to the left. An image used by several shots sits at the left of the zone, near the middle one of those shots. An image linked only to an entity in the reference rail is placed the same way, next to the shots that use that entity; if no shot uses it, the image goes below the shots. An image made from another image stands to the right of its source. |
 | Videos | All video generation cards | One column from top to bottom in [shot order](07-creative-studio-workflows.md#shots-and-order), with a larger gap between groups of shots that no `Sequence` link or bridging image connects |
 | Audio | Generated and imported audio | In the row of its shot; several cards stack |
 
 An image that takes the end of one shot and starts the next shot sits in the row of the next shot. When you add an image to a shot and arrange again, the rows above that shot stay where they are.
 
-Cards without a link to another card on the canvas, notes included, go below the zones. Each type starts a new line and is sorted by name. Names sort numbers by value, so `Shot 2` comes before `Shot 10`. An image linked only to an entity in the reference rail also counts as a card without a link.
+Cards without any link, notes included, go below the zones. Each type starts a new line and is sorted by name. Names sort numbers by value, so `Shot 2` comes before `Shot 10`.
 
 The videos keep their current top-left corner; without videos, the arranged cards keep theirs. The size of the window does not matter, and `Snap to grid` applies when it is on. Arranging a selection uses the same zones for the selected cards only.
 
