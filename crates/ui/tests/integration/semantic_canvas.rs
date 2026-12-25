@@ -387,11 +387,14 @@ fn reference_rail_groups_by_type_and_lines_up_with_the_cards_that_use_it() {
             &runtime,
             &format!("entities/{id}.xml"),
             &format!(
-                "<entity id=\"{id}\" kind=\"{entity_type}\" name=\"{id}\">\n  <summary>{id}</summary>\n  <variant id=\"default\" name=\"base\">\n    <desc>{id}</desc>\n  </variant>\n</entity>\n"
+                "<entity id=\"{id}\" kind=\"{entity_type}\" name=\"{id}\">\n  <summary>{id}</summary>\n  <variant id=\"default\" name=\"base\">\n    <desc>{id}</desc>\n  </variant>\n  <variant id=\"armor\" name=\"armor\">\n    <desc>{id}</desc>\n  </variant>\n</entity>\n"
             ),
         );
     }
-    for (id, prompt) in [("top", "@{inn}"), ("bottom", "@{cook10} @{cook2}")] {
+    for (id, prompt) in [
+        ("top", "@{inn} @{cook2/armor}"),
+        ("bottom", "@{cook10} @{cook2}"),
+    ] {
         write(
             &handle,
             &runtime,
@@ -415,9 +418,10 @@ fn reference_rail_groups_by_type_and_lines_up_with_the_cards_that_use_it() {
     assert_eq!(
         rail,
         [
-            ("rail:cook2", -20.0, 320.0),
-            ("rail:cook10", -20.0, 696.0),
-            ("rail:inn", -20.0, 1072.0),
+            ("rail:cook2~armor", -20.0, 0.0),
+            ("rail:cook2", -20.0, 376.0),
+            ("rail:cook10", -20.0, 752.0),
+            ("rail:inn", -20.0, 1128.0),
         ]
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
