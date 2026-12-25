@@ -341,6 +341,38 @@ fn adding_one_image_to_a_shot_moves_only_that_row_and_the_cards_below() {
 }
 
 #[test]
+fn an_image_linked_only_to_a_rail_entity_sits_beside_the_shots_that_use_the_entity() {
+    let mut board = Board::in_a_row(
+        &[
+            ("shot-1", VIDEO),
+            ("shot-2", VIDEO),
+            ("shot-3", VIDEO),
+            ("key-2", IMAGE),
+            ("portrait", IMAGE),
+            ("prop", IMAGE),
+            ("spare", IMAGE),
+        ],
+        vec![link("key-2", "shot-2", ProjectionPurpose::FirstFrame)],
+    );
+    board.reference_links = [
+        ("rail:hero", "portrait"),
+        ("rail:hero", "shot-1"),
+        ("rail:hero", "key-2"),
+        ("rail:hero", "shot-3"),
+        ("rail:lamp", "prop"),
+    ]
+    .map(|(reference, user)| (id(reference), id(user)))
+    .to_vec();
+    let rectangles = board.arrange_all();
+    assert_no_overlaps(&rectangles, "rail images");
+    assert_eq!(rectangles["portrait"].top, rectangles["shot-2"].top);
+    assert!(rectangles["portrait"].right() < rectangles["key-2"].left);
+    assert_eq!(rectangles["prop"].left, rectangles["key-2"].left);
+    assert!(rectangles["prop"].top > rectangles["shot-3"].bottom());
+    assert!(rectangles["spare"].top > rectangles["prop"].bottom());
+}
+
+#[test]
 fn a_row_with_many_images_wraps_them_into_a_column_to_the_left() {
     let names: Vec<String> = (1..=8).map(|index| format!("take-{index}")).collect();
     let mut cards = vec![("shot-1", VIDEO), ("shot-2", VIDEO)];
@@ -373,6 +405,7 @@ fn document_order_does_not_change_the_arrangement() {
             document: CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap(),
             hints: board.hints.iter().rev().cloned().collect(),
             lines: board.lines.iter().rev().cloned().collect(),
+            reference_links: board.reference_links.iter().rev().cloned().collect(),
         };
         assert_eq!(board.arrange_all(), reversed.arrange_all(), "case {case}");
     }
@@ -472,7 +505,7 @@ fn random_boards_keep_disjoint_zones_and_one_video_column() {
         for (node, hint) in &board.hints {
             let linked = board.lines.iter().any(|line| {
                 line.source() != line.target() && (line.source() == node || line.target() == node)
-            });
+            }) || board.reference_links.iter().any(|(_, user)| user == node);
             let zone = match hint.role() {
                 SemanticNodeRole::GenerationVideo => 2,
                 _ if !linked => continue,

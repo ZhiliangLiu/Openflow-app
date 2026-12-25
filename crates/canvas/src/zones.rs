@@ -115,6 +115,7 @@ pub fn stack_in_columns(cards: &[RowCard], gap: f64) -> Vec<Vec<(usize, f64)>> {
 pub(crate) fn place_in_zones(
     cards: &[ZoneCard<'_>],
     links: &[ZoneLink],
+    reference_users: &[Vec<usize>],
     film: &[usize],
 ) -> Vec<(f64, f64)> {
     let count = cards.len();
@@ -135,15 +136,46 @@ pub(crate) fn place_in_zones(
     for (row, &video) in film.iter().enumerate() {
         video_rows[video] = Some(row);
     }
+    let has_direct_link = |card: usize| !targets[card].is_empty() || !sources[card].is_empty();
+    let mut rows_by_reference: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for users in reference_users {
+        let mut shot_rows = BTreeSet::new();
+        for &user in users {
+            match video_rows[user] {
+                Some(row) => {
+                    shot_rows.insert(row);
+                }
+                None => shot_rows.extend(reached_rows(user, &targets, &video_rows, |_| true)),
+            }
+        }
+        let linked_only_here =
+            |user: &&usize| video_rows[**user].is_none() && !has_direct_link(**user);
+        for &user in users.iter().filter(linked_only_here) {
+            rows_by_reference
+                .entry(user)
+                .or_default()
+                .extend(shot_rows.iter().copied());
+        }
+    }
     let mut zones: Vec<Zone> = (0..count)
         .map(|card| {
-            let linked = !targets[card].is_empty() || !sources[card].is_empty();
+            let linked = has_direct_link(card) || rows_by_reference.contains_key(&card);
             zone_for(cards[card].role, linked)
         })
         .collect();
     let mut rows = video_rows.clone();
+    let mut first_free_row = film.len();
     for card in 0..count {
         if matches!(zones[card], Zone::Video | Zone::Unconnected) {
+            continue;
+        }
+        if let Some(shot_rows) = rows_by_reference.get(&card) {
+            rows[card] = median_row(shot_rows).or(Some(film.len()));
+            if shot_rows.is_empty() {
+                first_free_row = film.len() + 1;
+            } else if let Zone::Image { shared } = &mut zones[card] {
+                *shared = true;
+            }
             continue;
         }
         let mut users = reached_rows(card, &targets, &video_rows, |_| true);
@@ -153,9 +185,16 @@ pub(crate) fn place_in_zones(
         if users.is_empty() {
             users = reached_rows(card, &sources, &video_rows, |_| true);
         }
-        rows[card] = users.iter().nth(users.len().saturating_sub(1) / 2).copied();
+        rows[card] = median_row(&users);
     }
-    let row_count = fill_missing_rows(&mut rows, &zones, &targets, &sources, &by_title, film.len());
+    let row_count = fill_missing_rows(
+        &mut rows,
+        &zones,
+        &targets,
+        &sources,
+        &by_title,
+        first_free_row,
+    );
 
     let depths = image_depths(&zones, &targets);
     let mut row_stacks: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
@@ -319,6 +358,10 @@ fn zone_for(role: SemanticNodeRole, linked: bool) -> Zone {
     }
 }
 
+fn median_row(rows: &BTreeSet<usize>) -> Option<usize> {
+    rows.iter().nth(rows.len().saturating_sub(1) / 2).copied()
+}
+
 fn reached_rows(
     start: usize,
     neighbors: &[BTreeSet<usize>],
@@ -346,7 +389,7 @@ fn fill_missing_rows(
     targets: &[BTreeSet<usize>],
     sources: &[BTreeSet<usize>],
     by_title: &[usize],
-    film_length: usize,
+    first_free_row: usize,
 ) -> usize {
     loop {
         let settled: Vec<(usize, usize)> = (0..rows.len())
@@ -367,7 +410,7 @@ fn fill_missing_rows(
             rows[card] = Some(row);
         }
     }
-    let mut row_count = film_length;
+    let mut row_count = first_free_row;
     for &start in by_title {
         if rows[start].is_some() || zones[start] == Zone::Unconnected {
             continue;

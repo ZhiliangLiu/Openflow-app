@@ -6283,6 +6283,16 @@ impl SemanticCanvasPanel {
                 )
             })
             .collect::<Vec<_>>();
+        let reference_links = projection
+            .lines()
+            .iter()
+            .filter(|line| {
+                projection
+                    .card(line.source())
+                    .is_some_and(SemanticCard::derived)
+            })
+            .map(|line| (line.source().clone(), line.target().clone()))
+            .collect::<Vec<_>>();
         let hints = stored_cards
             .iter()
             .map(|card| {
@@ -6298,6 +6308,7 @@ impl SemanticCanvasPanel {
             .map(|input| {
                 input
                     .with_node_hints(&hints)
+                    .with_reference_links(reference_links)
                     .with_snap_grid(self.snap_to_grid.then_some(8.0))
             })
             .and_then(|input| input.compute())

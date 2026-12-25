@@ -70,6 +70,7 @@ pub struct Board {
     pub document: CanvasDocument,
     pub hints: Vec<(NodeId, NodeLayoutHint)>,
     pub lines: Vec<ProjectionLine>,
+    pub reference_links: Vec<(NodeId, NodeId)>,
 }
 
 impl Board {
@@ -94,6 +95,7 @@ impl Board {
             document: CanvasDocument::parse(&serde_json::to_vec(&document).unwrap()).unwrap(),
             hints,
             lines,
+            reference_links: Vec::new(),
         }
     }
 
@@ -131,6 +133,7 @@ impl Board {
             .arrangement_input(scope, &measured, &self.lines)
             .unwrap()
             .with_node_hints(&self.hints)
+            .with_reference_links(self.reference_links.clone())
             .with_snap_grid(snap)
             .compute()
             .unwrap()
@@ -245,5 +248,12 @@ pub fn random_board(random: &mut SplitMix) -> Board {
             )
         })
         .collect();
-    Board::new(cards, lines)
+    let mut board = Board::new(cards, lines);
+    board.reference_links = (0..random.below(count))
+        .map(|_| {
+            let reference = id(&format!("rail:{}", random.below(3)));
+            (reference, id(&names[random.below(count)]))
+        })
+        .collect();
+    board
 }

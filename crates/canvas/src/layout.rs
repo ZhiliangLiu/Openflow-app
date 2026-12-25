@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use crate::document::{CanvasDocument, CanvasNode, CanvasNodeData, MediaNodeKind, NodeId, Point, Size};
@@ -136,6 +136,7 @@ struct LayoutInput {
     nodes: Vec<LayoutNode>,
     index: HashMap<String, usize>,
     edges: Vec<LayoutEdge>,
+    reference_links: Vec<(NodeId, NodeId)>,
     measured: HashMap<NodeId, Size>,
     roots: Vec<NodeId>,
     hints: HashMap<NodeId, NodeLayoutHint>,
@@ -167,6 +168,11 @@ impl ArrangementInput {
             index.insert(id.clone(), hint.clone());
         }
         self.input.hints = index;
+        self
+    }
+
+    pub fn with_reference_links(mut self, reference_links: Vec<(NodeId, NodeId)>) -> Self {
+        self.input.reference_links = reference_links;
         self
     }
 
@@ -278,6 +284,7 @@ impl CanvasDocument {
             nodes,
             index,
             edges,
+            reference_links: Vec::new(),
             measured: sizes,
             roots,
             hints: HashMap::new(),
@@ -443,11 +450,19 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             })
         })
         .collect();
+    let mut reference_users: BTreeMap<&NodeId, Vec<usize>> = BTreeMap::new();
+    for (reference, user) in &input.reference_links {
+        if let Some(&user) = index.get(user) {
+            reference_users.entry(reference).or_default().push(user);
+        }
+    }
+    let reference_users: Vec<Vec<usize>> = reference_users.into_values().collect();
     let film: Vec<usize> = canvas_film_order(input, &HashMap::new())
         .into_iter()
         .filter_map(|id| index.get(id).copied())
         .collect();
-    place_keeping_film_order(input, &place_in_zones(&cards, &links, &film), &film)
+    let local = place_in_zones(&cards, &links, &reference_users, &film);
+    place_keeping_film_order(input, &local, &film)
 }
 
 fn node_role(input: &LayoutInput, node: &LayoutNode) -> SemanticNodeRole {
