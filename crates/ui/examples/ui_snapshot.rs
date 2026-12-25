@@ -138,6 +138,9 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
   ]
 }
 "#;
+const SPINE_SHARED_CHARACTER_CARD: &str = "semantic-card-rail:hero";
+const SPINE_FIRST_SHOT_CARD: &str = "semantic-card-shot-01";
+const SPINE_THIRD_SHOT_CARD: &str = "semantic-card-shot-03";
 const SPINE_SAMPLE_DIRECTORY: &str = "openflow-spine-sample";
 const ASSISTANT_REFERENCES_LONG_ENTITY: &str = r#"<entity id="rainy-night-inn-keeper" kind="character" name="雨夜客栈老板娘年轻时的秘密手稿与旧照收藏档案">
   <summary>雨夜客栈的旧日记录</summary>
@@ -789,6 +792,34 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     RouteSpec {
         route: Route::Workspace,
         slug: "canvas-arrange-spine",
+        aliases: &[],
+        fixture: FixtureState::CanvasArrangeSpine,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "canvas-arrange-spine-hover",
+        aliases: &[],
+        fixture: FixtureState::CanvasArrangeSpine,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "canvas-arrange-spine-selected",
+        aliases: &[],
+        fixture: FixtureState::CanvasArrangeSpine,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "canvas-arrange-spine-far",
+        aliases: &[],
+        fixture: FixtureState::CanvasArrangeSpine,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "canvas-arrange-spine-refused",
         aliases: &[],
         fixture: FixtureState::CanvasArrangeSpine,
         window_height: None,
@@ -2833,6 +2864,108 @@ fn arrange_spine_snapshot_canvas(
     Ok(())
 }
 
+fn prepare_spine_snapshot_state(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    environment: &CaptureEnvironment<'_>,
+    slug: &str,
+    cx: &mut HeadlessAppContext,
+) -> Result<(f32, f32), String> {
+    if slug == "canvas-arrange-spine-refused" {
+        click_spine_card(window_handle, SPINE_FIRST_SHOT_CARD, Modifiers::default(), cx)?;
+        click_spine_card(window_handle, SPINE_THIRD_SHOT_CARD, Modifiers::shift(), cx)?;
+        cx.update_window(window_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("semantic-canvas-arrange", cx);
+            window.render_frame(cx);
+        })
+        .map_err(|error| format!("window unavailable while arranging two shots: {error}"))?;
+        return Ok(POINTER_AWAY);
+    }
+    arrange_spine_snapshot_canvas(window_handle, environment, cx)?;
+    match slug {
+        "canvas-arrange-spine-hover" => {
+            let pointer = spine_card_header(window_handle, SPINE_SHARED_CHARACTER_CARD, cx)?;
+            pump_frames(window_handle, POST_SETTLE_FRAMES, Some(pointer), cx)?;
+            settle(cx, ROUTE_SETTLE_DELAY);
+            Ok(pointer)
+        }
+        "canvas-arrange-spine-selected" => {
+            click_spine_card(
+                window_handle,
+                SPINE_SHARED_CHARACTER_CARD,
+                Modifiers::default(),
+                cx,
+            )?;
+            cx.update(|cx| {
+                if let Some(workspace) = shell.read(cx).workspace().cloned() {
+                    workspace.update(cx, |workspace, cx| workspace.close_inspector(cx));
+                }
+            });
+            settle(cx, ROUTE_SETTLE_DELAY);
+            Ok(POINTER_AWAY)
+        }
+        _ => Ok(POINTER_AWAY),
+    }
+}
+
+fn spine_card_header(
+    window_handle: AnyWindowHandle,
+    card: &'static str,
+    cx: &mut HeadlessAppContext,
+) -> Result<(f32, f32), String> {
+    for _ in 0..300 {
+        let bounds = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(card).map(|element| snapshot_rect(element.bounds()))
+            })
+            .map_err(|error| format!("window unavailable while finding {card}: {error}"))?;
+        if let Some((left, top, width, height)) = bounds {
+            return Ok((left + width / 2.0, top + height / 8.0));
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    Err(format!(
+        "{card} is not on screen; use a larger --size so that the board fits at 45% zoom or more"
+    ))
+}
+
+fn click_spine_card(
+    window_handle: AnyWindowHandle,
+    card: &'static str,
+    modifiers: Modifiers,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let header = spine_card_header(window_handle, card, cx)?;
+    let position = point(px(header.0), px(header.1));
+    cx.update_window(window_handle, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                ..MouseDownEvent::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                ..MouseUpEvent::default()
+            }),
+            cx,
+        );
+    })
+    .map_err(|error| format!("window unavailable while clicking {card}: {error}"))?;
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+}
+
 fn ensure_assistant_references_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
     if projects
         .assistant_references_directory
@@ -2922,7 +3055,7 @@ fn semantic_canvas_zoom(slug: &str) -> Option<f32> {
     match slug {
         "semantic-canvas-200" => Some(2.0),
         "semantic-canvas-50" => Some(0.5),
-        "semantic-canvas-25" => Some(0.25),
+        "semantic-canvas-25" | "canvas-arrange-spine-far" => Some(0.25),
         _ => None,
     }
 }
@@ -4240,13 +4373,14 @@ fn capture_route_inner(
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
+    let mut rest_pointer = POINTER_AWAY;
+    if spec.fixture == FixtureState::CanvasArrangeSpine {
+        rest_pointer = prepare_spine_snapshot_state(window_handle, shell, environment, slug, cx)?;
+    }
     if let Some(zoom) = semantic_canvas_zoom(slug) {
         set_snapshot_canvas_zoom(window_handle, shell, zoom, cx);
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-    }
-    if spec.fixture == FixtureState::CanvasArrangeSpine {
-        arrange_spine_snapshot_canvas(window_handle, environment, cx)?;
     }
     if spec.fixture == FixtureState::SemanticPromptHelp {
         open_snapshot_prompt_help(window_handle, cx)?;
@@ -4343,7 +4477,7 @@ fn capture_route_inner(
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
     cx.update(|cx| cx.refresh_windows());
-    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(rest_pointer), cx)?;
     if spec.route == Route::Assets {
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
