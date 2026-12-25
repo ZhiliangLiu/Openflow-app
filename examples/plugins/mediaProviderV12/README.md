@@ -42,7 +42,7 @@ unregistered staging token. Both variants exist only for host rejection tests.
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` 1.264.0,
+Prerequisites: Rust 1.88 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` 1.264.0,
 and Python 3.
 
 ```sh

@@ -28,13 +28,13 @@ Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomne
 
 | Tool | Requirement |
 | --- | --- |
-| Rust | 1.85 or newer, edition 2024 |
+| Rust | 1.88 or newer, edition 2024 |
 | Rust target | `wasm32-unknown-unknown` |
 | `wit-bindgen` | `=0.64.1` |
 | `wasm-tools` | A release from the 1.264 line |
 | `zip` or Python | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r`, or Python 3 with the standard `zipfile` module |
 
-The host compiles components with Wasmtime 52.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.64.1 are built on the same `wit-*` 0.264 line, and a `wasm-tools` release from the 1.264 line emits a component encoding that matches it. Packages built with `wit-bindgen` 0.60.0 and `wasm-tools` 1.254 keep loading, because the component binary format is versioned and validated by the host. The 1.0.0 media provider example stays on that older pairing as the compatibility check. Other `wit-bindgen` versions are built on other `wit-*` lines and are not the tested pairing. Confirm the resolved line with:
+The host compiles components with Wasmtime 52.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.64.1 are built on the same `wit-*` 0.264 line, and a `wasm-tools` release from the 1.264 line emits a component encoding that matches it. Packages built with `wit-bindgen` 0.60.0 and `wasm-tools` 1.254 keep loading, because the component binary format is versioned and validated by the host. The 1.0.0 media provider example stays on that older pairing as the compatibility check. Other `wit-bindgen` versions are not the tested pairing. Confirm the resolved line with:
 
 ```sh
 cargo tree -p example-settings-page -i wit-parser
@@ -2701,7 +2701,7 @@ An `interactive-plugin` that contributes a settings page. The page reads and wri
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+Prerequisites: Rust 1.88 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
 
 `cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
@@ -2935,7 +2935,7 @@ An `interactive-plugin` that contributes the image node action `tag-image`. The 
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+Prerequisites: Rust 1.88 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
 
 `cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 

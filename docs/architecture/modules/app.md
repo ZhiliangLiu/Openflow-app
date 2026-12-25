@@ -63,7 +63,7 @@ Async work uses Tokio. All business crates are allowed (`types`, `logging`, `can
 | Serialization | `serde`, `serde_json` | Recovery records and legacy settings values that must be written to disk |
 | Errors | `types`'s `AppError` | Returned directly by the public API; no separate error type is defined |
 | File changes | Notifications provided by [workspace](workspace.md) | External change notices; saving still verifies the content revision |
-| Project deletion | `trash` 5.4.1 | MIT; moves a project folder to the system Trash or Recycle Bin. macOS uses `DeleteMethod::NsFileManager` so deletion needs no Automation permission (2026-12-13) |
+| Project deletion | `trash` 5.4.2 | MIT; moves a project folder to the system Trash or Recycle Bin. macOS uses `DeleteMethod::NsFileManager` so deletion needs no Automation permission (2026-12-13) |
 
 ## Design
 

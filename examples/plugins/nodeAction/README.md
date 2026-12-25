@@ -15,7 +15,7 @@ An `interactive-plugin` that contributes the image node action `tag-image`. The 
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+Prerequisites: Rust 1.88 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
 
 `cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
