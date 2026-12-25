@@ -6248,10 +6248,20 @@ impl SemanticCanvasPanel {
                 layout: app::NodeLayout::new(card.id().clone(), card.position()),
             })
             .collect();
-        let arrangement_document = if placement_patches.is_empty() {
+        let mut document_patches = placement_patches.clone();
+        document_patches.extend(
+            document
+                .layouts()
+                .iter()
+                .filter(|layout| !input_nodes.contains(layout.id()))
+                .map(|layout| ViewPatch::RemoveNode {
+                    node: layout.id().clone(),
+                }),
+        );
+        let arrangement_document = if document_patches.is_empty() {
             document.clone()
         } else {
-            canvas_after_patches(document, &placement_patches).unwrap_or_else(|| document.clone())
+            canvas_after_patches(document, &document_patches).unwrap_or_else(|| document.clone())
         };
         let lines = projection
             .lines()
@@ -11312,7 +11322,7 @@ mod tests {
     use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, TestAppContext, px};
+    use gpui_kit::{AppContext as _, Bounds, Context, TestAppContext, px};
     use project_model::EntityKind;
     use rust_i18n::t;
     use std::cell::{Cell, RefCell};
@@ -13362,9 +13372,11 @@ mod tests {
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
-    #[gpui_kit::test]
-    fn arranging_shots_that_skip_a_neighbour_shows_a_notice_and_moves_nothing(
+    fn canvas_panel_with_files(
+        files: &[(&str, &str)],
+        canvas: &str,
         cx: &mut TestAppContext,
+        check: impl FnOnce(&mut SemanticCanvasPanel, &mut Context<SemanticCanvasPanel>),
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -13383,24 +13395,19 @@ mod tests {
                 ),
             )
             .expect("project created");
-        for id in ["shot-a", "shot-b", "shot-c"] {
-            let path = WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml"))
-                .expect("node path");
-            let text = format!(
-                "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n"
-            );
+        for (path, text) in files {
+            let path = WorkspacePath::parse(path).expect("file path");
             runtime
-                .block_on(handle.write_project_file(&path, &text, None))
-                .expect("node written");
+                .block_on(handle.write_project_file(&path, text, None))
+                .expect("file written");
         }
         let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
-        let text = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}}},"nodes":[]}"#;
         let revision = handle
             .semantic_source_revision(&path)
             .expect("revision")
             .expect("source revision");
         runtime
-            .block_on(handle.write_project_file(&path, text, Some(revision)))
+            .block_on(handle.write_project_file(&path, canvas, Some(revision)))
             .expect("canvas written");
         runtime
             .block_on(handle.refresh_semantic_snapshot())
@@ -13419,26 +13426,95 @@ mod tests {
         let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
         let (panel, window) =
             cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
-        window.update(|_, cx| {
-            panel.update(cx, |panel, cx| {
-                let skipping = ["shot-a", "shot-c"]
-                    .map(|id| NodeId::parse(id).expect("node id"))
-                    .to_vec();
-                panel.arrange_canvas(Some(ArrangeScope::SmartSelection(skipping)), None, cx);
-                assert!(panel.in_flight_canvas_edits.is_empty());
-                assert_eq!(
-                    panel.notice().map(ToString::to_string),
-                    Some(t!("canvas.semantic.notice.arrange_film_order").to_string())
-                );
-                assert!(matches!(
-                    panel.notice_action,
-                    Some(CanvasNoticeAction::ArrangeAll)
-                ));
-                panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
-                assert!(!panel.in_flight_canvas_edits.is_empty());
-            });
-        });
+        window.update(|_, cx| panel.update(cx, check));
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    const THREE_SHOTS: [(&str, &str); 3] = [
+        (
+            "canvases/main/nodes/shot-a.xml",
+            "<video-gen id=\"shot-a\" name=\"A\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n",
+        ),
+        (
+            "canvases/main/nodes/shot-b.xml",
+            "<video-gen id=\"shot-b\" name=\"B\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n",
+        ),
+        (
+            "canvases/main/nodes/shot-c.xml",
+            "<video-gen id=\"shot-c\" name=\"C\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n",
+        ),
+    ];
+
+    #[gpui_kit::test]
+    fn arranging_shots_that_skip_a_neighbour_shows_a_notice_and_moves_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}}},"nodes":[]}"#;
+        canvas_panel_with_files(&THREE_SHOTS, canvas, cx, |panel, cx| {
+            let skipping = ["shot-a", "shot-c"]
+                .map(|id| NodeId::parse(id).expect("node id"))
+                .to_vec();
+            panel.arrange_canvas(Some(ArrangeScope::SmartSelection(skipping)), None, cx);
+            assert!(panel.in_flight_canvas_edits.is_empty());
+            assert_eq!(
+                panel.notice().map(ToString::to_string),
+                Some(t!("canvas.semantic.notice.arrange_film_order").to_string())
+            );
+            assert!(matches!(
+                panel.notice_action,
+                Some(CanvasNoticeAction::ArrangeAll)
+            ));
+            panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+            assert!(!panel.in_flight_canvas_edits.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn arranging_ignores_layout_entries_of_deleted_cards(cx: &mut TestAppContext) {
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"gone":{"position":{"x":-900,"y":-900}},"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}}},"nodes":[]}"#;
+        canvas_panel_with_files(&THREE_SHOTS, canvas, cx, |panel, cx| {
+            panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+            let moved: Vec<&str> = panel
+                .in_flight_canvas_edits
+                .iter()
+                .filter_map(|patch| match patch {
+                    ViewPatch::MoveNode { node, .. } => Some(node.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(moved, ["shot-b", "shot-c"]);
+            assert_eq!(panel.in_flight_canvas_edits.len(), moved.len());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn arranging_places_an_image_that_only_uses_a_rail_entity_left_of_the_shots(
+        cx: &mut TestAppContext,
+    ) {
+        let mut files = THREE_SHOTS.to_vec();
+        files.push((
+            "entities/hero.xml",
+            "<entity id=\"hero\" kind=\"character\" name=\"Hero\">\n  <summary>Hero</summary>\n  <variant id=\"default\" name=\"base\">\n    <desc>Hero</desc>\n  </variant>\n</entity>\n",
+        ));
+        files.push((
+            "canvases/main/nodes/portrait.xml",
+            "<image-gen id=\"portrait\" name=\"Portrait\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{hero}</prompt>\n</image-gen>\n",
+        ));
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}},"portrait":{"position":{"x":1200,"y":0}}},"nodes":[]}"#;
+        canvas_panel_with_files(&files, canvas, cx, |panel, cx| {
+            panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+            let portrait = panel
+                .in_flight_canvas_edits
+                .iter()
+                .find_map(|patch| match patch {
+                    ViewPatch::MoveNode { node, position } if node.as_str() == "portrait" => {
+                        Some(*position)
+                    }
+                    _ => None,
+                })
+                .expect("portrait moved");
+            assert!(portrait.x() < 0.0);
+        });
     }
 
     #[gpui_kit::test]
