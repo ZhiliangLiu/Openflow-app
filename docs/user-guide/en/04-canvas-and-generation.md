@@ -244,7 +244,6 @@ Select a generation node and click `AI help` next to `Save recipe` and `Preview 
 - **Mentions**: Type `@` in the bar to insert project entities, variants, media, the current canvas image group, and built-in or project templates through the shared mention picker. Entity and variant mentions insert `@{...}` references; templates and canvas image mentions appear as removable chips and are expanded into the turn.
 - **Neighboring shots**: On a video node, every turn includes the shots right before and after it in [shot order](07-creative-studio-workflows.md#shots-and-order): their prompts, the last frame of the previous clip and the first frame of the next one, so the assistant can write an opening and ending that join them. A shot without a clip contributes its own `Last frame` or `First frame` input instead, and a next shot that starts from this shot's own picture contributes only its prompt.
 - **Prompt language**: Prompts for MiniMax H3 and Google Gemini Omni are written in English, as these models expect. Spoken lines and on-screen text keep their own language, and the reply sums up the opening, action and ending in your language. A small edit keeps the language the prompt already has. To get another language, say so in the instruction.
-- **Prompts that may be outdated**: When a video this node references has a newer clip than this node's prompt, `This prompt may be outdated` appears above the prompt and names the shot. Saving a change to this node or adopting a new clip for it clears the notice.
 - **Proposals, not writes**: The assistant proposes a complete prompt and never modifies the node file. A valid proposal appears as an inline word-level diff over the prompt editor headed `Proposed prompt`, with reference chips and added or removed spans highlighted. Use `Edit prompt` to return to the editor, `View changes` to show the diff again, `Accept` to write the proposed prompt to the node, `Discard` to reject it without writing, or `Refine` to focus the input for a follow-up instruction. Accepting writes the node prompt once as one project undo step and shows an `Undo` toast. An invalid proposal shows localized diagnostics with `Refine` and no `Accept`.
 - **Live prompt and stale proposals**: The prompt in the editor, including unsaved edits, is the base of every turn. If you edit the prompt while a proposal is pending, the proposal shows `The prompt changed since this proposal. Refine to update it.` and `Accept` is disabled until the live prompt matches the proposal base again or you ask the assistant to refine it.
 - **Keyboard**: `Enter` sends the turn unless the mention picker is open; `Shift+Enter` inserts a new line; `Esc` closes the mention picker first and then closes the bar while keeping an undecided proposal in the session; `Cmd/Ctrl+Enter` accepts a valid pending proposal while the diff or proposal action row has focus. While the prompt editor itself has focus, `Cmd/Ctrl+Enter` remains `Save recipe`. During a run the send button becomes `Stop`, then `Stopping…` and `Stopped` when cancelled, keeping partial text; a failed turn shows an error alert with `Retry` when retryable. With no text model configured, the bar shows an explanation and disables sending.
@@ -343,19 +342,7 @@ Generation nodes show actionable status badges derived from their adopted output
 | :--- | :--- |
 | `No result yet` | The node has not produced an adopted output yet. |
 | `Needs a fix` | The recipe has a blocking diagnostic (missing required parameter, broken reference, or incompatible model field). |
-| `May be outdated` | The node, or something it depends on, changed after its result was adopted. The result is kept and nothing reruns by itself. |
 | `Locked` | Explicitly locked by you; protected from cascade runs and AI inline edits. |
-
-### Results That May Be Outdated
-
-Openflow compares each adopted result with the generation request the node would send now. When they differ, the card shows `May be outdated` and the Inspector shows `This result may be outdated` below the result. This is a reminder only: Openflow never regenerates the node, replaces the adopted result, or sends anything to the Assistant because of it. A locked node shows the badge together with `Locked` and stays excluded from batch runs.
-
-| Action | Effect |
-| :--- | :--- |
-| `Show changes` / `Hide changes` | Lists what changed: the prompt or text it references, the model or its parameters, reference media, or the adopted result of an upstream node. When the difference cannot be traced to one of these, it says that the generation request no longer matches. |
-| `Regenerate` | Runs this node once, exactly like the generate button at the bottom of the Inspector. Local title cards show `Render` instead. |
-
-Changing only `Sequence` links never marks a node as outdated. Imported media, results without a generation record, and nodes waiting for an upstream result show no badge, because Openflow cannot tell whether they are current.
 
 ## Generating Indicators on Cards, Inspector, and Candidate Takes
 

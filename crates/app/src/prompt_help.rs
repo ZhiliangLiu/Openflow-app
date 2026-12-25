@@ -4031,51 +4031,6 @@ impl AppHandle {
         .await
     }
 
-    pub async fn newer_source_shot(&self, node: NodeKey) -> Result<Option<String>, AppError> {
-        let handle = self.clone();
-        self.on_runtime(async move {
-            let (workspace, semantic) = handle.semantic_workspace()?;
-            let snapshot = semantic.snapshot();
-            let core = snapshot.core();
-            let Some(row) = core
-                .row_in_scope(node.scope(), node.id().as_str())
-                .filter(|row| {
-                    row.generation_kind() == Some(GenerationKind::Video)
-                        && !row.generation_locked()
-                        && row
-                            .generation_prompt()
-                            .is_some_and(|prompt| !prompt.trim().is_empty())
-                })
-            else {
-                return Ok(None);
-            };
-            let mut seen = BTreeSet::from([node.id()]);
-            for root in core
-                .file_reference_targets(row.file())
-                .filter_map(Target::root)
-            {
-                if !seen.insert(root) {
-                    continue;
-                }
-                let Some(source) = core
-                    .resolve_row_in_scope(node.scope(), root.as_str())
-                    .filter(|source| {
-                        source.generation_kind() == Some(GenerationKind::Video)
-                            && source.generation_params().and_then(|params| params.model())
-                                != Some(TITLE_CARD_MODEL_ID)
-                    })
-                else {
-                    continue;
-                };
-                if clip_is_newer_than_prompt(&workspace, source, row).await? {
-                    return Ok(Some(source.display_name().to_owned()));
-                }
-            }
-            Ok(None)
-        })
-        .await
-    }
-
     pub async fn prompt_help_proposals(
         &self,
         session: &SessionHandle,
