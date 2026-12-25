@@ -9,6 +9,7 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | Lock directories are resolved on all three platforms; project-lock contention on Windows and Linux is unverified, and the Windows lease is not implemented. |
 | [`app-macos-target-check.md`](app-macos-target-check.md) | app | The build host has no Apple SDK, so `cargo check` and `cargo clippy` for `aarch64-apple-darwin` and the macOS-only `cfg` paths are not checked. |
 | [`app-project-trash-host-verification.md`](app-project-trash-host-verification.md) | app | Moving a deleted project to the macOS Trash or Windows Recycle Bin is not exercised by tests or on the build host. |
+| [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | The arrangement tests, including the film order and overlap cases, have no recorded runs on macOS, Windows and Linux. |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | Parse, edit, undo and save time and memory for 2k/5k nodes are unmeasured. |
 | [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP and browser child processes and TLS page fetching, including TLS roots and system proxy behavior, have no recorded Windows or Linux results. |
 | [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | There is no redacted integration testing against real MCP and search services. |
