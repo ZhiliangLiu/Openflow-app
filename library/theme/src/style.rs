@@ -102,7 +102,7 @@ static PRECISION: StyleTokens = StyleTokens {
         edge_active_width: px(2.),
         edge_quiet_width: px(1.),
         edge_quiet_strength: 0.75,
-        edge_dimmed_strength: 0.55,
+        edge_dimmed_strength: 0.70,
     },
 };
 
@@ -193,7 +193,7 @@ static TACTILE: StyleTokens = StyleTokens {
         edge_active_width: px(2.5),
         edge_quiet_width: px(1.5),
         edge_quiet_strength: 0.75,
-        edge_dimmed_strength: 0.55,
+        edge_dimmed_strength: 0.70,
     },
 };
 

@@ -122,6 +122,9 @@ The table below corresponds one to one with the variables in the `Style` collect
 | `canvas/grid_dot` | `style.canvas.grid_dot` | 2 | 2 |
 | `canvas/edge_width` | `style.canvas.edge_width` | 1.5 | 2 |
 | `canvas/edge_active_width` | `style.canvas.edge_active_width` | 2 | 2.5 |
+| `canvas/edge_quiet_width` | `style.canvas.edge_quiet_width` | 1 | 1.5 |
+| `canvas/edge_quiet_strength` | `style.canvas.edge_quiet_strength` | 0.75 | 0.75 |
+| `canvas/edge_dimmed_strength` | `style.canvas.edge_dimmed_strength` | 0.70 | 0.70 |
 
 #### Rule reference
 
@@ -133,7 +136,7 @@ The table below corresponds one to one with the variables in the `Style` collect
 | Material | Opaque surfaces | Overlay surfaces at 0.92 opacity plus `material/backdrop_blur` (24px) background blur; fall back to opaque when the GPU does not support it |
 | Panel spacing and density | Panels touch (`space/panel_gap` 0), controls use size tier sm (28px high), rows 28px high, `Body` text 13/21 and secondary `Caption` text 12/18 | Panels are separated by 8px and inset 8px from the window edge, controls use size tier md (32px high), rows 32px high, `Body` text 13/21 and secondary `Caption` text 12/18 |
 | Canvas pattern | 16px dot grid (`canvas/grid_size`), dots 2px (`canvas/grid_dot`), color `canvas/grid` | 24px dot grid, dots 2px, color `canvas/grid` |
-| Edges | 1.5px (`canvas/edge_width`) `canvas/edge`; 2px (`canvas/edge_active_width`) `canvas/edge_active` when selected or running | 2px `canvas/edge`; 2.5px `canvas/edge_active` when selected or running |
+| Edges | 1.5px (`canvas/edge_width`) `canvas/edge`; 1px (`canvas/edge_quiet_width`) at `canvas/edge_quiet_strength` for prompt and sequence edges; dimmed edges go down to `canvas/edge_dimmed_strength` of their strength; 2px (`canvas/edge_active_width`) `canvas/edge_active` when selected, lit or running | 2px `canvas/edge`; 1.5px for prompt and sequence edges; the same strengths; 2.5px `canvas/edge_active` when selected, lit or running |
 
 #### Size tiers
 
@@ -609,7 +612,7 @@ Tokens only grow; when a new token is mandatory for external palettes, a default
   - Read the legacy keys `ui.theme` → `appearance` (invalid values treated as `Dark`), `ui.primaryColor` → `accent_override` (a value equal to the legacy default `#409eff` counts as no override); new keys use `ui.theme_style` and `ui.theme_palette`, preserving unknown keys per the [ui data formats](ui.md#data-formats) rules. `ui.radius` is no longer read but its original value is preserved.
   - When the edge coloring setting `canvasEdgeColorMode` is `"theme"`, use `canvas/edge` and `canvas/edge_active`.
   - Do not hard-code colors, corner radii or shadows, see [ui acceptance](ui.md#acceptance-and-tests).
-- **`node-graph`**: grid spacing, dot size and edge widths come from `style.canvas.grid_size`, `style.canvas.grid_dot`, `style.canvas.edge_width` and `style.canvas.edge_active_width`, and colors from `colors.canvas.*`; node appearance uses `surface.node`, `border.*`, `style.space.node_padding` and `AppTheme::shadow(Elevation::Node)`. Read the global theme per frame and cache no copies.
+- **`node-graph`**: grid spacing, dot size, edge widths and edge strengths come from `style.canvas.grid_size`, `style.canvas.grid_dot`, `style.canvas.edge_width`, `style.canvas.edge_active_width`, `style.canvas.edge_quiet_width`, `style.canvas.edge_quiet_strength` and `style.canvas.edge_dimmed_strength`, and colors from `colors.canvas.*`; node appearance uses `surface.node`, `border.*`, `style.space.node_padding` and `AppTheme::shadow(Elevation::Node)`. Read the global theme per frame and cache no copies.
 - **`rich-text`**: body text, links, selection and code blocks use `text.*`, `accent.text`, `state.selected` and `surface.sunken` respectively.
 - **Design file**: the `Style` and `Color` collections and shadow styles in the Figma file are maintained per [Token naming](#token-naming); when adding a token, the design file and the code are updated in the same change.
 
