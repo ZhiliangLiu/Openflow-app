@@ -1815,9 +1815,11 @@ fn draw_software_grid(
     }
 }
 
-type StrokeStamp = [(i32, i32, f32); 3];
+const STAMP_PIXELS: usize = 3;
 
-const EMPTY_STAMP: StrokeStamp = [(0, 0, 0.0); 3];
+type StrokeStamp = [(i32, i32, f32); STAMP_PIXELS * 2];
+
+const EMPTY_STAMP: StrokeStamp = [(0, 0, 0.0); STAMP_PIXELS * 2];
 
 fn draw_software_edge(
     pixels: &mut [u8],
@@ -1941,7 +1943,7 @@ fn draw_software_edge(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "segment rasterizer receives framebuffer, dimensions, clip rect, endpoints, width, color, and the last stamp"
+    reason = "segment rasterizer receives framebuffer, dimensions, clip rect, endpoints, width, color, and the last two stamps"
 )]
 fn draw_software_segment(
     pixels: &mut [u8],
@@ -1954,7 +1956,7 @@ fn draw_software_segment(
     color: [u8; 4],
     stamp: &mut StrokeStamp,
 ) {
-    let mut previous = std::mem::replace(stamp, EMPTY_STAMP);
+    let mut recent = std::mem::replace(stamp, EMPTY_STAMP);
     if !start[0].is_finite()
         || !start[1].is_finite()
         || !end[0].is_finite()
@@ -2055,9 +2057,15 @@ fn draw_software_segment(
                 (ix - 1, iy, outer_coverage),
             ]
         };
+        let reachable = if step < 2 {
+            recent.len()
+        } else {
+            STAMP_PIXELS
+        };
         for (px, py, coverage) in &mut covered {
-            let drawn = previous
+            let drawn = recent
                 .iter()
+                .take(reachable)
                 .filter(|(drawn_x, drawn_y, _)| drawn_x == px && drawn_y == py)
                 .fold(0.0_f32, |most, (_, _, drawn)| most.max(*drawn));
             if *coverage > drawn {
@@ -2067,11 +2075,13 @@ fn draw_software_segment(
                 *coverage = drawn;
             }
         }
-        previous = covered;
+        let [center, next, outer] = covered;
+        let [last_center, last_next, last_outer, ..] = recent;
+        recent = [center, next, outer, last_center, last_next, last_outer];
         x += step_x;
         y += step_y;
     }
-    *stamp = previous;
+    *stamp = recent;
 }
 
 fn draw_software_card(
@@ -3104,9 +3114,13 @@ mod tests {
         );
     }
 
-    fn joined_translucent_pieces(width: f32) -> Vec<EdgeInstance> {
-        let curve = [(8.0, 24.0), (160.0, 24.0), (160.0, 72.0), (312.0, 72.0)]
-            .map(|(x, y)| crate::contracts::Point::new(x, y));
+    const FLAT_CURVE: [(f32, f32); 4] =
+        [(8.0, 24.0), (160.0, 24.0), (160.0, 72.0), (312.0, 72.0)];
+    const STEEP_CURVE: [(f32, f32); 4] =
+        [(8.0, 8.0), (108.0, 8.0), (108.0, 308.0), (208.0, 308.0)];
+
+    fn joined_translucent_pieces(curve: [(f32, f32); 4], width: f32) -> Vec<EdgeInstance> {
+        let curve = curve.map(|(x, y)| crate::contracts::Point::new(x, y));
         let pieces: Vec<_> = crate::edge_path::cubic_pieces(curve).collect();
         let last = pieces.len() - 1;
         assert!(last > 0);
@@ -3139,8 +3153,8 @@ mod tests {
             .collect()
     }
 
-    fn joined_pieces_uniforms() -> CanvasUniforms {
-        let mut uniforms = test_uniforms(320.0, 96.0, 1.0, 1.0);
+    fn joined_pieces_uniforms(height: f32) -> CanvasUniforms {
+        let mut uniforms = test_uniforms(320.0, height, 1.0, 1.0);
         uniforms.show_grid = 0;
         uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
         uniforms
@@ -3149,12 +3163,12 @@ mod tests {
     #[test]
     fn software_joined_pieces_leave_no_brighter_dots() {
         for width in [1.0, 2.0] {
-            let edges = joined_translucent_pieces(width);
+            let edges = joined_translucent_pieces(FLAT_CURVE, width);
             let image = render_software_canvas(&WgpuCanvasFrameInput {
                 width: 320,
                 height: 96,
                 scene_key: 1,
-                uniforms: joined_pieces_uniforms(),
+                uniforms: joined_pieces_uniforms(96.0),
                 edges: &edges,
                 cards: &[],
                 circles: &[],
@@ -3166,17 +3180,39 @@ mod tests {
     }
 
     #[test]
+    fn software_curve_turning_past_the_diagonal_leaves_no_brighter_dots() {
+        let edges = joined_translucent_pieces(STEEP_CURVE, 2.0);
+        let image = render_software_canvas(&WgpuCanvasFrameInput {
+            width: 320,
+            height: 320,
+            scene_key: 1,
+            uniforms: joined_pieces_uniforms(320.0),
+            edges: &edges,
+            cards: &[],
+            circles: &[],
+        })
+        .expect("software image");
+        let brightest = image
+            .as_bytes(0)
+            .expect("frame bytes")
+            .iter()
+            .step_by(4)
+            .max();
+        assert!(brightest.is_some_and(|value| (90..=105).contains(value)));
+    }
+
+    #[test]
     fn wgpu_joined_pieces_leave_no_brighter_dots_or_gaps() {
         let Some(mut renderer) = WgpuCanvasRenderer::try_new(None, true) else {
             return;
         };
-        let edges = joined_translucent_pieces(4.0);
+        let edges = joined_translucent_pieces(FLAT_CURVE, 4.0);
         let image = renderer
             .render(&WgpuCanvasFrameInput {
                 width: 320,
                 height: 96,
                 scene_key: 1,
-                uniforms: joined_pieces_uniforms(),
+                uniforms: joined_pieces_uniforms(96.0),
                 edges: &edges,
                 cards: &[],
                 circles: &[],

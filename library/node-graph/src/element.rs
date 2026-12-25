@@ -3836,8 +3836,10 @@ fn push_dashed_edge_instances(
                 let end_ratio = (next_consumed / length).min(1.0);
                 let start = [cursor.x + dx * start_ratio, cursor.y + dy * start_ratio];
                 let end = [cursor.x + dx * end_ratio, cursor.y + dy * end_ratio];
+                let tangent = [dx / length * DASH_LENGTH, dy / length * DASH_LENGTH];
                 let continues_dash = remaining < DASH_LENGTH;
                 if continues_dash && let Some(previous) = out.last_mut() {
+                    previous.point2 = [start[0] - tangent[0], start[1] - tangent[1]];
                     previous.width_and_style[1] += EDGE_JOINS_END;
                 }
                 let joins_start = if continues_dash {
@@ -3847,8 +3849,8 @@ fn push_dashed_edge_instances(
                 };
                 out.push(EdgeInstance {
                     point0: start,
-                    point1: end,
-                    point2: start,
+                    point1: [start[0] + tangent[0], start[1] + tangent[1]],
+                    point2: [end[0] - tangent[0], end[1] - tangent[1]],
                     point3: end,
                     color,
                     width_and_style: [width, dynamic_offset + joins_start],
@@ -4634,11 +4636,15 @@ mod tests {
             style: crate::EdgeStyle::Dashed,
             from: Point::new(0.0, 0.0),
             from_side: PortSide::Right,
-            to: Point::new(20.0, 0.0),
+            to: Point::new(5.0, 15.0),
             to_side: PortSide::Left,
             points: Vec::new(),
-            samples: [0.0, 5.0, 20.0].map(|x| Point::new(x, 0.0)).to_vec(),
-            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(20.0, 0.0)),
+            samples: vec![
+                Point::new(0.0, 0.0),
+                Point::new(5.0, 0.0),
+                Point::new(5.0, 15.0),
+            ],
+            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(5.0, 15.0)),
             obstacle_area: None,
         };
         let mut out = Vec::new();
@@ -4646,6 +4652,8 @@ mod tests {
         let styles: Vec<f32> = out.iter().map(|dash| dash.width_and_style[1]).collect();
         assert_eq!(styles, vec![EDGE_JOINS_END, EDGE_JOINS_START, 0.0]);
         assert_eq!(out[0].point3, out[1].point0);
+        assert_eq!(out[0].point2, [5.0, -8.0]);
+        assert_eq!(out[1].point1, [5.0, 8.0]);
     }
 
     #[test]

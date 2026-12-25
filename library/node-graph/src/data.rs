@@ -1516,19 +1516,30 @@ impl GraphData {
             from_offset,
             to_offset,
         );
-        Some(Arc::new(EdgeGeometry::routed(edge.style, ends, |area| {
-            self.obstacle_rects(edge, area)
-        })))
+        Some(Arc::new(EdgeGeometry::routed(
+            edge.style,
+            ends,
+            |area, accepts| self.obstacle_rects(edge, area, accepts),
+        )))
     }
 
-    fn obstacle_rects(&self, edge: &GraphEdge, area: Rect) -> Vec<Rect> {
+    fn obstacle_rects(
+        &self,
+        edge: &GraphEdge,
+        area: Rect,
+        accepts: &dyn Fn(Rect) -> bool,
+    ) -> Vec<Rect> {
         self.node_index
-            .query_unordered(area)
-            .into_iter()
-            .filter(|id| *id != edge.from.node && *id != edge.to.node)
-            .filter_map(|id| self.node_record(&id))
-            .filter(|record| record.node.layer >= 0)
-            .map(|record| record.rect)
+            .entries_in(area)
+            .filter(|(id, rect)| {
+                accepts(*rect)
+                    && **id != edge.from.node
+                    && **id != edge.to.node
+                    && self
+                        .node_record(id)
+                        .is_some_and(|record| record.node.layer >= 0)
+            })
+            .map(|(_, rect)| rect)
             .collect()
     }
 

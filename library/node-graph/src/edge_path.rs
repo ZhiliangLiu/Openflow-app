@@ -180,13 +180,13 @@ impl EdgeGeometry {
             to,
             to_side,
         };
-        Self::routed(style, ends, |_| Vec::new())
+        Self::routed(style, ends, |_, _| Vec::new())
     }
 
     pub(crate) fn routed(
         style: EdgeStyle,
         ends: EdgeEnds,
-        obstacles_in: impl Fn(Rect) -> Vec<Rect>,
+        obstacles_in: impl Fn(Rect, &dyn Fn(Rect) -> bool) -> Vec<Rect>,
     ) -> EdgeGeometry {
         let (points, obstacle_area) = match style {
             EdgeStyle::Bezier | EdgeStyle::Dashed => route_curve(ends, obstacles_in),
@@ -391,7 +391,7 @@ impl RouteFrame {
 
 fn route_curve(
     ends: EdgeEnds,
-    obstacles_in: impl Fn(Rect) -> Vec<Rect>,
+    obstacles_in: impl Fn(Rect, &dyn Fn(Rect) -> bool) -> Vec<Rect>,
 ) -> (Vec<Point>, Option<Rect>) {
     let plain = [
         ends.from,
@@ -403,7 +403,8 @@ fn route_curve(
         return (plain.to_vec(), None);
     };
     let bounds = bounds_of(&plain);
-    if crossed_cards(&plain, &obstacles_in(bounds)).is_empty() {
+    let outline = cubic_outline(plain);
+    if obstacles_in(bounds, &|card| outline_enters_rect(&outline, card)).is_empty() {
         return (plain.to_vec(), Some(bounds));
     }
     let local_bounds = frame.local_rect(bounds);
@@ -412,7 +413,7 @@ fn route_curve(
         Point::new(local_bounds.right(), local_bounds.bottom() + ROUTE_REACH),
     );
     let area = frame.world_rect(search);
-    let cards: Vec<Rect> = obstacles_in(area)
+    let cards: Vec<Rect> = obstacles_in(area, &|_| true)
         .into_iter()
         .map(|card| frame.local_rect(card))
         .collect();
@@ -564,31 +565,35 @@ fn push_curve(points: &mut Vec<Point>, start: Point, end: Point) {
 }
 
 fn crossed_cards(points: &[Point], cards: &[Rect]) -> Vec<usize> {
-    let pieces: Vec<([Point; 4], Rect)> = cubics(points)
-        .map(|cubic| (cubic, bounds_of(&cubic)))
+    let pieces: Vec<(CubicOutline, Rect)> = cubics(points)
+        .map(|cubic| (cubic_outline(cubic), bounds_of(&cubic)))
         .collect();
     cards
         .iter()
         .enumerate()
         .filter(|(_, card)| {
-            pieces
-                .iter()
-                .any(|(cubic, bounds)| bounds.intersects(card) && cubic_enters_rect(*cubic, **card))
+            pieces.iter().any(|(outline, bounds)| {
+                bounds.intersects(card) && outline_enters_rect(outline, **card)
+            })
         })
         .map(|(index, _)| index)
         .collect()
 }
 
-fn cubic_enters_rect(cubic: [Point; 4], rect: Rect) -> bool {
-    let [start, control_a, control_b, end] = cubic;
-    let mut previous = start;
-    (1..=MIN_SAMPLE_INTERVALS).any(|step| {
+type CubicOutline = [Point; MIN_SAMPLE_INTERVALS + 1];
+
+fn cubic_outline([start, control_a, control_b, end]: [Point; 4]) -> CubicOutline {
+    std::array::from_fn(|step| {
         let t = step as f32 / MIN_SAMPLE_INTERVALS as f32;
-        let current = cubic_point(start, control_a, control_b, end, t);
-        let entered = segment_enters_rect(previous, current, rect);
-        previous = current;
-        entered
+        cubic_point(start, control_a, control_b, end, t)
     })
+}
+
+fn outline_enters_rect(outline: &CubicOutline, rect: Rect) -> bool {
+    outline
+        .iter()
+        .zip(outline.iter().skip(1))
+        .any(|(start, end)| segment_enters_rect(*start, *end, rect))
 }
 
 fn segment_enters_rect(start: Point, end: Point, rect: Rect) -> bool {
@@ -780,11 +785,11 @@ mod tests {
         EdgeGeometry::routed(
             EdgeStyle::Bezier,
             ends.attached(source, target),
-            |area| {
+            |area, accepts| {
                 cards
                     .iter()
                     .copied()
-                    .filter(|card| card.intersects(&area))
+                    .filter(|card| card.intersects(&area) && accepts(*card))
                     .collect()
             },
         )

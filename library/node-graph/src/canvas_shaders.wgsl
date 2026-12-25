@@ -74,12 +74,12 @@ struct EdgeInstance {
 struct EdgeVertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) screen_position: vec2<f32>,
-    @location(1) point0: vec2<f32>,
-    @location(2) point1: vec2<f32>,
-    @location(3) point2: vec2<f32>,
-    @location(4) point3: vec2<f32>,
-    @location(5) color: vec4<f32>,
-    @location(6) stroke: vec4<f32>,
+    @location(1) @interpolate(flat, either) point0: vec2<f32>,
+    @location(2) @interpolate(flat, either) point1: vec2<f32>,
+    @location(3) @interpolate(flat, either) point2: vec2<f32>,
+    @location(4) @interpolate(flat, either) point3: vec2<f32>,
+    @location(5) @interpolate(flat, either) color: vec4<f32>,
+    @location(6) @interpolate(flat, either) stroke: vec4<f32>,
 }
 
 @vertex
