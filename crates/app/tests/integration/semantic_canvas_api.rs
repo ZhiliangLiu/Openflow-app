@@ -175,6 +175,60 @@ async fn checked_canvas_edits_commit_one_undo_step() {
 }
 
 #[tokio::test]
+async fn moving_several_cards_in_one_edit_is_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let base = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![
+            note_node("first", "first", 0.0, 0.0),
+            note_node("second", "second", 100.0, 0.0),
+            note_node("third", "third", 200.0, 0.0),
+        ])
+        .expect("nodes");
+    write_bytes(
+        &handle,
+        "canvases/main/canvas.json",
+        base.to_bytes().expect("canvas bytes"),
+    )
+    .await;
+    let before = read(&handle, "canvases/main/canvas.json").await;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+
+    let patches = ["first", "second", "third"]
+        .into_iter()
+        .zip([400.0, 800.0, 1200.0])
+        .map(|(id, y)| ViewPatch::MoveNode {
+            node: NodeId::parse(id).expect("node id"),
+            position: Point::new(50.0, y).expect("point"),
+        })
+        .collect();
+    handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(view.revision().clone())
+                .rebase_layout_only(true)
+                .with_patches(patches),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("moved cards");
+    assert_ne!(read(&handle, "canvases/main/canvas.json").await, before);
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
+}
+
+#[tokio::test]
 async fn layout_only_rebase_applies_on_latest_and_skips_deleted_nodes() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;
