@@ -52,7 +52,8 @@ pub struct EdgePatch {
     pub to: Option<PortRef>,
     pub style: Option<EdgeStyle>,
     pub label: Option<Option<String>>,
-    pub dim_when_inactive: Option<bool>,
+    pub quiet: Option<bool>,
+    pub dimming: Option<f32>,
     pub appearance_dirty: bool,
 }
 
@@ -404,7 +405,7 @@ impl GraphData {
                         changed_edges.insert(id.clone());
                     }
                     if old.edge.label != edge.label
-                        || old.edge.dim_when_inactive != edge.dim_when_inactive
+                        || old.edge.emphasis_differs(&edge)
                         || old.edge.style != edge.style
                     {
                         appearance_changed = true;
@@ -732,7 +733,7 @@ impl GraphData {
                     || existing.edge.to != edge.to
                     || existing.edge.style != edge.style;
                 let appearance_diff = existing.edge.label != edge.label
-                    || existing.edge.dim_when_inactive != edge.dim_when_inactive;
+                    || existing.edge.emphasis_differs(&edge);
                 let previous_edge = existing.edge.clone();
                 if endpoints_or_style_changed {
                     self.remove_edge_adjacency(&previous_edge);
@@ -751,7 +752,8 @@ impl GraphData {
                 } else if appearance_diff {
                     if let Some(Some(record)) = self.edges.get_mut(slot) {
                         record.edge.label = edge.label;
-                        record.edge.dim_when_inactive = edge.dim_when_inactive;
+                        record.edge.quiet = edge.quiet;
+                        record.edge.dimming = edge.dimming;
                     }
                     appearance_changed = true;
                 }
@@ -791,8 +793,11 @@ impl GraphData {
             if let Some(label) = patch.label {
                 candidate.label = label;
             }
-            if let Some(dim_when_inactive) = patch.dim_when_inactive {
-                candidate.dim_when_inactive = dim_when_inactive;
+            if let Some(quiet) = patch.quiet {
+                candidate.quiet = quiet;
+            }
+            if let Some(dimming) = patch.dimming {
+                candidate.dimming = dimming;
             }
             if !self.edge_endpoints_valid(&candidate) {
                 continue;
@@ -807,7 +812,7 @@ impl GraphData {
                 || existing.edge.to != candidate.to
                 || existing.edge.style != candidate.style;
             let appearance_diff = existing.edge.label != candidate.label
-                || existing.edge.dim_when_inactive != candidate.dim_when_inactive;
+                || existing.edge.emphasis_differs(&candidate);
             let style_changed = existing.edge.style != candidate.style;
             let previous_edge = existing.edge.clone();
             if endpoints_or_style_changed {
@@ -826,7 +831,8 @@ impl GraphData {
             } else if appearance_diff {
                 if let Some(Some(record)) = self.edges.get_mut(slot) {
                     record.edge.label = candidate.label;
-                    record.edge.dim_when_inactive = candidate.dim_when_inactive;
+                    record.edge.quiet = candidate.quiet;
+                    record.edge.dimming = candidate.dimming;
                 }
                 appearance_changed = true;
             }
@@ -2605,17 +2611,16 @@ mod tests {
             to: None,
             style: None,
             label: None,
-            dim_when_inactive: Some(true),
+            quiet: Some(true),
+            dimming: Some(0.5),
             appearance_dirty: false,
         });
         assert!(data.apply_delta(dim_patch).is_ok());
         assert_eq!(data.geometry_version(), geometry_before);
         assert!(data.appearance_version() > appearance_before);
-        assert!(
-            data.edge(&EdgeId::new("e"))
-                .expect("edge")
-                .dim_when_inactive
-        );
+        let dimmed = data.edge(&EdgeId::new("e")).expect("edge");
+        assert!(dimmed.quiet);
+        assert_eq!(dimmed.dimming, 0.5);
     }
 
     #[test]

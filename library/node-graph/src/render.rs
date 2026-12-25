@@ -16,11 +16,13 @@ use gpui_kit::px;
 use gpui_kit::quad;
 use gpui_kit::transparent_black;
 use theme::AppTheme;
+use theme::CanvasStyleTokens;
 use theme::Category;
 use theme::Elevation;
 use tracing::trace;
 
 use crate::contracts::EdgeStyle;
+use crate::contracts::GraphEdge;
 use crate::contracts::GridStyle;
 use crate::contracts::Point;
 use crate::contracts::PortRef;
@@ -41,7 +43,11 @@ pub(crate) type FrameBatches = Vec<(Hsla, Vec<Bounds<Pixels>>)>;
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
 pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.50;
-pub(crate) const INACTIVE_EDGE_OPACITY: f32 = 1.0;
+pub(crate) const MIN_EDGE_STRENGTH: f32 = 0.08;
+const WEAK_EDGE_FADED_ZOOM: f32 = 0.20;
+const LONG_EDGE_START: f32 = 900.0;
+const LONG_EDGE_END: f32 = 2700.0;
+const FULL_WIDTH_CARD_EDGES: f32 = 8.0;
 pub(crate) const RUN_GLOW_WIDTH_PX: f32 = 8.0;
 pub(crate) const RUN_DOT_DIAMETER_PX: f32 = 4.0;
 pub(crate) const NODE_STRIP_HEIGHT_PX: f32 = 2.0;
@@ -200,6 +206,53 @@ fn add_dot(builder: &mut PathBuilder, center: PixelPoint, outline: &[(f32, f32);
         builder.line_to(point(center.x + px(x), center.y + px(y)));
     }
     builder.close();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EdgeStroke {
+    pub(crate) width: f32,
+    pub(crate) strength: f32,
+}
+
+pub(crate) fn resting_edge_stroke(
+    edge: &GraphEdge,
+    geometry: &EdgeGeometry,
+    tokens: &CanvasStyleTokens,
+) -> EdgeStroke {
+    let (width, strength) = if edge.quiet {
+        (tokens.edge_quiet_width, tokens.edge_quiet_strength)
+    } else {
+        (tokens.edge_width, 1.0)
+    };
+    let length = (geometry.to.x - geometry.from.x).hypot(geometry.to.y - geometry.from.y);
+    let stretch = ((length - LONG_EDGE_START) / (LONG_EDGE_END - LONG_EDGE_START)).clamp(0.0, 1.0);
+    let dimming = edge.dimming.clamp(0.0, 1.0).max(stretch);
+    EdgeStroke {
+        width: f32::from(width),
+        strength: strength * (1.0 - dimming * (1.0 - tokens.edge_dimmed_strength)),
+    }
+}
+
+pub(crate) fn card_edge_width(resting: f32, active: f32, card_edges: usize) -> f32 {
+    let share = (FULL_WIDTH_CARD_EDGES / card_edges.max(1) as f32).min(1.0);
+    resting + (active - resting) * share
+}
+
+pub(crate) fn focus_dim(focus_active: bool) -> f32 {
+    if focus_active {
+        DIMMED_EDGE_OPACITY
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn weak_edge_fade(zoom: f32) -> f32 {
+    ((zoom - WEAK_EDGE_FADED_ZOOM) / (FAR_ZOOM_SHADOW_THRESHOLD - WEAK_EDGE_FADED_ZOOM))
+        .clamp(0.0, 1.0)
+}
+
+pub(crate) fn visible_edge_strength(strength: f32, focus_dim: f32, weak_fade: f32) -> f32 {
+    strength * (weak_fade + (1.0 - weak_fade) * strength) * focus_dim
 }
 
 pub(crate) fn paint_edge(
@@ -943,6 +996,64 @@ mod tests {
             batches,
             vec![(muted, vec![first, third]), (success, vec![second])]
         );
+    }
+
+    fn stroke_of(quiet: bool, dimming: f32, length: f32) -> EdgeStroke {
+        let tokens = theme::ThemeRegistry::with_builtins()
+            .resolve(&theme::ThemePreference::default(), None)
+            .style
+            .canvas;
+        let mut edge = GraphEdge::default();
+        edge.quiet = quiet;
+        edge.dimming = dimming;
+        let geometry = EdgeGeometry::compute(
+            EdgeStyle::Bezier,
+            Point::default(),
+            PortSide::Right,
+            Point::new(length, 0.0),
+            PortSide::Left,
+        );
+        resting_edge_stroke(&edge, &geometry, &tokens)
+    }
+
+    #[test]
+    fn resting_edge_stroke_ranks_edges_and_dims_gradually() {
+        let input = stroke_of(false, 0.0, 200.0);
+        let quiet = stroke_of(true, 0.0, 200.0);
+        assert_eq!(input.strength, 1.0);
+        assert!(quiet.width < input.width);
+        assert!(quiet.strength < input.strength);
+        for quiet in [false, true] {
+            let by_dimming = [0.0, 0.25, 0.5, 0.75, 1.0]
+                .map(|dimming| stroke_of(quiet, dimming, 200.0).strength);
+            assert!(by_dimming.is_sorted_by(|left, right| left > right));
+            let by_length = [900.0, 1400.0, 2000.0, 2700.0]
+                .map(|length| stroke_of(quiet, 0.0, length).strength);
+            assert!(by_length.is_sorted_by(|left, right| left > right));
+        }
+        assert_eq!(
+            stroke_of(false, 1.0, 9000.0).strength,
+            stroke_of(false, 0.0, 2700.0).strength
+        );
+    }
+
+    #[test]
+    fn card_edges_get_thinner_as_their_number_grows() {
+        assert_eq!(card_edge_width(1.5, 2.0, 1), 2.0);
+        assert_eq!(card_edge_width(1.5, 2.0, 8), 2.0);
+        assert!(card_edge_width(1.5, 2.0, 100) < 1.6);
+        assert!(card_edge_width(1.5, 2.0, 100) > 1.5);
+    }
+
+    #[test]
+    fn far_zoom_fades_weak_edges_only() {
+        assert_eq!(weak_edge_fade(1.0), 1.0);
+        assert_eq!(weak_edge_fade(0.2), 0.0);
+        assert_eq!(visible_edge_strength(1.0, 1.0, 0.0), 1.0);
+        assert_eq!(visible_edge_strength(0.4, 1.0, 1.0), 0.4);
+        assert!(visible_edge_strength(0.4, 1.0, 0.0) < 0.2);
+        assert_eq!(focus_dim(false), 1.0);
+        assert_eq!(focus_dim(true), DIMMED_EDGE_OPACITY);
     }
 
     #[test]

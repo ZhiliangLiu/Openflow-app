@@ -91,6 +91,8 @@ const SYNCHRONOUS_PROJECTION_MAX_NODES: usize = 24;
 const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
 const LOWER_NEIGHBOR_REVEAL_GAP: f32 = 48.0;
+const FULL_DIMMING_FAN_OUT: f32 = 11.0;
+const REFERENCE_EDGE_DIMMING: f32 = 0.6;
 const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
 const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
     0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
@@ -300,8 +302,36 @@ fn projection_graph_edge(line: &ProjectionLine) -> GraphEdge {
         ProjectionPurpose::Sequence => EdgeStyle::Dashed,
         ProjectionPurpose::Input | ProjectionPurpose::Prompt => EdgeStyle::Bezier,
     };
+    edge.quiet = match line.purpose() {
+        ProjectionPurpose::Input => false,
+        ProjectionPurpose::Prompt | ProjectionPurpose::Sequence => true,
+    };
     edge.label = projection_edge_label(line);
     edge
+}
+
+fn edge_dimming(
+    purpose: ProjectionPurpose,
+    source: Option<&SemanticCard>,
+    out_degree: usize,
+) -> f32 {
+    match purpose {
+        ProjectionPurpose::Sequence => return 0.0,
+        ProjectionPurpose::Input | ProjectionPurpose::Prompt => {}
+    }
+    let fan_out = (out_degree.saturating_sub(1) as f32 / FULL_DIMMING_FAN_OUT).min(1.0);
+    if source.is_some_and(is_reference_source) {
+        fan_out.max(REFERENCE_EDGE_DIMMING)
+    } else {
+        fan_out
+    }
+}
+
+fn is_reference_source(card: &SemanticCard) -> bool {
+    match card.card_type() {
+        SemanticCardType::Reference | SemanticCardType::Note => card.generation().is_none(),
+        SemanticCardType::Media => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4895,8 +4925,11 @@ impl SemanticCanvasPanel {
             if !edge_ids.insert(edge.id.clone()) {
                 continue;
             }
-            edge.dim_when_inactive = line.purpose() != ProjectionPurpose::Sequence
-                && source_out_degree.get(line.source()).copied().unwrap_or(0) >= 4;
+            edge.dimming = edge_dimming(
+                line.purpose(),
+                self.projection.card(line.source()),
+                source_out_degree.get(line.source()).copied().unwrap_or(0),
+            );
             edges.push(edge);
         }
         let node_count = nodes.len();
@@ -7623,6 +7656,16 @@ impl SemanticCanvasPanel {
         }
     }
 
+    fn keyboard_focused_card(&self, window: &Window) -> Option<node_graph::NodeId> {
+        if !window.last_input_was_keyboard() {
+            return None;
+        }
+        self.card_focus
+            .iter()
+            .find(|(_, handle)| card_focus_visible(Some(*handle), window))
+            .map(|(id, _)| node_graph::NodeId::new(id.as_str().to_owned()))
+    }
+
     fn canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.loading {
             let insets = self.insets;
@@ -7711,6 +7754,7 @@ impl SemanticCanvasPanel {
                 .with_active_color(edge_highlight_color(&edge_mode, &edge_color, &theme))
                 .with_running_edges(self.running_edges.clone())
                 .with_run_starts(self.run_starts.clone())
+                .with_focused_node(self.keyboard_focused_card(window))
                 .with_animated(edge_animated)
                 .with_reduced_motion(cx.reduce_motion()),
         )
@@ -11280,10 +11324,11 @@ mod tests {
         card_concept, card_content, card_focus_visible, card_has_thumbnail, card_metrics,
         card_output_media_item, card_preview_media, card_size, card_size_signature,
         card_size_signature_with_aspect, card_status_display, card_title_lines, card_type_label,
-        coalesce_move_patches, edge_highlight_color, editing_context_focused, generation_preview,
-        locate_card, media_asset_type, media_format_label, media_preview_path, menu_anchor,
-        preview_prompt_drop, project_semantic_canvas, projection_edge_id, projection_edge_label,
-        projection_graph_edge, reveal_target_bounds, settle_canvas_thumbnails, stepped_zoom,
+        coalesce_move_patches, edge_dimming, edge_highlight_color, editing_context_focused,
+        generation_preview, locate_card, media_asset_type, media_format_label, media_preview_path,
+        menu_anchor, preview_prompt_drop, project_semantic_canvas, projection_edge_id,
+        projection_edge_label, projection_graph_edge, reveal_target_bounds,
+        settle_canvas_thumbnails, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::{AUDIO_MEDIA_ASPECT, CardTier};
     use crate::design::StatusTone;
@@ -11737,6 +11782,7 @@ mod tests {
         assert_eq!(edge.label, projection_edge_label(&sequence));
         assert!(edge.label.is_some());
         assert_eq!(edge.style, node_graph::EdgeStyle::Dashed);
+        assert!(edge.quiet);
         assert_eq!(edge.to.port.as_str(), "in");
 
         let input = ProjectionLine::new(
@@ -11751,6 +11797,7 @@ mod tests {
         assert_eq!(edge.label, projection_edge_label(&input));
         assert!(edge.label.is_some());
         assert_eq!(edge.style, node_graph::EdgeStyle::Bezier);
+        assert!(!edge.quiet);
         assert_eq!(edge.to.port.as_str(), "in");
 
         let prompt = ProjectionLine::new(
@@ -11764,7 +11811,29 @@ mod tests {
         let edge = projection_graph_edge(&prompt);
         assert_eq!(edge.label, projection_edge_label(&prompt));
         assert_eq!(edge.style, node_graph::EdgeStyle::Bezier);
+        assert!(edge.quiet);
         assert_eq!(edge.to.port.as_str(), "prompt");
+    }
+
+    #[test]
+    fn edge_dimming_grows_with_the_number_of_lines_and_starts_higher_for_references() {
+        let shot = reference_card(Some(SemanticGenerationCategory::Image), None);
+        let character = reference_card(None, Some(EntityKind::Character));
+        let input =
+            |source: &SemanticCard, count| edge_dimming(ProjectionPurpose::Input, Some(source), count);
+
+        assert_eq!(input(&shot, 1), 0.0);
+        for count in 1..12 {
+            let step = input(&shot, count + 1) - input(&shot, count);
+            assert!(step > 0.0 && step < 0.1);
+        }
+        assert_eq!(input(&shot, 40), 1.0);
+        assert!(input(&character, 1) > input(&shot, 4));
+        assert_eq!(input(&character, 40), 1.0);
+        assert_eq!(
+            edge_dimming(ProjectionPurpose::Sequence, Some(&character), 40),
+            0.0
+        );
     }
 
     #[gpui_kit::test]
@@ -14498,6 +14567,7 @@ mod tests {
             );
             assert!(!window.last_input_was_keyboard());
             assert!(!card_focus_visible(Some(&handle), window));
+            assert_eq!(panel.read(cx).keyboard_focused_card(window), None);
         });
         window.update(|window, cx| {
             window.press("enter", cx);
@@ -14510,6 +14580,10 @@ mod tests {
             assert!(handle.is_focused(window));
             assert!(window.last_input_was_keyboard());
             assert!(card_focus_visible(Some(&handle), window));
+            assert_eq!(
+                panel.read(cx).keyboard_focused_card(window),
+                Some(node_graph::NodeId::new("note-a"))
+            );
         });
         window.update(|window, cx| {
             window.click("semantic-card-note-a", cx);

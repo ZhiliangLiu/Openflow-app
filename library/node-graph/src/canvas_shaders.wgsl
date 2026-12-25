@@ -14,6 +14,8 @@ struct CanvasUniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: CanvasUniforms;
 
+const MIN_EDGE_STRENGTH: f32 = 0.08;
+
 fn world_to_screen_px(world_pos: vec2<f32>) -> vec2<f32> {
     return world_pos * uniforms.zoom + uniforms.camera_origin;
 }
@@ -102,16 +104,23 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     let start_and_style = select(packed_style, packed_style - 16.0, joins_end);
     let joins_start = start_and_style >= 7.5;
     let raw_style = select(start_and_style, start_and_style - 8.0, joins_start);
-    let is_high_fanout = raw_style >= 3.5;
-    let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
-    let style = select(select(raw_style, raw_style - 2.0, is_dynamic), raw_style - 4.0, is_high_fanout);
-    let static_alpha_scale = select(uniforms.edge_dim_params.x, uniforms.edge_dim_params.y, is_high_fanout);
-    let alpha_scale = select(static_alpha_scale, 1.0, is_dynamic);
-    let effective_color = vec4<f32>(instance.color.rgb, instance.color.a * alpha_scale);
+    let is_dynamic = raw_style >= 1.5;
+    let style = select(raw_style, raw_style - 2.0, is_dynamic);
+    let strength = instance.color.a;
+    let resting_strength = strength * mix(uniforms.edge_dim_params.y, 1.0, strength) * uniforms.edge_dim_params.x;
+    let resting_color = vec4<f32>(
+        mix(uniforms.background_color.rgb, instance.color.rgb, resting_strength),
+        select(0.0, 1.0, resting_strength >= MIN_EDGE_STRENGTH),
+    );
+    let effective_color = select(resting_color, instance.color, is_dynamic);
     let pad = stroke_width * 0.5 + 2.5;
 
-    let min_xy = min(min(p0, p1), min(p2, p3)) - vec2<f32>(pad, pad);
-    let max_xy = max(max(p0, p1), max(p2, p3)) + vec2<f32>(pad, pad);
+    let first_xy = min(min(p0, p1), min(p2, p3));
+    let last_xy = max(max(p0, p1), max(p2, p3));
+    let extent = last_xy - first_xy;
+    let below_a_pixel = !joins_start && !joins_end && max(extent.x, extent.y) < 1.0;
+    let min_xy = first_xy - vec2<f32>(pad, pad);
+    let max_xy = last_xy + vec2<f32>(pad, pad);
 
     var out: EdgeVertexOut;
     out.point0 = p0;
@@ -128,6 +137,7 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
 
     if stroke_width <= 0.0
         || effective_color.a <= 0.001
+        || below_a_pixel
         || max_xy.x < 0.0
         || max_xy.y < 0.0
         || min_xy.x > uniforms.viewport_size.x

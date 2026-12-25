@@ -177,6 +177,9 @@ StyleTokens {
         grid_dot: 2px,
         edge_width: 1.5px,
         edge_active_width: 2px,
+        edge_quiet_width: 1px,
+        edge_quiet_strength: 0.75,
+        edge_dimmed_strength: 0.55,
     },
 }
 Tactile
@@ -354,5 +357,8 @@ StyleTokens {
         grid_dot: 2px,
         edge_width: 2px,
         edge_active_width: 2.5px,
+        edge_quiet_width: 1.5px,
+        edge_quiet_strength: 0.75,
+        edge_dimmed_strength: 0.55,
     },
 }

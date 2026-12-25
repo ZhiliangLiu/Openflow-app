@@ -24,6 +24,8 @@ use tracing::debug;
 use tracing::warn;
 
 use crate::perf::PhaseTimer;
+use crate::render::MIN_EDGE_STRENGTH;
+use crate::render::visible_edge_strength;
 
 const SHADER_SOURCE: &str = include_str!("canvas_shaders.wgsl");
 const BACKEND_ENV_VAR: &str = "OPENFLOW_CANVAS_BACKEND";
@@ -1821,6 +1823,37 @@ type StrokeStamp = [(i32, i32, f32); STAMP_PIXELS * 2];
 
 const EMPTY_STAMP: StrokeStamp = [(0, 0, 0.0); STAMP_PIXELS * 2];
 
+fn resting_edge_rgba(color: [f32; 4], uniforms: &CanvasUniforms) -> [f32; 4] {
+    let [focus_dim, weak_fade, ..] = uniforms.edge_dim_params;
+    let strength = visible_edge_strength(color[3], focus_dim, weak_fade);
+    if strength < MIN_EDGE_STRENGTH {
+        return [0.0; 4];
+    }
+    let [red, green, blue, _] = uniforms.background_color;
+    let mix = |from: f32, to: f32| from + (to - from) * strength;
+    [
+        mix(red, color[0]),
+        mix(green, color[1]),
+        mix(blue, color[2]),
+        1.0,
+    ]
+}
+
+fn edge_extent(edge: &EdgeInstance) -> f32 {
+    let spread = |axis: usize| {
+        let values = [
+            edge.point0[axis],
+            edge.point1[axis],
+            edge.point2[axis],
+            edge.point3[axis],
+        ];
+        let smallest = values.into_iter().fold(f32::INFINITY, f32::min);
+        let largest = values.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        largest - smallest
+    };
+    spread(0).max(spread(1))
+}
+
 fn draw_software_edge(
     pixels: &mut [u8],
     width: usize,
@@ -1831,7 +1864,8 @@ fn draw_software_edge(
     previous_stamp: StrokeStamp,
 ) -> StrokeStamp {
     let packed_style = edge.width_and_style[1];
-    let start_and_style = if packed_style >= EDGE_JOINS_END - 0.5 {
+    let joins_end = packed_style >= EDGE_JOINS_END - 0.5;
+    let start_and_style = if joins_end {
         packed_style - EDGE_JOINS_END
     } else {
         packed_style
@@ -1847,34 +1881,26 @@ fn draw_software_edge(
     } else {
         EMPTY_STAMP
     };
-    let is_high_fanout = raw_style >= 3.5;
-    let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
-    let style = if is_high_fanout {
-        raw_style - 4.0
-    } else if is_dynamic {
+    let is_dynamic = raw_style >= 1.5;
+    let style = if is_dynamic {
         raw_style - 2.0
     } else {
         raw_style
     };
-    let alpha_scale = if is_dynamic {
-        1.0
-    } else if is_high_fanout {
-        uniforms.edge_dim_params[1]
+    let effective_rgba = if is_dynamic {
+        edge.color
     } else {
-        uniforms.edge_dim_params[0]
+        resting_edge_rgba(edge.color, uniforms)
     };
-    let scaled_rgba = [
-        edge.color[0],
-        edge.color[1],
-        edge.color[2],
-        (edge.color[3] * alpha_scale).clamp(0.0, 1.0),
-    ];
-    let color = rgba_f32_to_bgra_u8(scaled_rgba);
+    let color = rgba_f32_to_bgra_u8(effective_rgba);
     if color[3] == 0 || edge.width_and_style[0] <= 0.0 {
         return EMPTY_STAMP;
     }
     let p0 = world_to_screen_px(edge.point0, uniforms);
     let p3 = world_to_screen_px(edge.point3, uniforms);
+    if !joins_start && !joins_end && edge_extent(edge) * uniforms.zoom < 1.0 {
+        return EMPTY_STAMP;
+    }
     let stroke_width = (edge.width_and_style[0] * uniforms.scale_params[0]).max(1.0);
     if style < 0.5 {
         draw_software_segment(
@@ -3059,59 +3085,79 @@ mod tests {
     }
 
     #[test]
-    fn software_edge_applies_high_fanout_dim_alpha_independently_of_normal_and_dynamic_edges() {
-        let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+    fn software_edge_red(edges: &[EdgeInstance], edge_dim_params: [f32; 4], zoom: f32) -> u8 {
+        let mut uniforms = test_uniforms(64.0, 64.0, zoom, 1.0);
         uniforms.show_grid = 0;
         uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
-        uniforms.edge_dim_params = [1.0, 0.25, 0.0, 0.0];
-        let edges = vec![
-            EdgeInstance {
-                point0: [8.0, 16.0],
-                point1: [24.0, 16.0],
-                point2: [40.0, 16.0],
-                point3: [56.0, 16.0],
-                color: [1.0, 1.0, 1.0, 1.0],
-                width_and_style: [4.0, 0.0],
-            },
-            EdgeInstance {
-                point0: [8.0, 32.0],
-                point1: [24.0, 32.0],
-                point2: [40.0, 32.0],
-                point3: [56.0, 32.0],
-                color: [1.0, 1.0, 1.0, 1.0],
-                width_and_style: [4.0, 4.0],
-            },
-            EdgeInstance {
-                point0: [8.0, 48.0],
-                point1: [24.0, 48.0],
-                point2: [40.0, 48.0],
-                point3: [56.0, 48.0],
-                color: [1.0, 1.0, 1.0, 1.0],
-                width_and_style: [4.0, 2.0],
-            },
-        ];
-        let mut sw = SoftwareCanvasRenderer::default();
-        let _ = sw.render(&WgpuCanvasFrameInput {
-            width: 64,
-            height: 64,
-            scene_key: 1,
-            uniforms,
-            edges: &edges,
-            cards: &[],
-            circles: &[],
-        });
-        let normal_r = sw.pixels[(16 * 64 + 32) * 4 + 2];
-        let high_fanout_r = sw.pixels[(32 * 64 + 32) * 4 + 2];
-        let dynamic_r = sw.pixels[(48 * 64 + 32) * 4 + 2];
-        assert!(normal_r >= 240, "expected normal edge ~255, got {normal_r}");
+        uniforms.edge_dim_params = edge_dim_params;
+        let mut software = SoftwareCanvasRenderer::default();
         assert!(
-            (55..=75).contains(&high_fanout_r),
-            "expected high-fanout edge ~64, got {high_fanout_r}"
+            software
+                .render(&WgpuCanvasFrameInput {
+                    width: 64,
+                    height: 64,
+                    scene_key: 1,
+                    uniforms,
+                    edges,
+                    cards: &[],
+                    circles: &[],
+                })
+                .is_some()
+        );
+        software
+            .pixels
+            .chunks_exact(4)
+            .map(|pixel| pixel[2])
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn horizontal_edge(length: f32, strength: f32, style: f32) -> EdgeInstance {
+        EdgeInstance {
+            point0: [8.0, 16.0],
+            point1: [8.0, 16.0],
+            point2: [8.0 + length, 16.0],
+            point3: [8.0 + length, 16.0],
+            color: [1.0, 1.0, 1.0, strength],
+            width_and_style: [4.0, style],
+        }
+    }
+
+    #[test]
+    fn software_stacked_dimmed_edges_do_not_add_up() {
+        let single = software_edge_red(&[horizontal_edge(40.0, 0.4, 0.0)], [1.0; 4], 1.0);
+        let stacked = software_edge_red(&[horizontal_edge(40.0, 0.4, 0.0); 20], [1.0; 4], 1.0);
+        assert!((100..=104).contains(&single));
+        assert_eq!(stacked, single);
+    }
+
+    #[test]
+    fn software_far_zoom_fades_weak_edges_and_keeps_strong_and_active_edges() {
+        let faded = [1.0, 0.0, 0.0, 0.0];
+        let weak = horizontal_edge(40.0, 0.4, 0.0);
+        assert!((39..=43).contains(&software_edge_red(&[weak], faded, 1.0)));
+        assert_eq!(
+            software_edge_red(&[horizontal_edge(40.0, 0.2, 0.0)], faded, 1.0),
+            0
+        );
+        assert_eq!(
+            software_edge_red(&[horizontal_edge(40.0, 1.0, 0.0)], faded, 1.0),
+            255
         );
         assert!(
-            dynamic_r >= 240,
-            "expected dynamic edge ~255, got {dynamic_r}"
+            (100..=104).contains(&software_edge_red(
+                &[horizontal_edge(40.0, 0.4, 2.0)],
+                faded,
+                1.0
+            ))
         );
+    }
+
+    #[test]
+    fn software_skips_edges_shorter_than_a_pixel() {
+        let short = [horizontal_edge(4.0, 1.0, 0.0)];
+        assert_eq!(software_edge_red(&short, [1.0; 4], 0.2), 0);
+        assert!(software_edge_red(&short, [1.0; 4], 0.5) > 0);
     }
 
     const FLAT_CURVE: [(f32, f32); 4] =
