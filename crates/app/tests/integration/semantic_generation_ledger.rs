@@ -2373,6 +2373,108 @@ async fn corrupt_task_record_does_not_block_media_trash() {
 }
 
 #[tokio::test]
+async fn an_unreadable_text_record_is_skipped_beside_media_records() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"kept image".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"text take".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"expired take".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "text-record").await;
+    write_node(&handle, NODE, "kept prompt").await;
+    let node = node_key(NODE);
+    let kept = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("kept take");
+    let text_task = TaskId::new();
+    let expired_task = TaskId::new();
+    let mut entry_paths = Vec::new();
+    for task in [&text_task, &expired_task] {
+        let discarded = handle
+            .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+            .await
+            .expect("discarded take");
+        handle
+            .discard_semantic_takes(
+                app::DiscardSemanticTakes::new(
+                    handle.project_epoch().expect("epoch"),
+                    node.clone(),
+                    vec![discarded[0].id().clone()],
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("discard");
+        let page = trash_page(&handle).await;
+        let candidate = format!("{}:0", task.as_str());
+        let entry = page
+            .entries()
+            .iter()
+            .find(|entry| entry.candidate() == Some(candidate.as_str()))
+            .expect("trash entry");
+        entry_paths.push(directory.join(format!(
+            ".openflow/trash/entries/{}.json",
+            entry.id().as_str()
+        )));
+    }
+    let mut record = record_value(&handle, &text_task).await;
+    record["engine"] = serde_json::Value::String("text".to_owned());
+    let text_record = serde_json::to_vec_pretty(&record).expect("text record");
+    let text_path = task_path(&directory, &text_task);
+    std::fs::write(&text_path, &text_record).expect("write text record");
+    handle.close_project().await.expect("close project");
+    for path in &entry_paths {
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("entry")).expect("entry record");
+        entry["removed_at"] = serde_json::Value::String("2020-01-01T00:00:00Z".to_owned());
+        std::fs::write(path, serde_json::to_vec(&entry).expect("encode entry"))
+            .expect("write entry");
+    }
+
+    handle
+        .open_project(ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen project");
+    common::wait_for_open_cleanup(&handle, &entry_paths[1]).await;
+    assert!(entry_paths[0].is_file());
+    let takes = candidate_takes(&handle, node).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), kept[0].id());
+
+    handle
+        .rename_symbol(
+            app::RenameSubject::Reference(app::Target::symbol(
+                SymbolId::parse(NODE).expect("node id"),
+                Vec::new(),
+            )),
+            SymbolId::parse("renamed").expect("new id"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("rename node");
+    let takes = candidate_takes(&handle, node_key("renamed")).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), kept[0].id());
+
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let project = handle.project_epoch().expect("epoch").project().clone();
+    let report = handle
+        .purge_project_trash(app::TrashPurgeApproval::everything(project, &page))
+        .expect("purge handle")
+        .result()
+        .await
+        .expect("purge");
+    assert_eq!(report.purged().len(), 1);
+    assert_eq!(
+        std::fs::read(&text_path).expect("text record kept"),
+        text_record
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn legacy_migration_adoption_writes_managed_results() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());

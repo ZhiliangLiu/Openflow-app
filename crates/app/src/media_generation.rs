@@ -1469,6 +1469,24 @@ async fn read_semantic_record(
         .map(Some)
 }
 
+async fn read_usable_semantic_record(
+    workspace: &Workspace,
+    project_id: &str,
+    task_id: &TaskId,
+) -> Result<Option<LoadedSemanticRecord>, AppError> {
+    match read_semantic_record(workspace, project_id, task_id).await {
+        Err(error) if error.code().as_str() == "app.task_not_resumable" => {
+            logging::warn!(
+                error.code = %error.code(),
+                task_id = task_id.as_str(),
+                "app.semantic_task_record_skipped"
+            );
+            Ok(None)
+        }
+        loaded => loaded,
+    }
+}
+
 async fn parse_semantic_record(
     workspace: &Workspace,
     project_id: &str,
@@ -1719,7 +1737,8 @@ pub(crate) async fn rekey_generation_ownership(
         let Ok(task_id) = TaskId::parse(stem) else {
             continue;
         };
-        let Some(mut loaded) = read_semantic_record(workspace, project.as_str(), &task_id).await?
+        let Some(mut loaded) =
+            read_usable_semantic_record(workspace, project.as_str(), &task_id).await?
         else {
             continue;
         };
@@ -2579,7 +2598,7 @@ pub(crate) async fn trash_candidate_location(
     let Some((task_id, index)) = trash_candidate_identity(entry) else {
         return Ok(None);
     };
-    let Some(loaded) = read_semantic_record(workspace, project_id, &task_id).await? else {
+    let Some(loaded) = read_usable_semantic_record(workspace, project_id, &task_id).await? else {
         return Ok(None);
     };
     let Some(node) = loaded.record.node_key() else {
@@ -2607,7 +2626,8 @@ pub(crate) async fn restored_semantic_candidate_for_trash_entry(
     let Some((task_id, index)) = trash_candidate_identity(entry) else {
         return Ok(None);
     };
-    let Some(mut loaded) = read_semantic_record(workspace, project_id, &task_id).await? else {
+    let Some(mut loaded) = read_usable_semantic_record(workspace, project_id, &task_id).await?
+    else {
         return Ok(None);
     };
     let Some(node) = loaded.record.node_key() else {
@@ -2644,7 +2664,8 @@ pub(crate) async fn removed_semantic_candidate_for_trash_entry(
     let Some((task_id, index)) = trash_candidate_identity(entry) else {
         return Ok(None);
     };
-    let Some(mut loaded) = read_semantic_record(workspace, project_id, &task_id).await? else {
+    let Some(mut loaded) = read_usable_semantic_record(workspace, project_id, &task_id).await?
+    else {
         return Ok(None);
     };
     let Some(node) = loaded.record.node_key() else {
@@ -4161,26 +4182,6 @@ impl AppHandle {
                 &project,
                 adopted,
             ));
-        }
-        if matches!(loaded.record.engine, StoredSemanticEngine::Text) {
-            let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
-            let store = SemanticTaskStore::restore(
-                scope.workspace().clone(),
-                scope.runtime_id(),
-                Arc::clone(&self.0.media),
-                scope.epoch().project().clone(),
-                scope.epoch().clone(),
-                task,
-                loaded,
-            )?;
-            store
-                .mark_terminal(
-                    &CancellationToken::new(),
-                    SemanticTaskState::ResultUnknown,
-                    Some(unknown.code().as_str()),
-                )
-                .await?;
-            return Err(unknown);
         }
         let generating_node = loaded.record.node_key();
         let _generating = generating_node

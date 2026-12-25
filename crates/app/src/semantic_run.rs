@@ -487,6 +487,7 @@ pub enum PreparedSemanticGeneration {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct SemanticProviderRequest {
     pub request: MediaRequest,
     pub identity: SemanticProviderIdentity,
