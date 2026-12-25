@@ -32,10 +32,11 @@ pub use agent::{
 };
 pub use canvas::{
     ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocument, CanvasNode,
-    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, MediaNodeKind,
-    NodeId, NodeLayoutHint, NoteContent, Point,
+    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, FilmShot, MediaContent,
+    MediaNodeKind, NodeId, NodeLayoutHint, NoteContent, Point,
     ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
-    NodeLayout, SemanticNodeRole, Size, ViewPatch, Viewport,
+    NodeLayout, RowCard, SemanticNodeRole, Size, ViewPatch, Viewport, film_order, natural_compare,
+    stack_in_columns,
 };
 pub use connectors::{
     ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
@@ -84,7 +85,7 @@ pub use crate::platform_entry::{
 };
 pub use crate::project_library::{
     LegacyMigration, LegacyMigrationAdoption, LegacyMigrationDiagnostic, LegacyMigrationOutcome,
-    LegacyMigrationOutput, LegacyMigrationValidation, LegacyProjectInspection,
+    LegacyMigrationValidation, LegacyProjectInspection,
 };
 pub use crate::project_overview::project_export_file_name;
 pub use crate::semantic::{
@@ -1912,37 +1913,24 @@ impl CandidateCost {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum CandidateTakePreview {
-    Media {
-        media_type: MediaType,
-        mime_type: String,
-        size_bytes: u64,
-        width: Option<u32>,
-        height: Option<u32>,
-        duration_milliseconds: Option<u64>,
-    },
-    Text {
-        characters: usize,
-        excerpt: String,
-    },
+pub struct CandidateTakePreview {
+    pub media_type: MediaType,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_milliseconds: Option<u64>,
 }
 
 impl CandidateTakePreview {
-    pub fn media(media_type: MediaType, mime_type: impl Into<String>, size_bytes: u64) -> Self {
-        Self::Media {
+    pub fn new(media_type: MediaType, mime_type: impl Into<String>, size_bytes: u64) -> Self {
+        Self {
             media_type,
             mime_type: mime_type.into(),
             size_bytes,
             width: None,
             height: None,
             duration_milliseconds: None,
-        }
-    }
-
-    pub fn text(characters: usize, excerpt: impl Into<String>) -> Self {
-        Self::Text {
-            characters,
-            excerpt: excerpt.into(),
         }
     }
 }

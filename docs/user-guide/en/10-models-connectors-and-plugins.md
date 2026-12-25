@@ -8,7 +8,7 @@ Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), or select **
 
 ## Text Models
 
-Open **Settings > Text models** to manage the language model providers that power the AI assistant, text generation nodes, and script/canvas workflows.
+Open **Settings > Text models** to manage the language model providers that power the AI assistant, AI prompt help, and script/canvas workflows.
 
 ![Text models settings page showing providers and model table](../assets/screenshots/en/settings-text-models.png)
 

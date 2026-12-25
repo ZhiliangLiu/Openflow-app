@@ -25,12 +25,6 @@ const GENERATION_XML: &str = r#"<video-gen id="shot" name="街景">
 </video-gen>
 "#;
 
-const TEXT_GENERATION_XML: &str = r#"<text-gen id="talk" name="旁白">
-  <params model="text-preview" provider="studio" />
-  <prompt>@{linxiao} 推门。</prompt>
-</text-gen>
-"#;
-
 fn path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("workspace path")
 }
@@ -178,6 +172,60 @@ async fn checked_canvas_edits_commit_one_undo_step() {
         .expect("undo step");
     let text = read(&handle, "canvases/main/canvas.json").await;
     assert!(!text.contains("\"id\": \"c1\""));
+}
+
+#[tokio::test]
+async fn moving_several_cards_in_one_edit_is_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let base = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![
+            note_node("first", "first", 0.0, 0.0),
+            note_node("second", "second", 100.0, 0.0),
+            note_node("third", "third", 200.0, 0.0),
+        ])
+        .expect("nodes");
+    write_bytes(
+        &handle,
+        "canvases/main/canvas.json",
+        base.to_bytes().expect("canvas bytes"),
+    )
+    .await;
+    let before = read(&handle, "canvases/main/canvas.json").await;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+
+    let patches = ["first", "second", "third"]
+        .into_iter()
+        .zip([400.0, 800.0, 1200.0])
+        .map(|(id, y)| ViewPatch::MoveNode {
+            node: NodeId::parse(id).expect("node id"),
+            position: Point::new(50.0, y).expect("point"),
+        })
+        .collect();
+    handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(view.revision().clone())
+                .rebase_layout_only(true)
+                .with_patches(patches),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("moved cards");
+    assert_ne!(read(&handle, "canvases/main/canvas.json").await, before);
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
 }
 
 #[tokio::test]
@@ -737,33 +785,6 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
         )
         .await;
     assert!(frame_video.is_err());
-}
-
-#[tokio::test]
-async fn text_generation_accepts_an_attachment_binding() {
-    let temp = tempfile::tempdir().expect("temp");
-    let (_app, handle) = common::start_app(&temp).await;
-    create_project(&handle, &temp).await;
-    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
-    write_bytes(
-        &handle,
-        "media/imports/portrait.png",
-        vec![0x89, b'P', b'N', b'G'],
-    )
-    .await;
-    write(&handle, "canvases/main/nodes/talk.xml", TEXT_GENERATION_XML).await;
-    refresh(&handle).await;
-    let talk = node_key("talk");
-
-    handle
-        .bind_semantic_generation_input(
-            SemanticInputBindingRequest::new(talk, "attachment", "linxiao"),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("attachment binding");
-    let text = read(&handle, "canvases/main/nodes/talk.xml").await;
-    assert!(text.contains("role=\"attachment\" target=\"linxiao\""));
 }
 
 #[tokio::test]

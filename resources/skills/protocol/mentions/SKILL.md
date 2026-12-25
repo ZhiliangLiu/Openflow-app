@@ -19,19 +19,19 @@ metadata:
 
 | Selector | Meaning |
 | --- | --- |
-| `#name` | Display name; in image/video prompts a Character's `#name` is only for quoted dialogue (text prompts allow it; outside quotes warns) |
+| `#name` | Display name; in image/video prompts a Character's `#name` is only for quoted dialogue (outside quotes warns) |
 | `#summary` | Entity or document summary |
 | `#desc` | Entity or variant description |
 | `#anchor` | English visual anchor (`<anchor lang="en">`) of an entity or variant; without one it expands the description and emits the warning `project_model.ref.anchor_missing` |
 | `#image` | Primary image of an entity, variant, image/video media, or image/video generation node; on a video this is its first frame |
-| `#output` | Adopted output of a generation node (media or text output) |
+| `#output` | Adopted media output of a generation node |
 | `#first` | First displayed frame of a video |
 | `#last` | Last displayed frame of a video |
 | `#t=<time>` | Frame at a timestamp: `#t=2.5s`, `#t=2500ms`, `#t=1:02.5` |
 | `#f=<index>` | Frame at a zero-based frame index (`#f=24`) |
 | `#at=<ratio>` | Frame at a relative position: `#at=0.5` (or `#at=50%`) |
 
-Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#last}`, `@{shot01#t=2.5s}`, `@{script/s02}` (document section, valid in a text generation node prompt), `@{media:imports/ref.mp4#t=3800ms}`.
+Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#last}`, `@{shot01#t=2.5s}`, `@{script/s02}` (document section, valid in documents), `@{media:imports/ref.mp4#t=3800ms}`.
 
 ## Scope rules
 
@@ -40,7 +40,7 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 - **Scratch scope:** `.openflow/scratch/<session>/` belongs to temporary Inspector generation on an entity. It is never in Git, the Library, or a canvas. Agents must not write there.
 - **References look upward only.** A canvas or scratch source resolves a root in its own scope first, then in Global. It can never resolve a node defined only in another canvas or scratch session.
 - **Global sources never reference generation nodes.** Entities and documents live in Global and cannot reference any generation node. Documents never reference generation nodes.
-- **Documents in prompts.** Only text generation nodes may reference documents and document sections, for example `@{ep01-script}` or `@{ep01-script/s02}`; a referenced heading must carry an explicit `{#s02}` anchor. Image, video, and audio generation prompts never reference documents or document sections: write the needed script, storyboard, dialogue, or action text directly into the prompt.
+- **Documents in prompts.** Generation prompts never reference documents or document sections: write the needed script, storyboard, dialogue, or action text directly into the prompt. Documents may reference other documents and sections, for example `@{ep01-script}` or `@{ep01-script/s02}`; a referenced heading must carry an explicit `{#s02}` anchor.
 - **Sharing is promotion.** To reuse a generated result outside its canvas, save it into an entity variant (Save to entity or Save as new variant), then reference the entity. Never copy node IDs or node files across canvases.
 - **Shadowing.** A local node with the same ID as a global entity or document shadows that global root inside its own canvas; the reference resolves to the local node and emits a warning.
 

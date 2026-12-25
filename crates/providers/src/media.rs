@@ -571,7 +571,7 @@ pub(crate) async fn price(
         .map_err(|_| ProviderError::unsupported("selected media model has no parameter schema"))?;
     if request
         .kind
-        .is_some_and(|kind| schema.media_type != Some(kind))
+        .is_some_and(|kind| schema.media_type != kind)
     {
         return Err(ProviderError::unsupported(
             "selected media model does not match the price request type",

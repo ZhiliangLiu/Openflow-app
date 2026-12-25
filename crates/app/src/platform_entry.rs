@@ -29,7 +29,7 @@ use providers::{
     CreativeField, CreativeValues, ExclusiveRolePair, InputRoleSpec, MediaInput, MediaSelection,
     ModelParameterSchema, ParameterValueType as ProviderParameterValueType, PriceReference,
     PriceRequest, PromptSlotSyntax, ProviderDescriptor, ReferenceRole, SchemaDiagnostic,
-    SchemaDiagnosticCode, SlotNumbering, TextRequest,
+    SchemaDiagnosticCode, SlotNumbering,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1333,7 +1333,7 @@ pub struct SemanticModelSchema {
     provider: String,
     model: String,
     family: String,
-    media_type: Option<String>,
+    media_type: String,
     supports_vision: bool,
     requires_prompt: bool,
     supports_negative_prompt: bool,
@@ -1350,9 +1350,7 @@ impl SemanticModelSchema {
             provider: schema.provider_id.clone(),
             model: schema.model.clone(),
             family: schema.family.clone(),
-            media_type: schema
-                .media_type
-                .map(|media_type| media_type.as_str().to_owned()),
+            media_type: schema.media_type.as_str().to_owned(),
             supports_vision: schema.supports_vision,
             requires_prompt: schema.requires_prompt,
             supports_negative_prompt: schema.supports_negative_prompt,
@@ -1380,8 +1378,8 @@ impl SemanticModelSchema {
         &self.family
     }
 
-    pub fn media_type(&self) -> Option<&str> {
-        self.media_type.as_deref()
+    pub fn media_type(&self) -> &str {
+        &self.media_type
     }
 
     pub fn supports_vision(&self) -> bool {
@@ -1585,19 +1583,17 @@ fn semantic_node_missing(node: &SymbolId) -> Diagnostic {
     .with_expected(format!("a generation node named {node}"))
 }
 
-fn model_task(kind: GenerationKind) -> ModelTask {
+pub(crate) fn model_task(kind: GenerationKind) -> Option<ModelTask> {
     match kind {
-        GenerationKind::Text => ModelTask::Text,
-        GenerationKind::Image => ModelTask::Image,
-        GenerationKind::Video => ModelTask::Video,
-        GenerationKind::Audio => ModelTask::Audio,
-        _ => ModelTask::Text,
+        GenerationKind::Image => Some(ModelTask::Image),
+        GenerationKind::Video => Some(ModelTask::Video),
+        GenerationKind::Audio => Some(ModelTask::Audio),
+        _ => None,
     }
 }
 
 fn provider_media_type(kind: GenerationKind) -> Option<providers::MediaType> {
     match kind {
-        GenerationKind::Text => None,
         GenerationKind::Image => Some(providers::MediaType::Image),
         GenerationKind::Video => Some(providers::MediaType::Video),
         GenerationKind::Audio => Some(providers::MediaType::Audio),
@@ -1614,12 +1610,12 @@ fn semantic_media_type(media_type: media::contracts::MediaType) -> SemanticMedia
     }
 }
 
-fn generation_kind_for_provider_media(media_type: Option<providers::MediaType>) -> GenerationKind {
+fn generation_kind_for_provider_media(media_type: providers::MediaType) -> Option<GenerationKind> {
     match media_type {
-        Some(providers::MediaType::Image) => GenerationKind::Image,
-        Some(providers::MediaType::Video) => GenerationKind::Video,
-        Some(providers::MediaType::Audio) => GenerationKind::Audio,
-        Some(_) | None => GenerationKind::Text,
+        providers::MediaType::Image => Some(GenerationKind::Image),
+        providers::MediaType::Video => Some(GenerationKind::Video),
+        providers::MediaType::Audio => Some(GenerationKind::Audio),
+        _ => None,
     }
 }
 
@@ -1653,9 +1649,11 @@ fn resolve_neutral_semantic_node_schema(
         .with_expected("a generation node");
         return Err(vec![diagnostic]);
     }
-    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
     let parameters = row.generation_params();
-    let defaults = snapshot.manifest().model_defaults().get(model_task(kind));
+    let defaults = row
+        .generation_kind()
+        .and_then(model_task)
+        .and_then(|task| snapshot.manifest().model_defaults().get(task));
     let provider = parameters
         .and_then(|parameters| parameters.provider())
         .map(str::to_owned)
@@ -1679,16 +1677,12 @@ fn resolve_neutral_semantic_node_schema(
         .with_role(InputRole::VoiceReference)
         .with_role(InputRole::BackgroundAudio)
         .with_role(InputRole::LipSyncAudio)
-        .with_role(InputRole::SystemContext)
         .with_role(InputRole::Attachment)
         .with_capacity(8, 2, 2)
         .with_style_slots(4);
     if let Some(parameters) = parameters {
         for name in parameters.attributes().keys() {
-            if !matches!(
-                name.as_str(),
-                "provider" | "model" | "mode" | "vision" | "doc-glossary"
-            ) {
+            if !is_structural_parameter(name) {
                 schema = schema.with_parameter(
                     name.clone(),
                     ParameterRule::new(ParameterValueType::Text),
@@ -1750,7 +1744,6 @@ fn provider_input_role(role: ReferenceRole) -> InputRole {
         ReferenceRole::AudioReference => InputRole::AudioReference,
         ReferenceRole::BackgroundAudio => InputRole::BackgroundAudio,
         ReferenceRole::LipSyncAudio => InputRole::LipSyncAudio,
-        ReferenceRole::SystemContext => InputRole::SystemContext,
         ReferenceRole::Attachment => InputRole::Attachment,
         _ => InputRole::Attachment,
     }
@@ -1770,7 +1763,6 @@ fn provider_reference_role(role: InputRole) -> ReferenceRole {
         InputRole::AudioReference => ReferenceRole::AudioReference,
         InputRole::BackgroundAudio => ReferenceRole::BackgroundAudio,
         InputRole::LipSyncAudio => ReferenceRole::LipSyncAudio,
-        InputRole::SystemContext => ReferenceRole::SystemContext,
         InputRole::Attachment => ReferenceRole::Attachment,
         _ => ReferenceRole::Attachment,
     }
@@ -1786,7 +1778,7 @@ fn preview_slot_media_type(
     }
     match slot.source() {
         SlotSource::Media { path, .. } => Some(providers_media_type(media_type_for_path(path))),
-        _ => schema.media_type,
+        _ => Some(schema.media_type),
     }
 }
 
@@ -1806,11 +1798,11 @@ fn render_preview_prompt(plan: &CompilePlan, schema: &ModelParameterSchema) -> S
         let modality_index = modality_counts.get(&media_type).copied().unwrap_or(0);
         modality_counts.insert(media_type, modality_index.saturating_add(1));
         let reference_position = match schema.media_type {
-            Some(providers::MediaType::Video) => {
+            providers::MediaType::Video => {
                 reference_count = reference_count.saturating_add(1);
                 Some(reference_count)
             }
-            Some(providers::MediaType::Image)
+            providers::MediaType::Image
                 if media_type == Some(providers::MediaType::Image)
                     && matches!(
                         role,
@@ -1844,14 +1836,6 @@ fn render_preview_prompt(plan: &CompilePlan, schema: &ModelParameterSchema) -> S
                 {
                     text.push(' ');
                 }
-                text.push_str(value);
-                after_slot = false;
-            }
-            PromptPart::Language(value) => {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str("Language: ");
                 text.push_str(value);
                 after_slot = false;
             }
@@ -1901,7 +1885,7 @@ fn is_opening_delimiter(character: char) -> bool {
 fn omits_visual_markers(schema: &ModelParameterSchema) -> bool {
     matches!(
         schema.media_type,
-        Some(providers::MediaType::Image | providers::MediaType::Video)
+        providers::MediaType::Image | providers::MediaType::Video
     ) && schema.effective_prompt_slot_syntax() == PromptSlotSyntax::semantic_omit()
 }
 
@@ -2062,7 +2046,7 @@ fn translate_model_schema(
     kind: GenerationKind,
 ) -> Result<ModelSchema, Vec<SchemaIssue>> {
     let expected_media_type = provider_media_type(kind);
-    if provider_schema.media_type != expected_media_type {
+    if Some(provider_schema.media_type) != expected_media_type {
         return Err(vec![SchemaIssue {
             code: DiagnosticCode::MODEL_UNAVAILABLE,
             field: Some("model".to_owned()),
@@ -2145,10 +2129,7 @@ fn translate_model_schema(
 }
 
 fn is_structural_parameter(name: &str) -> bool {
-    matches!(
-        name,
-        "provider" | "model" | "mode" | "vision" | "doc-glossary"
-    )
+    matches!(name, "provider" | "model" | "mode")
 }
 
 fn is_creative_parameter(name: &str) -> bool {
@@ -2311,15 +2292,8 @@ pub(crate) fn provider_schema_digest(schema: &ModelParameterSchema) -> String {
     update_schema_hash(&mut hasher, &schema.provider_id);
     update_schema_hash(&mut hasher, &schema.model);
     update_schema_hash(&mut hasher, &schema.family);
-    match schema.media_type {
-        Some(media_type) => {
-            hasher.update(&[1]);
-            update_schema_hash(&mut hasher, media_type.as_str());
-        }
-        None => {
-            hasher.update(&[0]);
-        }
-    }
+    hasher.update(&[1]);
+    update_schema_hash(&mut hasher, schema.media_type.as_str());
     hasher.update(&[schema.supports_vision as u8]);
     hasher.update(&[schema.supports_negative_prompt as u8]);
     hasher.update(&[schema.requires_prompt as u8]);
@@ -2531,7 +2505,7 @@ fn slot_source_path(snapshot: &CoreSemanticSnapshot, source: &SlotSource) -> Opt
                 .ok()
                 .and_then(|target| target.media().map(|media| media.path().to_owned()))
         }
-        SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => None,
+        SlotSource::PendingUpstream { .. } => None,
         _ => None,
     }
 }
@@ -2699,12 +2673,11 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move {
             let scope = handle.capture_semantic_run_scope()?;
-            let cancel = CancellationToken::new();
             let selection = selection
                 .as_ref()
                 .map(|(provider, model)| (provider.as_str(), model.as_str()));
             match handle
-                .resolve_semantic_node_schema_with_selection(&scope, &node, &cancel, selection)
+                .resolve_semantic_node_schema_with_selection(&scope, &node, selection)
                 .await?
             {
                 Ok(resolved) => {
@@ -2725,8 +2698,7 @@ impl AppHandle {
         node: &NodeKey,
     ) -> Option<SemanticModelSchema> {
         let scope = self.capture_semantic_run_scope().ok()?;
-        let cancel = CancellationToken::new();
-        match self.resolve_semantic_node_schema(&scope, node, &cancel).await {
+        match self.resolve_semantic_node_schema(&scope, node).await {
             Ok(Ok(resolved)) => resolved
                 .provider_schema
                 .as_ref()
@@ -2772,10 +2744,7 @@ impl AppHandle {
                 return Err(app_error("app.cancelled"));
             }
             app.ensure_semantic_scope_current(&scope)?;
-            let resolved = match app
-                .resolve_semantic_node_schema(&scope, &node, &cancel)
-                .await?
-            {
+            let resolved = match app.resolve_semantic_node_schema(&scope, &node).await? {
                 Ok(resolved) => resolved,
                 Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
             };
@@ -2815,10 +2784,7 @@ impl AppHandle {
         }
         self.ensure_semantic_scope_current(scope)?;
         let mut extra_diagnostics: Vec<Diagnostic> = Vec::new();
-        let resolved = match self
-            .resolve_semantic_node_schema(scope, node, cancel)
-            .await?
-        {
+        let resolved = match self.resolve_semantic_node_schema(scope, node).await? {
             Ok(resolved) => resolved,
             Err(diagnostics)
                 if prompt_override.is_some()
@@ -3028,7 +2994,7 @@ impl AppHandle {
                         }
                     };
                     let price_request = match &resolved.provider_schema {
-                        Some(provider_schema) if provider_schema.media_type.is_some() => {
+                        Some(provider_schema) => {
                             match build_semantic_price_request(
                                 provider_schema,
                                 &plan,
@@ -3042,7 +3008,7 @@ impl AppHandle {
                                 }
                             }
                         }
-                        Some(_) | None => None,
+                        None => None,
                     };
                     let render_inputs = RenderInputs::new(sources);
                     let fingerprint = plan.fingerprint().to_owned();
@@ -3081,9 +3047,8 @@ impl AppHandle {
         &self,
         scope: &SemanticRunScope,
         node: &NodeKey,
-        cancel: &CancellationToken,
     ) -> Result<Result<SemanticNodeSchema, Vec<Diagnostic>>, AppError> {
-        self.resolve_semantic_node_schema_with_selection(scope, node, cancel, None)
+        self.resolve_semantic_node_schema_with_selection(scope, node, None)
             .await
     }
 
@@ -3091,7 +3056,6 @@ impl AppHandle {
         &self,
         scope: &SemanticRunScope,
         node: &NodeKey,
-        cancel: &CancellationToken,
         selection: Option<(&str, &str)>,
     ) -> Result<Result<SemanticNodeSchema, Vec<Diagnostic>>, AppError> {
         let snapshot = scope.snapshot();
@@ -3110,10 +3074,12 @@ impl AppHandle {
             .with_expected("a generation node");
             return Ok(Err(vec![diagnostic]));
         }
-        let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+        let Some(kind) = row.generation_kind() else {
+            return Ok(Err(vec![semantic_node_missing(node.id())]));
+        };
         let parameters = row.generation_params();
         let manifest = snapshot.manifest();
-        let defaults = manifest.model_defaults().get(model_task(kind));
+        let defaults = model_task(kind).and_then(|task| manifest.model_defaults().get(task));
         let explicit_provider = parameters.and_then(|parameters| parameters.provider());
         let explicit_model = parameters.and_then(|parameters| parameters.model());
         let (provider, model) = if let Some((provider, model)) = selection {
@@ -3160,42 +3126,9 @@ impl AppHandle {
             };
             (provider, model)
         };
-        let (provider_schema, identity, schema_digest) = if kind == GenerationKind::Text {
-            let selection = match self.resolve_text_selection(&provider, &model, cancel).await {
-                Ok(selection) => selection,
-                Err(_) if cancel.is_cancelled() => return Err(app_error("app.cancelled")),
-                Err(_) => {
-                    return Ok(Err(vec![
-                        Diagnostic::new(
-                            DiagnosticCode::MODEL_UNAVAILABLE,
-                            Severity::Error,
-                            row.definition().clone(),
-                            row.revision().to_owned(),
-                        )
-                        .with_field("model")
-                        .with_expected("a configured text model pair"),
-                    ]));
-                }
-            };
-            let Some(provider_schema) = self.text_model_schema(&provider, &model) else {
-                let diagnostic = Diagnostic::new(
-                    DiagnosticCode::MODEL_UNAVAILABLE,
-                    Severity::Error,
-                    row.definition().clone(),
-                    row.revision().to_owned(),
-                )
-                .with_field("model")
-                .with_expected("a declared text model schema");
-                return Ok(Err(vec![diagnostic]));
-            };
-            let identity = SemanticProviderIdentity::new(
-                provider.clone(),
-                "text".to_owned(),
-                selection.connection_revision.clone(),
-            );
-            let schema_digest = provider_schema_digest(&provider_schema);
-            (provider_schema, identity, schema_digest)
-        } else if let Some(plugin) = self.0.ports.semantic_media_provider().cloned() {
+        let (provider_schema, identity, schema_digest) = if let Some(plugin) =
+            self.0.ports.semantic_media_provider().cloned()
+        {
             let descriptor = plugin.descriptor();
             if descriptor.id != provider {
                 let diagnostic = Diagnostic::new(
@@ -3355,39 +3288,6 @@ impl AppHandle {
             revision: row.revision().to_owned(),
             definition: row.definition().clone(),
         }))
-    }
-
-    async fn resolve_text_selection(
-        &self,
-        provider: &str,
-        model: &str,
-        cancel: &CancellationToken,
-    ) -> Result<agent::ModelSelection, AppError> {
-        let resolver =
-            crate::adapters::model_stream::AppModelResolver::new(Arc::downgrade(&self.0));
-        agent::ModelResolver::resolve(
-            &resolver,
-            agent::ModelResolveRequest::new(provider.to_owned(), model.to_owned()),
-            cancel.clone(),
-        )
-        .await
-        .map_err(AppError::from)
-    }
-
-    fn text_model_schema(&self, provider: &str, model: &str) -> Option<ModelParameterSchema> {
-        for value in crate::adapters::model_stream::provider_values_from_settings(self) {
-            let Ok((config, _)) = providers::provider_config_from_value(&value) else {
-                continue;
-            };
-            if config.id != provider {
-                continue;
-            }
-            let Some(config) = config.model(model) else {
-                continue;
-            };
-            return Some(providers::text_model_schema(provider, config));
-        }
-        None
     }
 
     async fn probe_semantic_facts(
@@ -3621,7 +3521,7 @@ impl AppHandle {
                     };
                     (path, selector, time_range, media_type)
                 }
-                SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => {
+                SlotSource::PendingUpstream { .. } => {
                     return Err(vec![resolved.diagnostic(
                         DiagnosticCode::MODEL_UNAVAILABLE,
                         Some("media"),
@@ -3705,9 +3605,7 @@ impl AppHandle {
         {
             let descriptor = plugin.descriptor();
             if descriptor.id != provider.provider_id() {
-                return self
-                    .materialize_semantic_text_request(plan, ready, cancel)
-                    .await;
+                return Err(app_error("model_unavailable"));
             }
             let Some(provider_schema) = plugin.parameter_schema(model) else {
                 return Err(app_error("model_unavailable"));
@@ -3716,25 +3614,16 @@ impl AppHandle {
         } else {
             let snapshot = self.media_snapshot().await?;
             let Some(descriptor) = snapshot.descriptor(provider.provider_id()) else {
-                return self
-                    .materialize_semantic_text_request(plan, ready, cancel)
-                    .await;
+                return Err(app_error("model_unavailable"));
             };
             if descriptor.id != provider.provider_id() {
-                return self
-                    .materialize_semantic_text_request(plan, ready, cancel)
-                    .await;
+                return Err(app_error("model_unavailable"));
             }
             let Some(provider_schema) = snapshot.schema(provider.provider_id(), model) else {
                 return Err(app_error("model_unavailable"));
             };
             provider_schema
         };
-        if provider_schema.media_type.is_none() {
-            return self
-                .materialize_semantic_text_request(plan, ready, cancel)
-                .await;
-        }
         if plan.slots().len() != ready.render_inputs().media_sources().len() {
             return Err(app_error("required_slot_unavailable"));
         }
@@ -3812,77 +3701,10 @@ impl AppHandle {
                 _ => {}
             }
         }
-        Ok(SemanticProviderRequest::Media {
+        Ok(SemanticProviderRequest {
             request: rendered.request,
             identity: ready.provider().clone(),
         })
-    }
-
-    async fn materialize_semantic_text_request(
-        &self,
-        plan: &CompilePlan,
-        ready: &PreparedSemanticRequest,
-        cancel: &CancellationToken,
-    ) -> Result<SemanticProviderRequest, AppError> {
-        let provider = ready.provider();
-        let model = plan.params().get("model").unwrap_or_default().to_owned();
-        let selection = self
-            .resolve_text_selection(provider.provider_id(), &model, cancel)
-            .await?;
-        let mut blocks = Vec::new();
-        let mut text = String::new();
-        for part in plan.prompt() {
-            match part {
-                PromptPart::Text(value) => text.push_str(value),
-                PromptPart::Language(language) => {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str("Language: ");
-                    text.push_str(language);
-                }
-                PromptPart::Slot(index) => {
-                    if !text.is_empty() {
-                        blocks.push(providers::MessageBlock::text(std::mem::take(&mut text)));
-                    }
-                    let Some(source) = ready.render_inputs().media_sources().get(*index) else {
-                        return Err(app_error("required_slot_unavailable"));
-                    };
-                    let (workspace, root) = self.current_project()?;
-                    let input = materialize_semantic_media_input(
-                        &workspace,
-                        &root,
-                        &self.0.ports,
-                        source,
-                        plan.slots()
-                            .get(*index)
-                            .ok_or_else(|| app_error("required_slot_unavailable"))?,
-                        LANGUAGE_MODEL_FRAME_EDGE,
-                        cancel,
-                    )
-                    .await?;
-                    blocks.push(providers::MessageBlock::image(input));
-                }
-                _ => {}
-            }
-        }
-        if !text.is_empty() || blocks.is_empty() {
-            blocks.push(providers::MessageBlock::text(text));
-        }
-        let mut request = TextRequest::new(
-            selection.model_id.clone(),
-            vec![providers::Message::new(
-                providers::MessageRole::User,
-                blocks,
-            )],
-        );
-        if selection.max_output_tokens > 0 {
-            request = request.with_max_output_tokens(selection.max_output_tokens);
-        }
-        request
-            .validate_limits(&providers::TextRequestLimits::node_generation())
-            .map_err(AppError::from)?;
-        Ok(SemanticProviderRequest::Text { request, selection })
     }
 }
 
@@ -4037,11 +3859,14 @@ fn build_semantic_price_request(
     facts: &BTreeMap<String, MediaFactEntry>,
     resolved: &SemanticNodeSchema,
 ) -> Result<PriceRequest, Vec<Diagnostic>> {
-    let schema = translate_model_schema(
-        provider_schema,
-        generation_kind_for_provider_media(provider_schema.media_type),
-    )
-    .map_err(|issues| {
+    let Some(kind) = generation_kind_for_provider_media(provider_schema.media_type) else {
+        return Err(vec![resolved.diagnostic(
+            DiagnosticCode::MODEL_UNAVAILABLE,
+            Some("model"),
+            "a model declared for image, video or audio generation",
+        )]);
+    };
+    let schema = translate_model_schema(provider_schema, kind).map_err(|issues| {
         issues
             .iter()
             .map(|issue| {
@@ -4065,9 +3890,7 @@ fn build_semantic_price_request(
             .collect());
     }
     let mut price = PriceRequest::new(schema.provider(), schema.model());
-    price.kind = provider_media_type(generation_kind_for_provider_media(
-        provider_schema.media_type,
-    ));
+    price.kind = Some(provider_schema.media_type);
     price.parameters = parameters.values;
     for (slot, source) in plan.slots().iter().zip(sources) {
         let path = source.path().as_str();

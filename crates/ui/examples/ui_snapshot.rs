@@ -82,10 +82,10 @@ const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" na
   </variant>
 </entity>
 "#;
-const SEMANTIC_SAMPLE_GENERATION: &str = r#"<text-gen id="shot01" name="雨夜推门">
-  <params provider="snapshot-provider" model="snapshot-model" vision="false" />
+const SEMANTIC_SAMPLE_GENERATION: &str = r#"<image-gen id="shot01" name="雨夜推门">
+  <params provider="snapshot-media" model="snapshot-image" />
   <prompt>@{linxiao} 推开 @{inn} 的木门，雨丝斜落，灯笼反光。</prompt>
-</text-gen>
+</image-gen>
 "#;
 const SEMANTIC_SAMPLE_TITLE_CARD: &str = r##"<video-gen id="title_card" name="二十年前">
   <params provider="openflow-local" model="title-card" duration="5" ratio="16:9" resolution="1080p" fps="24" layout="center" font_size="large" text_color="#F5E6C8" text_style="shadow" background_color="#000000" fit="cover" motion="push-in" look="sepia" fade_in="0.5" fade_out="0.5" text_fade="true" />
@@ -1677,7 +1677,6 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
         ("hero", "character", "林霄"),
         ("partner", "character", "苏晚"),
         ("inn", "location", "客栈"),
-        ("ink", "style", "水墨"),
     ] {
         let entity = format!(
             "<entity id=\"{id}\" kind=\"{kind}\" name=\"{name}\">\n  <summary>{name}</summary>\n  <variant id=\"default\" name=\"Default\">\n    <desc>{name}</desc>\n  </variant>\n</entity>\n"
@@ -1690,64 +1689,39 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
             )
             .await?;
     }
-    for (file, id, title) in [
-        ("docs/episode.md", "episode", "Episode Script"),
-        ("docs/notes.md", "notes", "Scene Notes"),
+    for (id, name, inputs, prompt) in [
+        ("shot-01", "镜头1", &[("first-frame", "key-01")][..], "@{hero} 走进 @{inn}。"),
+        (
+            "shot-02",
+            "镜头2",
+            &[("sequence", "shot-01"), ("first-frame", "bridge-02")][..],
+            "@{hero} 在 @{inn} 里坐下。",
+        ),
+        (
+            "shot-03",
+            "镜头3",
+            &[("sequence", "shot-02"), ("reference-image", "mood")][..],
+            "@{hero} 望向 @{inn} 的窗外。",
+        ),
+        ("shot-04", "镜头4", &[("first-frame", "key-04")][..], "@{hero} 遇见 @{partner}。"),
+        (
+            "shot-05",
+            "镜头5",
+            &[
+                ("sequence", "shot-04"),
+                ("reference-image", "mood"),
+                ("reference-image", "pose-05"),
+            ][..],
+            "@{hero} 与 @{partner} 对峙。",
+        ),
+        ("shot-06", "镜头6", &[("sequence", "shot-05")][..], "@{hero} 转身离开。"),
     ] {
-        let content = format!(
-            "---\nid: {id}\nkind: script\nname: {title}\n---\n\n## Opening {{#s01}}\n\n{title}\n"
-        );
-        handle
-            .write_project_file(&WorkspacePath::parse(file)?, &content, None)
-            .await?;
-    }
-    for index in 1..=8 {
-        let shot_id = format!("shot-{index:02}");
-        let mut inputs = String::new();
-        if index >= 2 {
-            inputs.push_str(&format!(
-                "    <ref role=\"sequence\" target=\"shot-{:02}\" />\n",
-                index - 1
-            ));
-            inputs.push_str(&format!(
-                "    <ref role=\"first-frame\" target=\"anchor-{:02}\" />\n",
-                index - 1
-            ));
-        }
-        match index {
-            2 => inputs.push_str("    <ref role=\"reference-image\" target=\"exclusive-1\" />\n"),
-            4 => inputs.push_str("    <ref role=\"reference-image\" target=\"exclusive-2\" />\n"),
-            6 => inputs.push_str("    <ref role=\"reference-image\" target=\"exclusive-3\" />\n"),
-            _ => {}
-        }
+        let inputs: String = inputs
+            .iter()
+            .map(|(role, target)| format!("    <ref role=\"{role}\" target=\"{target}\" />\n"))
+            .collect();
         let xml = format!(
-            "<video-gen id=\"{shot_id}\" name=\"Shot {index:02}\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n{inputs}  </inputs>\n  <prompt>@{{hero}} and @{{partner}} in @{{inn}}, @{{ink}} style. Shot {index:02}.</prompt>\n</video-gen>\n"
-        );
-        handle
-            .write_project_file(
-                &WorkspacePath::parse(&format!("canvases/main/nodes/{shot_id}.xml"))?,
-                &xml,
-                None,
-            )
-            .await?;
-    }
-    for index in 1..=7 {
-        let anchor_id = format!("anchor-{index:02}");
-        let xml = format!(
-            "<image-gen id=\"{anchor_id}\" name=\"Bridge frame {index:02}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <inputs>\n    <ref role=\"reference-image\" target=\"shot-{index:02}\" />\n  </inputs>\n  <prompt>Bridge frame from shot {index:02}.</prompt>\n</image-gen>\n"
-        );
-        handle
-            .write_project_file(
-                &WorkspacePath::parse(&format!("canvases/main/nodes/{anchor_id}.xml"))?,
-                &xml,
-                None,
-            )
-            .await?;
-    }
-    for index in 1..=3 {
-        let id = format!("exclusive-{index}");
-        let xml = format!(
-            "<image-gen id=\"{id}\" name=\"Exclusive reference {index}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>Exclusive reference {index}.</prompt>\n</image-gen>\n"
+            "<video-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n{inputs}  </inputs>\n  <prompt>{prompt}</prompt>\n</video-gen>\n"
         );
         handle
             .write_project_file(
@@ -1757,18 +1731,13 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
             )
             .await?;
     }
-    let score_xml = "<audio-gen id=\"score\" name=\"Score cue\">\n  <params provider=\"studio\" model=\"audio-preview\" mode=\"music\" />\n  <prompt>@{shot-08} score cue</prompt>\n</audio-gen>\n";
-    handle
-        .write_project_file(
-            &WorkspacePath::parse("canvases/main/nodes/score.xml")?,
-            score_xml,
-            None,
-        )
-        .await?;
-    for index in 1..=6 {
-        let id = format!("still-{index:02}");
+    for (id, name, target) in [
+        ("score", "配乐", "shot-02"),
+        ("footsteps", "脚步声", "shot-02"),
+        ("rain", "雨声", "shot-06"),
+    ] {
         let xml = format!(
-            "<image-gen id=\"{id}\" name=\"Still {index:02}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>Still {index:02}.</prompt>\n</image-gen>\n"
+            "<audio-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"audio-preview\" mode=\"music\" />\n  <prompt>@{{{target}}} {name}</prompt>\n</audio-gen>\n"
         );
         handle
             .write_project_file(
@@ -1778,12 +1747,21 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
             )
             .await?;
     }
-    for (id, name, document) in [
-        ("doc-episode", "Episode Script", "episode"),
-        ("doc-notes", "Scene Notes", "notes"),
+    for (id, name, inputs) in [
+        ("key-01", "首帧1", ""),
+        (
+            "bridge-02",
+            "衔接帧2",
+            "  <inputs>\n    <ref role=\"reference-image\" target=\"shot-01\" />\n  </inputs>\n",
+        ),
+        ("key-04", "首帧4", ""),
+        ("pose-05", "姿势5", ""),
+        ("mood", "雨夜气氛", ""),
+        ("still-2", "定妆照2", ""),
+        ("still-10", "定妆照10", ""),
     ] {
         let xml = format!(
-            "<text-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>@{{{document}}} outline.</prompt>\n</text-gen>\n"
+            "<image-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n{inputs}  <prompt>{name}</prompt>\n</image-gen>\n"
         );
         handle
             .write_project_file(
@@ -1803,45 +1781,49 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
 }
 
 fn spine_canvas_document() -> String {
-    let mut entries = Vec::new();
-    let mut add = |id: String, x: f64, y: f64| {
-        entries.push(format!(
-            "    \"{id}\": {{\n      \"position\": {{\n        \"x\": {x},\n        \"y\": {y}\n      }}\n    }}"
-        ));
-    };
-    for index in 1..=8 {
-        add(
-            format!("shot-{index:02}"),
-            (index - 1) as f64 * 520.0,
-            (index % 3) as f64 * 90.0,
-        );
-    }
-    for index in 1..=7 {
-        add(
-            format!("anchor-{index:02}"),
-            (index - 1) as f64 * 520.0 + 260.0,
-            320.0,
-        );
-    }
-    for index in 1..=3 {
-        add(format!("exclusive-{index}"), -360.0, index as f64 * 160.0);
-    }
-    add("score".to_owned(), 7.0 * 520.0 + 320.0, 480.0);
-    for index in 1..=6 {
-        add(
-            format!("still-{index:02}"),
-            ((index - 1) % 3) as f64 * 260.0,
-            1500.0 + ((index - 1) / 3) as f64 * 220.0,
-        );
-    }
-    for (index, id) in ["doc-episode", "doc-notes"].into_iter().enumerate() {
-        add(id.to_owned(), index as f64 * 320.0, 2100.0);
-    }
-    drop(add);
-    format!(
-        "{{\n  \"openflowCanvas\": true,\n  \"version\": 3,\n  \"id\": \"main\",\n  \"name\": \"主画布\",\n  \"layout\": {{\n{}\n  }},\n  \"nodes\": []\n}}\n",
-        entries.join(",\n")
-    )
+    let layout: serde_json::Map<String, serde_json::Value> = [
+        ("shot-01", 0, 90),
+        ("shot-02", 520, 180),
+        ("shot-03", 1040, 0),
+        ("shot-04", 1560, 90),
+        ("shot-05", 2080, 180),
+        ("shot-06", 2600, 0),
+        ("key-01", -360, 160),
+        ("bridge-02", 260, 480),
+        ("key-04", 1300, 480),
+        ("pose-05", 1820, 480),
+        ("mood", 780, 700),
+        ("score", 2960, 480),
+        ("footsteps", 520, 900),
+        ("rain", 2600, 700),
+        ("still-10", 0, 1500),
+        ("still-2", 360, 1500),
+    ]
+    .into_iter()
+    .map(|(id, x, y)| (id.to_owned(), json!({"position": {"x": x, "y": y}})))
+    .collect();
+    let document = json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "id": "main",
+        "name": "主画布",
+        "layout": layout,
+        "nodes": [
+            {
+                "id": "note-rhythm",
+                "type": "note",
+                "position": {"x": 780, "y": 1500},
+                "data": {"text": "节奏：前三个镜头慢，后三个镜头快。"}
+            },
+            {
+                "id": "note-light",
+                "type": "note",
+                "position": {"x": 1140, "y": 1500},
+                "data": {"text": "全片保持雨夜的冷色光。"}
+            }
+        ]
+    });
+    format!("{document:#}\n")
 }
 
 async fn prepare_assistant_references_project(

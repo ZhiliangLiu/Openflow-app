@@ -179,7 +179,6 @@ Markdown scan errors use the `text.markdown_` prefix: `front_matter_unclosed`, `
 ### Data formats
 
 - Markdown and original-text files: strictly the four encodings above, preserving original bytes and BOM.
-- Text node body: `assets/<node-id>/content.md`.
 - Introduce no new file format; legacy Tiptap HTML and Milkdown HTML content can be read in and is not rewritten automatically.
 
 ### Concurrency and threading

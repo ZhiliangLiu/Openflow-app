@@ -77,10 +77,10 @@ fn node_key(value: &str) -> app::NodeKey {
 }
 
 fn locked_node() -> &'static str {
-    r#"<text-gen id="hero" name="主角" locked="true">
-  <params provider="studio" model="text-preview" />
-  <prompt>写一段开头。</prompt>
-</text-gen>
+    r#"<image-gen id="hero" name="主角" locked="true">
+  <params provider="studio" model="image-preview" />
+  <prompt>主角站在门口。</prompt>
+</image-gen>
 "#
 }
 

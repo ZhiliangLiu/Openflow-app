@@ -438,7 +438,6 @@ impl ScriptedMediaProvider {
         default: Option<&str>,
         resolution_creative: bool,
     ) -> Self {
-        let provider_id = self.descriptor.id.clone();
         let mut parameter = providers::ParameterSpec::new(
             key,
             providers::ParameterValueType::Enumeration {
@@ -457,6 +456,29 @@ impl ScriptedMediaProvider {
         if resolution_creative {
             parameter = parameter.with_creative(providers::CreativeField::Resolution);
         }
+        self.with_parameter(model_id, media_type, parameter)
+    }
+
+    pub fn with_boolean_parameter(
+        self,
+        model_id: &str,
+        media_type: providers::MediaType,
+        key: &str,
+        default: bool,
+    ) -> Self {
+        let parameter =
+            providers::ParameterSpec::new(key, providers::ParameterValueType::Boolean)
+                .with_default(serde_json::Value::Bool(default));
+        self.with_parameter(model_id, media_type, parameter)
+    }
+
+    fn with_parameter(
+        self,
+        model_id: &str,
+        media_type: providers::MediaType,
+        parameter: providers::ParameterSpec,
+    ) -> Self {
+        let provider_id = self.descriptor.id.clone();
         let mut schemas = self
             .schemas
             .lock()

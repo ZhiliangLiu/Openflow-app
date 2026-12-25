@@ -9,7 +9,6 @@ use crate::contracts::{
     NodeKey, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target,
     UsageOrigin, is_valid_id, selector_text,
 };
-use crate::schema::GenerationKind;
 use crate::storyboard::{StoryboardRow, parse_storyboard_rows};
 use crate::syntax::{SelectorValue, scan_references};
 
@@ -1130,9 +1129,6 @@ fn root_keys(snapshot: &SemanticSnapshot, id: &SymbolId) -> Vec<NodeKey> {
 fn output_tier(target: &SymbolRow) -> ImpactTier {
     match target.category() {
         SymbolCategory::Document | SymbolCategory::Section => ImpactTier::DescOrAnchor,
-        SymbolCategory::GenerationNode if target.generation_kind() == Some(GenerationKind::Text) => {
-            ImpactTier::DescOrAnchor
-        }
         SymbolCategory::GenerationNode
         | SymbolCategory::Project
         | SymbolCategory::Entity
@@ -1193,7 +1189,7 @@ fn consumed_tiers(
             | SymbolCategory::Document
             | SymbolCategory::Section => vec![ImpactTier::DescOrAnchor, ImpactTier::NameOnly],
         },
-        UsageOrigin::Prompt | UsageOrigin::OutputBody | UsageOrigin::Other => {
+        UsageOrigin::Prompt | UsageOrigin::Other => {
             match target.category() {
                 SymbolCategory::Entity | SymbolCategory::Variant => vec![
                     ImpactTier::DescOrAnchor,

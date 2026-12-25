@@ -1,6 +1,6 @@
 ---
 name: protocol/gen-node
-description: 'Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.'
+description: 'Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.'
 metadata:
   version: "3.0.0"
   displayName: Generation node XML protocol
@@ -13,17 +13,17 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
 
 ## Schema
 
-- Root elements: `<text-gen>`, `<image-gen>`, `<video-gen>`, or `<audio-gen>`.
+- Root elements: `<image-gen>`, `<video-gen>`, or `<audio-gen>`.
 - Required root attributes: `id` and `name`. Optional root attribute: `locked` (`true` or `false`).
 - Children in canonical order:
   1. Optional `<alias>...</alias>` elements (repeatable).
   2. Required `<params ... />`:
      - Write both `provider` and `model` on the node or omit both to inherit the manifest's model defaults for the node type.
      - Use lowercase ASCII attribute names as the model schema declares them; hyphens and underscores are both allowed (for example `aspect-ratio`, `image_size`). Common creative overrides are `aspect-ratio`, `resolution`, `fps`, and `language`; the model schema declares the remaining keys, ranges, enums, and defaults.
-     - Audio nodes require `mode` (`tts`, `music`, or `sfx`). Text nodes accept booleans `vision` and `doc-glossary` (default false).
+     - Audio nodes require `mode` (`tts`, `music`, or `sfx`).
      - Unknown keys, invalid combinations, and models without a schema block generation.
   3. Optional `<inputs>` containing `<ref role="<role>" target="<address>" />`.
-     - Roles: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`, and `sequence`.
+     - Roles: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `attachment`, and `sequence`.
      - `target` is a semantic address without `@{...}`, for example `shot01#last`, `linxiao/default`, or `media:imports/a.mp4#first`. It resolves in the node's canvas scope (same-canvas nodes first, then Global).
      - `<inputs>` is for structured slots. `sequence` is ordering only: it passes no media slot or prompt text, creates no execution dependency, conflicts with no model role rule, and drives storyboard/canvas order. Keep narrative references inline in `<prompt>` instead of duplicating them in `<inputs>`.
      - Some models reject combining `first-frame`/`last-frame` with `reference-image`/`reference-video`/`audio-reference` on the same node; role exclusivity is declared by the active model schema and Inspector capability strip.
@@ -35,7 +35,7 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
 
 ## Prompt references
 
-Write references only as semantic `@{...}`. The compiler expands them and renders model-native markers automatically; see `protocol/mentions` for addresses and selectors. Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly in `<prompt>`. Document references belong in text generation nodes only, where `@{<doc-id>}` or `@{<doc-id>/<anchor>}` expands the document or section body.
+Write references only as semantic `@{...}`. The compiler expands them and renders model-native markers automatically; see `protocol/mentions` for addresses and selectors. Generation prompts never reference documents or document sections; write the needed script or storyboard content directly in `<prompt>`.
 
 A referenced upstream node needs no adopted output yet: the dependency is projected automatically, cascade runs execute upstream layers first, and preview shows pending upstream slots. A single-node run with a pending upstream reference stops with `upstream_output_pending`.
 

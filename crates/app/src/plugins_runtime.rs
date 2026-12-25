@@ -5645,7 +5645,7 @@ fn row_media_type(row: &SymbolRow) -> Option<SemanticMediaType> {
         Some(GenerationKind::Image) => Some(SemanticMediaType::Image),
         Some(GenerationKind::Video) => Some(SemanticMediaType::Video),
         Some(GenerationKind::Audio) => Some(SemanticMediaType::Audio),
-        Some(GenerationKind::Text) | Some(_) | None => None,
+        Some(_) | None => None,
     })
 }
 

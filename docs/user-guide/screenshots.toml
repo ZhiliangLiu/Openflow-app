@@ -163,13 +163,13 @@ shows = "Semantic Canvas：单行顶部栏与 Run 范围按钮；无全宽画布
 id = "canvas-add-node-menu"
 overlay = "canvas-add-node-menu"
 chapter = "04-canvas-and-generation.md"
-shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子菜单、Image generation / Video generation / Text generation、Audio generation 子菜单与 Arrange canvas；图标列对齐。"
+shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子菜单、Image generation / Video generation、Audio generation 子菜单与 Arrange canvas；图标列对齐。"
 
 [[screenshot]]
 id = "semantic-generation"
 route = "semantic-generation"
 chapter = "04-canvas-and-generation.md"
-shows = "选中文本生成节点的画布：单行顶部栏的 Run 范围按钮；Inspector 显示 Text generation / Canvas: 主画布 / No result yet 标签、可编辑名称“雨夜推门”、Preview compile、Provider / Model、Inputs（Attachment ≤ 32 与 + Add input）、Parameters 2（Document glossary 开关与 Vision 固定为 false）、折叠的 Advanced parameters 与 Identity & Advanced、Generate Text 按钮；左侧画布与浮动 MiniMap。"
+shows = "选中图像生成节点的画布：单行顶部栏的 Run 范围按钮；Inspector 显示 Image generation / Canvas: 主画布 / No result yet 标签、可编辑名称“雨夜推门”、Preview compile、Provider / Model、Inputs 与 + Add input、Parameters、折叠的 Advanced parameters 与 Identity & Advanced、Generate Image 按钮；左侧画布与浮动 MiniMap。"
 
 [[screenshot]]
 id = "canvas-context-menu"

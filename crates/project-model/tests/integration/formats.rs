@@ -8,12 +8,12 @@ use project_model::{
     CompileResult, CreativeDefaults, Diagnostic, DiagnosticCode, Entity, EntityKind,
     GenerationKind, GenerationNode, GenerationParams, IdLocation, InputBinding, MarkerTime,
     MediaBinding, MediaFacts, MediaOutput, ModelSchema, NameEntry, OutputRecordRef, ParameterRule,
-    ParameterValueType, Parsed, PromptPart, SemanticUpdate, SourceFile, SymbolId, SymbolScope, TextOutput,
+    ParameterValueType, Parsed, PromptPart, SemanticUpdate, SourceFile, SymbolId, SymbolScope,
     TimeMarker, TimeMilliseconds, Variant, ascii_short_name, check_duplicate_ids, compile,
     duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
     is_generation_parameter_name, is_object_file_name, normalize_search_text,
     output_ownership_conflicts, parse_entity, parse_generation_node,
-    parse_generation_recipe_source, parse_id, parse_media_output, parse_source_in_scope, parse_text_output,
+    parse_generation_recipe_source, parse_id, parse_media_output, parse_source_in_scope,
     transliterate, update_snapshot, validate_alias_list, validate_alias_value,
     validate_media_output_source, validate_media_source,
 };
@@ -443,15 +443,7 @@ fn generation_node_writes_canonical_xml() -> TestResult {
 }
 
 #[test]
-fn text_and_audio_nodes_parse_their_specific_parameters() -> TestResult {
-    let text_source = fixture("node-text-valid.xml")?;
-    let text = parse_generation_node(&text_source, "revision-1");
-    let text_node = text.value().ok_or("text node missing")?;
-    assert_eq!(text_node.kind(), GenerationKind::Text);
-    assert_eq!(text_node.params().get("vision"), Some("true"));
-    assert_eq!(text_node.params().get("doc-glossary"), Some("false"));
-    assert!(text_node.markers().is_empty());
-
+fn audio_nodes_parse_their_specific_parameters() -> TestResult {
     let audio_source = fixture("node-audio-valid.xml")?;
     let audio = parse_generation_node(&audio_source, "revision-1");
     let audio_node = audio.value().ok_or("audio node missing")?;
@@ -548,7 +540,7 @@ fn generation_recipe_source_reports_attribute_and_prompt_ranges() -> TestResult 
 
 #[test]
 fn generation_recipe_source_reports_a_self_closing_prompt() -> TestResult {
-    let source = "<text-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt />\n</text-gen>\n";
+    let source = "<image-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt />\n</image-gen>\n";
     let parsed = parse_generation_recipe_source("canvases/main/nodes/a.xml", source, "revision-1");
     assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
     let recipe = parsed.value().ok_or("recipe missing")?;
@@ -561,7 +553,7 @@ fn generation_recipe_source_reports_a_self_closing_prompt() -> TestResult {
 #[test]
 fn generation_recipe_source_refuses_an_invalid_node() -> TestResult {
     let source =
-        "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" />\n  <prompt />\n</text-gen>\n";
+        "<image-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" />\n  <prompt />\n</image-gen>\n";
     let parsed = parse_generation_recipe_source("canvases/main/nodes/a.xml", source, "revision-1");
     assert!(!parsed.is_valid());
     let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
@@ -597,8 +589,8 @@ fn audio_node_requires_a_known_mode() -> TestResult {
 }
 
 #[test]
-fn text_node_rejects_time_markers() -> TestResult {
-    let source = fixture("node-markers-on-text.xml")?;
+fn image_node_rejects_time_markers() -> TestResult {
+    let source = fixture("node-markers-on-image.xml")?;
     let parsed = parse_generation_node(&source, "revision-1");
     let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
     assert_eq!(field_of(&diagnostic)?, "markers");
@@ -779,22 +771,6 @@ fn media_output_rejects_invalid_json() -> TestResult {
 }
 
 #[test]
-fn text_output_keeps_the_raw_body() -> TestResult {
-    let parsed = parse_text_output("line one\nline two\n", "draft", "revision-1");
-    assert!(parsed.is_valid());
-    let output = parsed.value().ok_or("output missing")?;
-    assert_eq!(output.node().as_str(), "draft");
-    assert_eq!(output.body(), "line one\nline two\n");
-    let with_bom = parse_text_output("\u{feff}body\n", "draft", "revision-1");
-    assert_eq!(with_bom.value().ok_or("output missing")?.body(), "body\n");
-    let invalid = parse_text_output("body", "Not-An-Id", "revision-1");
-    assert!(!invalid.is_valid());
-    let constructed = TextOutput::new(id("draft")?, "line one\nline two\n");
-    assert_eq!(constructed.body(), "line one\nline two\n");
-    Ok(())
-}
-
-#[test]
 fn constructed_media_output_writes_the_canonical_json() -> TestResult {
     let output = MediaOutput::new(id("shot02")?, "media/outputs/shot02-7f3a.mp4");
     assert_eq!(output.to_json(), fixture("output-valid.json")?);
@@ -968,7 +944,12 @@ fn output_ownership_conflicts_cover_nodes_and_sources() -> TestResult {
             "r1",
             "media/outputs/a.mp4",
         ),
-        OutputRecordRef::text(id("shot03")?, "canvases/main/results/shot03.md", "r1"),
+        OutputRecordRef::media(
+            id("shot03")?,
+            "canvases/side/results/shot03.json",
+            "r1",
+            "media/outputs/b.mp4",
+        ),
     ];
     let diagnostics = output_ownership_conflicts(&records);
     assert_eq!(diagnostics.len(), 2);
@@ -1030,7 +1011,7 @@ fn reserved_default_is_only_valid_for_the_base_variant() -> TestResult {
     let media_diagnostic = first_diagnostic(&media, DiagnosticCode::INVALID_XML)?;
     assert_eq!(field_of(&media_diagnostic)?, "media.id");
     let node = parse_generation_node(
-        "<text-gen id=\"default\" name=\"Draft\"><params provider=\"p\" model=\"m\" /><prompt /></text-gen>",
+        "<image-gen id=\"default\" name=\"Draft\"><params provider=\"p\" model=\"m\" /><prompt /></image-gen>",
         "revision-1",
     );
     let node_diagnostic = first_diagnostic(&node, DiagnosticCode::INVALID_XML)?;
@@ -1055,7 +1036,7 @@ fn canonical_output_self_closes_empty_text_fields() -> TestResult {
     let entity = parsed.value().ok_or("entity missing")?;
     assert!(entity.to_xml().contains("<desc />"));
     let generation = parse_generation_node(
-        "<text-gen id=\"draft\" name=\"Draft\"><params provider=\"p\" model=\"m\" /><prompt /></text-gen>",
+        "<image-gen id=\"draft\" name=\"Draft\"><params provider=\"p\" model=\"m\" /><prompt /></image-gen>",
         "revision-1",
     );
     let node = generation.value().ok_or("node missing")?;
@@ -1205,7 +1186,7 @@ fn escaped_recipe_values_round_trip_through_the_compiler() -> TestResult {
         .iter()
         .find_map(|part| match part {
             PromptPart::Text(text) => Some(text.as_str()),
-            PromptPart::Slot(_) | PromptPart::Language(_) => None,
+            PromptPart::Slot(_) => None,
             _ => None,
         })
         .ok_or("the compiled prompt has text")?;

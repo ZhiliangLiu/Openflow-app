@@ -130,7 +130,7 @@ Category colors (fixed hues, independent of palette; Light S 55% L 45%, Dark S 6
 
 | `Category` | Hue | Used for |
 | --- | ---: | --- |
-| `Text` | Neutral, uses `text.secondary` | Text nodes, documents |
+| `Text` | Neutral, uses `text.secondary` | Notes, documents |
 | `Language` | 245° indigo | LLM nodes |
 | `Image` | 36° amber | Image nodes, image assets |
 | `Video` | 345° rose | Video nodes, video assets |

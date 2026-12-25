@@ -1470,7 +1470,6 @@ fn parse_reference_role(role: &str) -> Result<providers::ReferenceRole, AppError
         "audio-reference" => providers::ReferenceRole::AudioReference,
         "background-audio" => providers::ReferenceRole::BackgroundAudio,
         "lip-sync-audio" => providers::ReferenceRole::LipSyncAudio,
-        "system-context" => providers::ReferenceRole::SystemContext,
         "attachment" => providers::ReferenceRole::Attachment,
         _ => return Err(provider_error("providers.invalid_config")),
     };

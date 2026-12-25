@@ -25,7 +25,7 @@ use workspace::{
 };
 
 use crate::adapters::media_provider_plugin::decode_base64;
-use crate::semantic_run::{PreparedSemanticGeneration, SemanticProviderRequest};
+use crate::semantic_run::PreparedSemanticGeneration;
 use crate::{AppError, AppHandle, app_error};
 
 pub(crate) const LOCAL_COMPOSITOR_PROVIDER_ID: &str = "openflow-local";
@@ -1394,10 +1394,7 @@ impl AppHandle {
         let materialized = self
             .materialize_semantic_request(&scope, &prepared, &cancel)
             .await?;
-        let SemanticProviderRequest::Media { request, .. } = materialized else {
-            return Err(app_error("project_model.model_unavailable"));
-        };
-        let MediaRequest::Video(video) = request else {
+        let MediaRequest::Video(video) = materialized.request else {
             return Err(app_error("project_model.model_unavailable"));
         };
         if video.selection.provider_id != LOCAL_COMPOSITOR_PROVIDER_ID
@@ -1559,7 +1556,7 @@ mod tests {
         let schema = title_card_schema();
         assert_eq!(schema.provider_id, LOCAL_COMPOSITOR_PROVIDER_ID);
         assert_eq!(schema.model, TITLE_CARD_MODEL_ID);
-        assert_eq!(schema.media_type, Some(MediaType::Video));
+        assert_eq!(schema.media_type, MediaType::Video);
         assert!(!schema.requires_prompt);
         assert!(!schema.supports_negative_prompt);
         assert!(!schema.allow_unknown_parameters);

@@ -190,7 +190,7 @@ pub fn explain_model_fit(
     requirements: &ShotCapabilityRequirements,
 ) -> ModelFitReport {
     let mut reasons = Vec::new();
-    if schema.media_type() != Some("video") {
+    if schema.media_type() != "video" {
         reasons.push(ModelFitReason::NotAVideoModel);
     } else {
         let counts = requirements.input_counts();

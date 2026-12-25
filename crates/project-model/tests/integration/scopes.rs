@@ -210,7 +210,7 @@ fn path_classification_covers_all_scopes_and_rejects_legacy_paths() {
     );
     assert_eq!(
         classify_path("canvases/main/results/shot01.md"),
-        (canvas.clone(), SourceCategory::TextOutput)
+        (SymbolScope::Global, SourceCategory::Opaque)
     );
     assert_eq!(
         classify_path(".openflow/scratch/session_1/nodes/group/shot01.xml"),
@@ -222,7 +222,7 @@ fn path_classification_covers_all_scopes_and_rejects_legacy_paths() {
     );
     assert_eq!(
         classify_path(".openflow/scratch/session_1/results/shot01.md"),
-        (scratch.clone(), SourceCategory::TextOutput)
+        (SymbolScope::Global, SourceCategory::Opaque)
     );
     assert_eq!(
         classify_path("canvases/main/canvas.json"),

@@ -109,17 +109,15 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
     assert!(audio_xml.contains("<audio-gen"));
     assert!(audio_xml.contains("mode=\"tts\""));
 
-    for kind in [GenerationKind::Video, GenerationKind::Text] {
-        handle
-            .create_generation_node(
-                SemanticGenerationNodeRequest::new(epoch.clone(), "节点", kind),
-                SemanticNodeTarget::scratch("test"),
-                None,
-                CancellationToken::new(),
-            )
-            .await
-            .expect("create node");
-    }
+    handle
+        .create_generation_node(
+            SemanticGenerationNodeRequest::new(epoch.clone(), "节点", GenerationKind::Video),
+            SemanticNodeTarget::scratch("test"),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create node");
 
     let image = handle
         .create_generation_node(

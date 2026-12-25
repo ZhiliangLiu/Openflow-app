@@ -8,7 +8,7 @@ This file lists recommended values and field descriptions, not preferences in ef
 - **Assets live in the Library.** Characters, locations, props, styles, and voices live in `entities/**/*.xml`; scripts, storyboards, lore, and notes live in `docs/**/*.md`. Both are global and visible from every canvas. Reference them with `@{...}` in prompts and inputs; never place asset copies or style cards on a canvas.
 - **Canvas contents:** the production unit's shot generation nodes (`canvases/<canvas>/nodes/<id>.xml`) and free-form `media` and `note` cards only. There are no `ref` or `group` cards; Library entities used by generation nodes appear in the derived reference rail automatically.
 - **Sharing is promotion.** To reuse a generated result in another canvas, save it into an entity variant (Save to entity or Save as new variant) and reference the entity; never copy node IDs or node files between canvases.
-- **Scripts and shots:** script documents live in `docs/`. Image, video, and audio generation prompts never reference documents or sections; write the needed dialogue, action, and setting content directly into the prompt. Text generation nodes may reference documents with `@{<doc-id>}` or `@{<doc-id>/<anchor>}`; documents never reference shots.
+- **Scripts and shots:** script documents live in `docs/`. Generation prompts never reference documents or sections; write the needed dialogue, action, and setting content directly into the prompt. Documents never reference shots.
 
 ## Confirming preferences at project entry
 
@@ -40,7 +40,7 @@ Write a specific project's creative defaults and model defaults into `openflow.t
 
 ## Model and prompt rules
 
-Model defaults live in `openflow.toml` `[model_defaults]` as paired `<task>_provider` and `<task>_model` entries for `text`, `image`, `video`, and `audio`; a generation node inherits them unless it writes both provider and model. Ask the user first and write only after confirmation. Start at the lowest resolution tier that meets the deliverable and raise it when the final cut needs higher quality. Inspect the user's configured providers, available models, and active model schema rather than assuming a provider or model name; capabilities, prompt syntax, and limits come from that schema and the model's format file.
+Model defaults live in `openflow.toml` `[model_defaults]` as paired `<task>_provider` and `<task>_model` entries for `image`, `video`, and `audio`; an image, video, or audio generation node inherits its own pair unless it writes both provider and model. Ask the user first and write only after confirmation. Start at the lowest resolution tier that meets the deliverable and raise it when the final cut needs higher quality. Inspect the user's configured providers, available models, and active model schema rather than assuming a provider or model name; capabilities, prompt syntax, and limits come from that schema and the model's format file.
 
 Prompt format follows the selected model. For video with Seedance read `references/methods/formatRules/seedance.md`; with MiniMax H3 read `references/methods/formatRules/minimaxH3.md`; with Gemini Omni read `references/methods/formatRules/geminiOmni.md`; for asset images read `references/methods/formatRules/assets.md`. When a film mixes video models, each node follows its own model's format and the constants (anchor phrases, place, light, lens) stay the same in all of them. When the configured video model has no format file of its own, read `references/methods/formatRules/generic.md`, tell the user that this model has no ready-made format rules, then try one clip before generating a batch.
 
@@ -58,7 +58,7 @@ Canvas: named after the production unit (for example `Episode 1` or `Episode 2`)
 
 ## Asset library and references
 
-Library entities are the single source for characters, locations, props, styles, and voices; keep one copy of each and adopt chosen results into its base variant or state variants—the canvas keeps references, not duplicated copies. Use semantic entity references in prompts and structured inputs (skill `protocol/mentions`); text nodes may reference documents, but image, video, and audio generation prompts never reference documents or sections. Do not copy nodes or duplicate entity files onto a canvas. Promote a chosen result into the owning entity variant rather than copying a node to another canvas; then reference the entity from any canvas. When a Library entity is revised, redo only the affected shots or episodes by impact scope, not the whole film.
+Library entities are the single source for characters, locations, props, styles, and voices; keep one copy of each and adopt chosen results into its base variant or state variants—the canvas keeps references, not duplicated copies. Use semantic entity references in prompts and structured inputs (skill `protocol/mentions`); generation prompts never reference documents or sections. Do not copy nodes or duplicate entity files onto a canvas. Promote a chosen result into the owning entity variant rather than copying a node to another canvas; then reference the entity from any canvas. When a Library entity is revised, redo only the affected shots or episodes by impact scope, not the whole film.
 
 ## Prompts and generation
 

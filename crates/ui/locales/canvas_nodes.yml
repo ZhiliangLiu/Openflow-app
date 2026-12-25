@@ -17,27 +17,6 @@ node.candidate.state.failed_retryable:
 node.candidate.state.failed:
   en: 'Failed'
   zh-CN: '失败'
-node.candidate.media.image:
-  en: 'Image'
-  zh-CN: '图像'
-node.candidate.media.video:
-  en: 'Video'
-  zh-CN: '视频'
-node.candidate.media.audio:
-  en: 'Audio'
-  zh-CN: '音频'
-node.candidate.media.other:
-  en: 'Output'
-  zh-CN: '输出'
-node.candidate.dimensions:
-  en: '%{size}'
-  zh-CN: '%{size}'
-node.candidate.duration:
-  en: '%{length}'
-  zh-CN: '%{length}'
-node.candidate.preview:
-  en: '%{kind} · %{details}'
-  zh-CN: '%{kind} · %{details}'
 node.candidate.compare:
   en: 'Compare'
   zh-CN: '对比'
@@ -296,12 +275,6 @@ workspace.inspector.generation.parameter.image_count:
 workspace.inspector.generation.parameter.response_format:
   en: 'Response format'
   zh-CN: '响应格式'
-workspace.inspector.generation.parameter.vision:
-  en: 'Vision'
-  zh-CN: '视觉'
-workspace.inspector.generation.parameter.doc_glossary:
-  en: 'Document glossary'
-  zh-CN: '文档术语表'
 workspace.inspector.generation.fixed_value:
   en: 'Fixed to %{value}'
   zh-CN: '固定为 %{value}'
@@ -374,9 +347,6 @@ workspace.inspector.generation.generate_video:
 workspace.inspector.generation.generate_audio:
   en: 'Generate Audio'
   zh-CN: '生成音频'
-workspace.inspector.generation.generate_text:
-  en: 'Generate Text'
-  zh-CN: '生成文本'
 workspace.inspector.generation.queued:
   en: 'Queued for generation…'
   zh-CN: '排队生成中…'

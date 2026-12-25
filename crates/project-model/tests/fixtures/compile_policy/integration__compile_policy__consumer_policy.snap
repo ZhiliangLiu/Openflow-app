@@ -17,11 +17,6 @@ character audio
   slots=voice-reference:whole:media:imports/young.wav
   parameters=voice=voice-reference
   diagnostics=
-character text
-  fragments=林霄: 黑发微乱，穿青色布衣。|slot:0
-  slots=reference-image:whole:media:imports/young.png
-  parameters=
-  diagnostics=
 location image
   fragments=雨夜里透出暖黄灯光的木质客栈。|slot:0
   slots=reference-image:whole:media:imports/inn.png
@@ -37,7 +32,7 @@ voice audio
   slots=voice-reference:whole:media:imports/voice.wav
   parameters=voice=voice-reference
   diagnostics=
-section text
+section image
   fragments=body:script/s02
   slots=
   parameters=

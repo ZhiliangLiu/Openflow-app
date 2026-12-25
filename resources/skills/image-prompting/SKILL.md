@@ -11,7 +11,7 @@ metadata:
 
 ## Role and scope
 
-Write or minimally edit the prompt of one generation node. The node kind, provider, model, prompt style, parameters, input slots, references and current prompt are in the prompt-help context pack. Image nodes are the primary target; video, audio and text nodes follow the same editing contract with their own model schema.
+Write or minimally edit the prompt of one generation node. The node kind, provider, model, prompt style, parameters, input slots, references and current prompt are in the prompt-help context pack. Image nodes are the primary target; video and audio nodes follow the same editing contract with their own model schema.
 
 - In prompt-help, call `propose_prompt` once per turn with the complete proposed prompt and a one-sentence summary; it validates and returns a proposal. In ordinary chat prompt-only requests, return text without calling `propose_prompt` (available only in prompt-help) or mutating anything; other node edits keep their own flow, and questions are answered conversationally.
 - In prompt-help and prompt-only work, use read-only context and visual lookup; never write files, call mutation tools, generate or auto-adopt. Only the user's Accept writes the prompt; only the user adopts a result; the model proposes.
@@ -23,14 +23,14 @@ Write or minimally edit the prompt of one generation node. The node kind, provid
 
 `protocol/mentions` owns address, selector and scope grammar; `protocol/gen-node` owns `<inputs>` roles and node XML. Keep the neutral `@{...}` DSL in source; the compiler renders native markers, so never hand-write native tokens or paste resolved descriptions.
 
-References resolve in canvas scope; only text nodes may reference documents/sections; never reference another canvas's node or put documents/sections in media prompts. To reuse a result elsewhere, save it into an entity variant and reference the entity.
+References resolve in canvas scope; never reference another canvas's node, a document or a document section. To reuse a result elsewhere, save it into an entity variant and reference the entity.
 
 | Need | Use |
 |---|---|
 | Image + text | `@{entity}` / `@{entity/variant}`; Character and Location = marker + description, no name; Prop drops its name when it contains a character name or alias; other entities keep name + description |
 | Style | `@{style}` expands the short `default` cue and binds the style image as `style-reference`, or as the lowest-priority `reference-image` with a role note when the model has no style slot; `@{style#image}` binds the image the same way without text |
 | Text or image only | `@{entity#desc}` / `@{entity/variant#desc}`; `@{entity#image}` / `@{entity/variant#image}` |
-| Text, frame or media | `#name`/`#summary` (Character `#name`: text/quoted dialogue only, warns outside quotes); `#output`, `#first`, `#last`, `#f=0`, `#t=2.5s`, `#at=80%`, `@{media:imports/...}`; `@{text-node}`/`@{doc}` in text nodes only |
+| Text, frame or media | `#name`/`#summary` (Character `#name`: quoted dialogue only, warns outside quotes); `#output`, `#first`, `#last`, `#f=0`, `#t=2.5s`, `#at=80%`, `@{media:imports/...}` |
 | Structured slot | `<ref role="..." target="..." />` in `<inputs>`, unbraced, schema-declared, no inline duplicate |
 | Role by image type | composed verified still may be `first-frame`; portraits/canonical looks, sheets = `reference-image`; tail frame = ordinary `reference-image` by default, `long-video-chaining` decides handover |
 | Exclusive roles | active model schema and Inspector capability strip; never assume mixed roles are allowed |

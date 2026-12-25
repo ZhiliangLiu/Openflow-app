@@ -1,31 +1,30 @@
-# Canvas layout tests have no recorded runs on macOS, Windows and Linux
+# Canvas arrangement tests have no recorded runs on macOS, Windows and Linux
 
 Module: canvas
 
 ## Background
 
-`canvas` uses `rust-sugiyama` to generate the hierarchy. The specification requires acceptance by level, minimum spacing and no overlap, rather than comparing point-by-point coordinates; `rust-sugiyama` provides only a uniform `vertex_spacing` and cannot express the `nodesep`, `ranksep` and `edgesep` of `master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts` separately.
+`master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts` arranges a canvas by graph layers. `canvas` instead places cards in the fixed zones of the [module specification](../docs/architecture/modules/canvas.md#arrangement), with its own code in `crates/canvas/src/zones.rs` and `crates/canvas/src/film.rs`. The specification requires that arranging keeps the film order, gives the same positions when repeated, and never lets cards overlap.
 
-`crates/canvas/tests/integration/layout.rs` checks these rules on `crates/canvas/tests/fixtures/layout-multirow.json`, a graph with several components, multiple rows and nodes of very different heights: `multirow_layout_has_no_overlaps`, `multirow_layout_respects_gap_floors`, `components_do_not_cross`, `tall_nodes_are_top_aligned_per_rank` and `rank_assignment_matches_dagre_reference`, which compares ranks and the order within each rank with a recorded Dagre reference. Running them on each platform needs a macOS, a Windows and a Linux host.
+`crates/canvas/tests/integration/layout.rs` and `crates/canvas/tests/integration/film_order.rs` check these rules on random boards and on fixed examples, among them `random_boards_keep_disjoint_zones_and_one_video_column`, `arranging_the_canvas_never_changes_the_film` and `arranging_the_canvas_twice_gives_identical_positions`. The required local check is the workspace build, which does not run them. The scheduled workflow `.github/workflows/rust-tests.yaml` covers Ubuntu and macOS, not Windows.
 
 ## Current gap
 
-There is no recorded result of `cargo test -p canvas --locked --test integration layout::` on macOS, Windows or Linux, so it is not known whether `rust-sugiyama` produces geometry that meets the same rules on all three platforms.
+There is no recorded result of `cargo test -p canvas --locked` on macOS, Windows or Linux that includes these tests.
 
 ## Impact
 
-If the geometry differs on a platform, whole-graph arrangement there may overlap nodes, break spacing or order ranks differently, and no recorded test run would show it. Arrangement changes node positions only and can be undone; no data is lost.
+If a rule does not hold, arranging a canvas could overlap cards, move them again when repeated, or change the order of the finished film, and no recorded test run would show it. Arrangement changes only card positions and can be undone; no data is lost.
 
 ## Suggested next steps
 
-1. Run `cargo test -p canvas --locked --test integration layout::` once each on macOS, Windows and Linux, and record the OS version, the `rust-sugiyama` version from `Cargo.lock` and the result.
-2. If a platform fails, fix `crates/canvas/src/layout.rs`. If `rust-sugiyama` cannot meet the constraints there, evaluate a Dagre port and update the module specification in the same change.
+1. Run `cargo test -p canvas --locked` once each on macOS, Windows and Linux, and record the OS version and the result.
+2. If a test fails, fix `crates/canvas/src/zones.rs`, `crates/canvas/src/film.rs` or `crates/canvas/src/layout.rs`.
 3. Closing condition: the command passes on all three platforms, and the three results are recorded in the change description.
 
 ## Related
 
-- [canvas module specification](../docs/architecture/modules/canvas.md#open-questions)
+- [canvas module specification](../docs/architecture/modules/canvas.md#acceptance-and-testing)
 - [canvas work order](../docs/migration/tasks/canvas.md)
-- [remediation work order CV-7](../docs/migration/tasks/remediation.md#cv-7)
-- [layout implementation](../crates/canvas/src/layout.rs)
 - [layout tests](../crates/canvas/tests/integration/layout.rs)
+- [film order tests](../crates/canvas/tests/integration/film_order.rs)

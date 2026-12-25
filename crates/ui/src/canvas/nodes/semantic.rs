@@ -323,7 +323,6 @@ impl SemanticCardType {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticGenerationCategory {
-    Text,
     Image,
     Video,
     Audio,
@@ -332,7 +331,6 @@ pub enum SemanticGenerationCategory {
 impl SemanticGenerationCategory {
     pub fn label_key(self) -> &'static str {
         match self {
-            Self::Text => "canvas.semantic.generation.text",
             Self::Image => "canvas.semantic.generation.image",
             Self::Video => "canvas.semantic.generation.video",
             Self::Audio => "canvas.semantic.generation.audio",
@@ -361,7 +359,6 @@ pub fn generation_preview(
         Some(SemanticGenerationCategory::Image) if has_image_output => GenerationPreview::Ready,
         Some(SemanticGenerationCategory::Video) if has_image_output => GenerationPreview::Ready,
         Some(SemanticGenerationCategory::Image)
-        | Some(SemanticGenerationCategory::Text)
         | Some(SemanticGenerationCategory::Video)
         | Some(SemanticGenerationCategory::Audio)
         | None => GenerationPreview::Hidden,
@@ -930,8 +927,14 @@ fn derive_rail_cards(
             .then_with(|| left_index.cmp(right_index))
     });
     let core = snapshot.core();
-    let mut entries: HashMap<String, (usize, SemanticCard)> = HashMap::new();
-    for (rank, (_, consumer)) in consumers.into_iter().enumerate() {
+    let mut entries: BTreeMap<String, (SemanticCard, Vec<(usize, f64)>)> = BTreeMap::new();
+    let mut row_tops: Vec<f64> = Vec::new();
+    for (_, consumer) in consumers {
+        let top = consumer.position().y();
+        if row_tops.last() != Some(&top) {
+            row_tops.push(top);
+        }
+        let user = (row_tops.len() - 1, top);
         let Some(address) = consumer.address() else {
             continue;
         };
@@ -951,7 +954,10 @@ fn derive_rail_cards(
             let Some(address) = rail_address_for_resolved(&resolved) else {
                 continue;
             };
-            if entries.contains_key(&address) {
+            if let Some((_, users)) = entries.get_mut(&address) {
+                if users.last() != Some(&user) {
+                    users.push(user);
+                }
                 continue;
             }
             let Some(row) = snapshot.resolve_row_in_scope(scope, &address) else {
@@ -960,18 +966,34 @@ fn derive_rail_cards(
             let Some(card) = rail_card(snapshot, &address, row, anchor.position()) else {
                 continue;
             };
-            entries.insert(address, (rank, card));
+            entries.insert(address, (card, vec![user]));
         }
     }
-    let mut ordered: Vec<(usize, SemanticCard)> = entries.into_values().collect();
-    ordered.sort_by(|(left_rank, left), (right_rank, right)| {
-        left_rank
-            .cmp(right_rank)
-            .then_with(|| left.title().as_ref().cmp(right.title().as_ref()))
-            .then_with(|| left.address().cmp(&right.address()))
+    let mut ordered: Vec<(SemanticNodeRole, usize, f64, SemanticCard)> = entries
+        .into_values()
+        .filter_map(|(card, users)| {
+            let (row, top) = *users.get(users.len().saturating_sub(1) / 2)?;
+            Some((semantic_card_role(&card, Some(snapshot)), row, top, card))
+        })
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| {
+                app::natural_compare(
+                    &left.3.title().to_string().to_lowercase(),
+                    &right.3.title().to_string().to_lowercase(),
+                )
+            })
+            .then_with(|| left.3.address().cmp(&right.3.address()))
     });
-    let mut cards: Vec<SemanticCard> = ordered.into_iter().map(|(_, card)| card).collect();
-    position_rail_cards(stored_cards, &mut cards);
+    let rows: Vec<app::RowCard> = ordered
+        .iter()
+        .map(|(_, row, top, _)| app::RowCard::new(*row, *top, RAIL_CARD_HEIGHT))
+        .collect();
+    let mut cards: Vec<SemanticCard> = ordered.into_iter().map(|(_, _, _, card)| card).collect();
+    position_rail_cards(stored_cards, &rows, &mut cards);
     cards
 }
 
@@ -1080,7 +1102,11 @@ fn entity_thumbnail_source(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Opti
         .and_then(|candidate| candidate.media_source().map(str::to_owned))
 }
 
-fn position_rail_cards(stored_cards: &[SemanticCard], rail_cards: &mut [SemanticCard]) {
+fn position_rail_cards(
+    stored_cards: &[SemanticCard],
+    rows: &[app::RowCard],
+    rail_cards: &mut [SemanticCard],
+) {
     let Some(min_x) = stored_cards
         .iter()
         .map(|card| card.position().x())
@@ -1088,20 +1114,16 @@ fn position_rail_cards(stored_cards: &[SemanticCard], rail_cards: &mut [Semantic
     else {
         return;
     };
-    let Some(min_y) = stored_cards
-        .iter()
-        .map(|card| card.position().y())
-        .reduce(f64::min)
-    else {
-        return;
-    };
-    let rail_x = min_x - RAIL_CARD_WIDTH - RAIL_COLUMN_GAP;
-    let mut y = min_y;
-    for card in rail_cards {
-        if let Ok(position) = Point::new(rail_x, y) {
-            card.position = position;
+    let mut x = min_x - RAIL_CARD_WIDTH - RAIL_COLUMN_GAP;
+    for column in app::stack_in_columns(rows, RAIL_ITEM_GAP).into_iter().rev() {
+        for (index, y) in column {
+            if let Some(card) = rail_cards.get_mut(index)
+                && let Ok(position) = Point::new(x, y)
+            {
+                card.position = position;
+            }
         }
-        y += RAIL_CARD_HEIGHT + RAIL_ITEM_GAP;
+        x -= RAIL_CARD_WIDTH + RAIL_ITEM_GAP;
     }
 }
 
@@ -1399,6 +1421,28 @@ fn canvas_after_patches(
     Some(session.document().clone())
 }
 
+fn unplaced_card_patches(placements: &[ViewPatch], moves: &[ViewPatch]) -> Vec<ViewPatch> {
+    let moved: HashSet<&NodeId> = moves
+        .iter()
+        .filter_map(|patch| match patch {
+            ViewPatch::MoveNode { node, .. } => Some(node),
+            _ => None,
+        })
+        .collect();
+    placements
+        .iter()
+        .filter_map(|patch| match patch {
+            ViewPatch::SetLayout { layout } if !moved.contains(layout.id()) => {
+                Some(ViewPatch::MoveNode {
+                    node: layout.id().clone(),
+                    position: layout.position(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn is_move_patch(patch: &ViewPatch) -> bool {
     matches!(patch, ViewPatch::MoveNode { .. })
 }
@@ -1490,12 +1534,14 @@ fn semantic_card_role(
     snapshot: Option<&SemanticSnapshot>,
 ) -> SemanticNodeRole {
     match card.card_type() {
-        SemanticCardType::Media => SemanticNodeRole::Media,
+        SemanticCardType::Media => match card.media_kind() {
+            Some(MediaNodeKind::Audio) => SemanticNodeRole::MediaAudio,
+            Some(MediaNodeKind::Image | MediaNodeKind::Video) | None => SemanticNodeRole::Media,
+        },
         SemanticCardType::Note => SemanticNodeRole::Note,
         SemanticCardType::Reference => {
             if let Some(generation) = card.generation() {
                 return match generation {
-                    SemanticGenerationCategory::Text => SemanticNodeRole::GenerationText,
                     SemanticGenerationCategory::Image => SemanticNodeRole::GenerationImage,
                     SemanticGenerationCategory::Video => SemanticNodeRole::GenerationVideo,
                     SemanticGenerationCategory::Audio => SemanticNodeRole::GenerationAudio,
@@ -1850,9 +1896,7 @@ fn category_from_source(source: &str) -> Option<SemanticGenerationCategory> {
         .char_indices()
         .find(|(_, character)| *character == '<')
         .map(|(offset, _)| &source[offset..])?;
-    if opening.starts_with("<text-gen") {
-        Some(SemanticGenerationCategory::Text)
-    } else if opening.starts_with("<image-gen") {
+    if opening.starts_with("<image-gen") {
         Some(SemanticGenerationCategory::Image)
     } else if opening.starts_with("<video-gen") {
         Some(SemanticGenerationCategory::Video)
@@ -1894,9 +1938,7 @@ impl DropRefusal {
     pub fn message_key(&self) -> &'static str {
         match self {
             Self::InvalidReference => "canvas.semantic.drop.invalid",
-            Self::DocumentReferenceNotAllowed => {
-                "canvas.semantic.prompt_drop.document_requires_text"
-            }
+            Self::DocumentReferenceNotAllowed => "canvas.semantic.prompt_drop.document_not_allowed",
         }
     }
 }
@@ -1931,8 +1973,6 @@ pub enum SemanticRole {
     AudioReference,
     BackgroundAudio,
     LipSyncAudio,
-    SystemContext,
-    Attachment,
     Sequence,
 }
 
@@ -1951,8 +1991,6 @@ impl SemanticRole {
             Self::AudioReference => "audio-reference",
             Self::BackgroundAudio => "background-audio",
             Self::LipSyncAudio => "lip-sync-audio",
-            Self::SystemContext => "system-context",
-            Self::Attachment => "attachment",
             Self::Sequence => "sequence",
         }
     }
@@ -1971,8 +2009,6 @@ impl SemanticRole {
             Self::AudioReference => "canvas.semantic.role.audio_reference",
             Self::BackgroundAudio => "canvas.semantic.role.background_audio",
             Self::LipSyncAudio => "canvas.semantic.role.lip_sync_audio",
-            Self::SystemContext => "canvas.semantic.role.system_context",
-            Self::Attachment => "canvas.semantic.role.attachment",
             Self::Sequence => "canvas.semantic.role.sequence",
         }
     }
@@ -1985,13 +2021,11 @@ impl SemanticRole {
                 | Self::StyleReference
                 | Self::VoiceReference
                 | Self::LipSyncAudio
-                | Self::SystemContext
         )
     }
 
     fn accepts(self, source: ReferenceMedia) -> bool {
         match self {
-            Self::Attachment => source != ReferenceMedia::Text,
             Self::FirstFrame
             | Self::LastFrame
             | Self::ReferenceImage
@@ -1999,13 +2033,11 @@ impl SemanticRole {
             | Self::InpaintMask
             | Self::ControlDepth
             | Self::ControlPose => source == ReferenceMedia::Image,
-            Self::ReferenceVideo => source == ReferenceMedia::Video,
+            Self::ReferenceVideo | Self::Sequence => source == ReferenceMedia::Video,
             Self::VoiceReference
             | Self::AudioReference
             | Self::BackgroundAudio
             | Self::LipSyncAudio => source == ReferenceMedia::Audio,
-            Self::SystemContext => source == ReferenceMedia::Text,
-            Self::Sequence => source == ReferenceMedia::Video,
         }
     }
 }
@@ -2063,9 +2095,6 @@ pub fn role_options(
             SemanticRole::BackgroundAudio,
             SemanticRole::LipSyncAudio,
         ],
-        SemanticGenerationCategory::Text => {
-            &[SemanticRole::SystemContext, SemanticRole::Attachment]
-        }
     };
     let mut seen = BTreeSet::new();
     candidates
@@ -2124,13 +2153,9 @@ pub fn preview_prompt_drop(prompt: &str, address: &str) -> Result<PromptDropPrev
 pub fn prompt_drop_refusal(
     snapshot: &SemanticSnapshot,
     scope: &SymbolScope,
-    target_generation: Option<GenerationKind>,
     address: &str,
 ) -> Result<(), DropRefusal> {
     Target::parse(address).map_err(|_| DropRefusal::InvalidReference)?;
-    if target_generation == Some(GenerationKind::Text) {
-        return Ok(());
-    }
     let is_document = snapshot
         .resolve_row_in_scope(scope, address)
         .is_some_and(|row| {
@@ -2177,9 +2202,7 @@ pub fn scene_tools(generation: SemanticGenerationCategory) -> Vec<SceneTool> {
             SceneTool::Relighting,
             SceneTool::MultiAngle,
         ],
-        SemanticGenerationCategory::Text
-        | SemanticGenerationCategory::Video
-        | SemanticGenerationCategory::Audio => Vec::new(),
+        SemanticGenerationCategory::Video | SemanticGenerationCategory::Audio => Vec::new(),
     }
 }
 
@@ -2479,11 +2502,10 @@ impl SemanticCanvasActions {
         let target = snapshot.symbols().find(|row| {
             row.file() == path.as_str() && row.category() == SymbolCategory::GenerationNode
         });
-        let target_generation = target.and_then(|row| row.generation_kind());
         let target_scope = target
             .map(|row| row.scope().clone())
             .unwrap_or(SymbolScope::Global);
-        prompt_drop_refusal(&snapshot, &target_scope, target_generation, address)
+        prompt_drop_refusal(&snapshot, &target_scope, address)
             .map_err(|refusal| app_error(refusal.message_key()))?;
         let bytes = self.handle.read_project_file(&path).await?;
         let source = String::from_utf8(bytes).map_err(|_| app_error("canvas.invalid_document"))?;
@@ -2849,6 +2871,7 @@ struct CanvasEditBase {
 #[derive(Clone, Debug)]
 enum CanvasNoticeAction {
     ArrangeAgain { scope: ArrangeScope },
+    ArrangeAll,
 }
 
 #[derive(Clone, Debug)]
@@ -2861,6 +2884,7 @@ struct ArrangeRequest {
 struct ArrangementPlan {
     patches: Vec<ViewPatch>,
     input_nodes: HashSet<NodeId>,
+    film_order_conflict: bool,
 }
 
 #[derive(Default)]
@@ -4584,6 +4608,11 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    fn show_film_order_notice(&mut self, cx: &mut Context<Self>) {
+        self.show_transient_notice(t!("canvas.semantic.notice.arrange_film_order").into(), cx);
+        self.notice_action = Some(CanvasNoticeAction::ArrangeAll);
+    }
+
     fn handle_canvas_edit_error(
         &mut self,
         scope: &'static str,
@@ -5364,20 +5393,15 @@ impl SemanticCanvasPanel {
             return;
         };
         let category = snapshot.resolve_row(&address).map(SymbolRow::category);
-        let entity = matches!(
+        if !matches!(
             category,
             Some(SymbolCategory::Entity) | Some(SymbolCategory::Variant)
-        );
-        let document = matches!(
-            category,
-            Some(SymbolCategory::Document) | Some(SymbolCategory::Section)
-        );
-        if !entity && !document {
+        ) {
             self.show_notice(t!("canvas.semantic.drop.invalid").into(), cx);
             return;
         }
         self.open_menu(Some(at), window, cx, move |panel, _| {
-            library_drop_menu(panel, &address, entity, document)
+            library_drop_menu(panel, &address)
         });
     }
 
@@ -5402,7 +5426,6 @@ impl SemanticCanvasPanel {
         let kind_label = match kind {
             app::GenerationKind::Image => t!("canvas.semantic.generation.image"),
             app::GenerationKind::Video => t!("canvas.semantic.generation.video"),
-            app::GenerationKind::Text => t!("canvas.semantic.generation.text"),
             app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
             _ => t!("canvas.semantic.generation.image"),
         };
@@ -5432,10 +5455,9 @@ impl SemanticCanvasPanel {
                     request = request.with_prompt(format!("@{{{address}#desc}}"));
                 }
             }
-            SymbolCategory::Document | SymbolCategory::Section => {
-                request = request.with_prompt(format!("@{{{address}}}"));
-            }
             SymbolCategory::Project
+            | SymbolCategory::Document
+            | SymbolCategory::Section
             | SymbolCategory::Media
             | SymbolCategory::GenerationNode
             | SymbolCategory::TimeMarker => return,
@@ -6153,6 +6175,10 @@ impl SemanticCanvasPanel {
         ) else {
             return;
         };
+        if plan.film_order_conflict {
+            self.show_film_order_notice(cx);
+            return;
+        }
         if plan.patches.is_empty() {
             return;
         }
@@ -6222,15 +6248,21 @@ impl SemanticCanvasPanel {
                 layout: app::NodeLayout::new(card.id().clone(), card.position()),
             })
             .collect();
-        let arrangement_document = if placement_patches.is_empty() {
+        let mut document_patches = placement_patches.clone();
+        document_patches.extend(
+            document
+                .layouts()
+                .iter()
+                .filter(|layout| !input_nodes.contains(layout.id()))
+                .map(|layout| ViewPatch::RemoveNode {
+                    node: layout.id().clone(),
+                }),
+        );
+        let arrangement_document = if document_patches.is_empty() {
             document.clone()
         } else {
-            canvas_after_patches(document, &placement_patches).unwrap_or_else(|| document.clone())
+            canvas_after_patches(document, &document_patches).unwrap_or_else(|| document.clone())
         };
-        let available = self
-            .surface_size
-            .get()
-            .and_then(|(width, height)| app::Size::new(f64::from(width), f64::from(height)).ok());
         let lines = projection
             .lines()
             .iter()
@@ -6243,16 +6275,33 @@ impl SemanticCanvasPanel {
                         .is_some_and(|card| !card.derived())
             })
             .map(|line| {
+                let has_role = |name: &str| line.roles().iter().any(|role| role == name);
                 app::CanvasProjectionLine::new(
                     line.source().clone(),
                     line.target().clone(),
                     match line.purpose() {
+                        ProjectionPurpose::Input if has_role("first-frame") => {
+                            app::CanvasProjectionPurpose::FirstFrame
+                        }
+                        ProjectionPurpose::Input if has_role("last-frame") => {
+                            app::CanvasProjectionPurpose::LastFrame
+                        }
                         ProjectionPurpose::Input => app::CanvasProjectionPurpose::StructuralInput,
                         ProjectionPurpose::Prompt => app::CanvasProjectionPurpose::Prompt,
                         ProjectionPurpose::Sequence => app::CanvasProjectionPurpose::Sequence,
                     },
                 )
             })
+            .collect::<Vec<_>>();
+        let reference_links = projection
+            .lines()
+            .iter()
+            .filter(|line| {
+                projection
+                    .card(line.source())
+                    .is_some_and(SemanticCard::derived)
+            })
+            .map(|line| (line.source().clone(), line.target().clone()))
             .collect::<Vec<_>>();
         let hints = stored_cards
             .iter()
@@ -6265,19 +6314,30 @@ impl SemanticCanvasPanel {
             })
             .collect::<Vec<_>>();
         let arrangement = arrangement_document
-            .arrangement_input(scope, &measured, available, &lines)
+            .arrangement_input(scope, &measured, &lines)
             .map(|input| {
                 input
                     .with_node_hints(&hints)
+                    .with_reference_links(reference_links)
                     .with_snap_grid(self.snap_to_grid.then_some(8.0))
             })
             .and_then(|input| input.compute())
-            .and_then(|arrangement| arrangement.into_patches(&arrangement_document));
+            .and_then(|arrangement| {
+                let film_order_conflict = arrangement.film_order_conflict();
+                let patches = arrangement.into_patches(&arrangement_document)?;
+                Ok((patches, film_order_conflict))
+            });
         match arrangement {
-            Ok(patches) => Some(ArrangementPlan {
-                patches,
-                input_nodes,
-            }),
+            Ok((mut patches, film_order_conflict)) => {
+                if !patches.is_empty() {
+                    patches.extend(unplaced_card_patches(&placement_patches, &patches));
+                }
+                Some(ArrangementPlan {
+                    patches,
+                    input_nodes,
+                    film_order_conflict,
+                })
+            }
             Err(error) => {
                 logging::debug!(reason = ?error, "canvas.arrange_failed");
                 None
@@ -6315,6 +6375,9 @@ impl SemanticCanvasPanel {
             self.flush_queued_canvas_edits(cx);
             return;
         };
+        if plan.film_order_conflict {
+            self.show_film_order_notice(cx);
+        }
         if plan.patches.is_empty() {
             self.flush_queued_canvas_edits(cx);
             cx.notify();
@@ -6816,7 +6879,6 @@ impl SemanticCanvasPanel {
         let default_name = match kind {
             app::GenerationKind::Image => t!("canvas.semantic.generation.image").into_owned(),
             app::GenerationKind::Video => t!("canvas.semantic.generation.video").into_owned(),
-            app::GenerationKind::Text => t!("canvas.semantic.generation.text").into_owned(),
             app::GenerationKind::Audio => match audio_mode {
                 Some(app::AudioMode::Tts) => t!("canvas.semantic.audio_mode.tts").into_owned(),
                 Some(app::AudioMode::Music) => t!("canvas.semantic.audio_mode.music").into_owned(),
@@ -6984,9 +7046,7 @@ impl SemanticCanvasPanel {
         let Some(row) = snapshot.core().row_in_scope(&scope, target) else {
             return;
         };
-        if let Err(refusal) =
-            prompt_drop_refusal(&snapshot, row.scope(), row.generation_kind(), &address)
-        {
+        if let Err(refusal) = prompt_drop_refusal(&snapshot, row.scope(), &address) {
             self.show_notice(t!(refusal.message_key()).into(), cx);
             return;
         }
@@ -8303,16 +8363,22 @@ impl SemanticCanvasPanel {
             window,
             cx,
         );
-        let action = action.map(|action| match action {
-            CanvasNoticeAction::ArrangeAgain { scope } => {
-                action_button("semantic-canvas-notice-arrange", true, cx)
-                    .label(t!("canvas.semantic.notice.arrange_again"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.clear_notice();
-                        cx.notify();
-                        this.arrange_canvas(Some(scope.clone()), Some(window), cx);
-                    }))
-            }
+        let action = action.map(|action| {
+            let (label, scope) = match action {
+                CanvasNoticeAction::ArrangeAgain { scope } => {
+                    (t!("canvas.semantic.notice.arrange_again"), scope)
+                }
+                CanvasNoticeAction::ArrangeAll => {
+                    (t!("canvas.semantic.arrange"), ArrangeScope::All)
+                }
+            };
+            action_button("semantic-canvas-notice-arrange", true, cx)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.clear_notice();
+                    cx.notify();
+                    this.arrange_canvas(Some(scope.clone()), Some(window), cx);
+                }))
         });
         div()
             .absolute()
@@ -8584,7 +8650,6 @@ fn menu_anchor(
 fn source_media(snapshot: &SemanticSnapshot, row: &SymbolRow) -> ReferenceMedia {
     if let Some(generation) = generation_category(snapshot, row) {
         return match generation {
-            SemanticGenerationCategory::Text => ReferenceMedia::Text,
             SemanticGenerationCategory::Image => ReferenceMedia::Image,
             SemanticGenerationCategory::Video => ReferenceMedia::Video,
             SemanticGenerationCategory::Audio => ReferenceMedia::Audio,
@@ -10448,7 +10513,6 @@ fn card_size_signature_with_aspect(
 fn card_category(card: &SemanticCard) -> Category {
     match card.card_type() {
         SemanticCardType::Reference => match card.generation() {
-            Some(SemanticGenerationCategory::Text) => Category::Text,
             Some(SemanticGenerationCategory::Image) => Category::Image,
             Some(SemanticGenerationCategory::Video) => Category::Video,
             Some(SemanticGenerationCategory::Audio) => Category::Audio,
@@ -10464,7 +10528,6 @@ fn card_category(card: &SemanticCard) -> Category {
 fn card_concept(card: &SemanticCard) -> Concept {
     match card.card_type() {
         SemanticCardType::Reference => match card.generation() {
-            Some(SemanticGenerationCategory::Text) => Concept::Document,
             Some(SemanticGenerationCategory::Image) => Concept::Image,
             Some(SemanticGenerationCategory::Video) => Concept::Video,
             Some(SemanticGenerationCategory::Audio) => Concept::Audio,
@@ -10564,12 +10627,6 @@ fn add_node_creation_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
             app::GenerationKind::Video,
             None,
             "canvas.semantic.generation.video",
-        ))
-        .item(generation_node_item(
-            panel.clone(),
-            app::GenerationKind::Text,
-            None,
-            "canvas.semantic.generation.text",
         ))
         .submenu_with_concept(
             Concept::Audio,
@@ -10681,7 +10738,6 @@ fn generation_node_item(
     label_key: &'static str,
 ) -> AppMenuItem {
     let concept_value = match kind {
-        app::GenerationKind::Text => Concept::Document,
         app::GenerationKind::Image => Concept::Image,
         app::GenerationKind::Video => Concept::Video,
         app::GenerationKind::Audio => Concept::Audio,
@@ -10710,40 +10766,22 @@ fn media_node_item(panel: WeakEntity<SemanticCanvasPanel>, kind: MediaNodeKind) 
         })
 }
 
-fn library_drop_menu(
-    panel: WeakEntity<SemanticCanvasPanel>,
-    address: &str,
-    entity: bool,
-    document: bool,
-) -> AppMenu {
-    let mut menu = AppMenu::new();
-    if entity {
-        menu = menu
-            .item(library_generation_node_item(
-                panel.clone(),
-                address,
-                app::GenerationKind::Image,
-                "canvas.semantic.drop.new_image_node",
-                Concept::Image,
-            ))
-            .item(library_generation_node_item(
-                panel.clone(),
-                address,
-                app::GenerationKind::Video,
-                "canvas.semantic.drop.new_video_node",
-                Concept::Video,
-            ));
-    }
-    if document {
-        menu = menu.item(library_generation_node_item(
+fn library_drop_menu(panel: WeakEntity<SemanticCanvasPanel>, address: &str) -> AppMenu {
+    AppMenu::new()
+        .item(library_generation_node_item(
+            panel.clone(),
+            address,
+            app::GenerationKind::Image,
+            "canvas.semantic.drop.new_image_node",
+            Concept::Image,
+        ))
+        .item(library_generation_node_item(
             panel,
             address,
-            app::GenerationKind::Text,
-            "canvas.semantic.drop.new_text_node",
-            Concept::Document,
-        ));
-    }
-    menu
+            app::GenerationKind::Video,
+            "canvas.semantic.drop.new_video_node",
+            Concept::Video,
+        ))
 }
 
 fn library_generation_node_item(
@@ -11129,7 +11167,7 @@ pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMedi
             Some(SemanticGenerationCategory::Image) => Some(app::PluginNodeMediaType::Image),
             Some(SemanticGenerationCategory::Video) => Some(app::PluginNodeMediaType::Video),
             Some(SemanticGenerationCategory::Audio) => Some(app::PluginNodeMediaType::Audio),
-            Some(SemanticGenerationCategory::Text) | None => None,
+            None => None,
         },
         SemanticCardType::Media => match card.media_kind() {
             Some(MediaNodeKind::Image) => Some(app::PluginNodeMediaType::Image),
@@ -11253,7 +11291,8 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveGeneration, CanvasThumbnail, CanvasThumbnails, CardLayoutEntry, EMPTY_CANVAS_VARIANT,
+        ActiveGeneration, CanvasNoticeAction, CanvasThumbnail, CanvasThumbnails, CardLayoutEntry,
+        EMPTY_CANVAS_VARIANT,
         GenerationPreview, LoadSequence, PendingPromptDrop, ProjectionLine, ProjectionPurpose,
         Selection, SemanticCanvasFitView, SemanticCanvasPanel, SemanticCanvasResetZoom,
         SemanticCanvasToggleSnap, SemanticCard, SemanticCardData, SemanticCardStatus,
@@ -11276,14 +11315,14 @@ mod tests {
     use crate::design::media::generation::{AmbientMotion, GenerationStatus};
     use crate::state::{AppState, ErrorCenter, UiPreferences, WorkspaceLayoutState};
     use app::{
-        CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, MediaContent, MediaNodeKind,
-        NewSemanticProject, NodeId, NoteContent, Point, SemanticCanvasEdit,
+        ArrangeScope, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, MediaContent,
+        MediaNodeKind, NewSemanticProject, NodeId, NoteContent, Point, SemanticCanvasEdit,
         SymbolId, ViewPatch, WorkspacePath,
     };
     use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, TestAppContext, px};
+    use gpui_kit::{AppContext as _, Bounds, Context, TestAppContext, px};
     use project_model::EntityKind;
     use rust_i18n::t;
     use std::cell::{Cell, RefCell};
@@ -11476,13 +11515,6 @@ mod tests {
 
     #[test]
     fn card_categories_follow_the_card_type_and_generation() {
-        assert_eq!(
-            card_category(&reference_card(
-                Some(SemanticGenerationCategory::Text),
-                None
-            )),
-            Category::Text
-        );
         assert_eq!(
             card_category(&reference_card(
                 Some(SemanticGenerationCategory::Video),
@@ -12038,12 +12070,12 @@ mod tests {
         let (flow_b_x, _, _, _) = rectangle(&flow_b);
         let (hero_x, hero_y, _, _) = rectangle(&hero);
         let (hero_two_x, hero_two_y, _, _) = rectangle(&hero_two);
-        let (plate_x, _, _, _) = rectangle(&plate);
+        let (_, plate_y, _, _) = rectangle(&plate);
         assert!(flow_a_x < flow_b_x);
         assert!(hero_y > flow_a_y + height);
         assert_eq!(hero_y, hero_two_y);
         assert!(hero_x < hero_two_x);
-        assert!(plate_x > hero_two_x);
+        assert!(plate_y > hero_y + height);
         let boxes = [
             rectangle(&flow_a),
             rectangle(&flow_b),
@@ -13340,6 +13372,151 @@ mod tests {
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
+    fn canvas_panel_with_files(
+        files: &[(&str, &str)],
+        canvas: &str,
+        cx: &mut TestAppContext,
+        check: impl FnOnce(&mut SemanticCanvasPanel, &mut Context<SemanticCanvasPanel>),
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        for (path, text) in files {
+            let path = WorkspacePath::parse(path).expect("file path");
+            runtime
+                .block_on(handle.write_project_file(&path, text, None))
+                .expect("file written");
+        }
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+        let revision = handle
+            .semantic_source_revision(&path)
+            .expect("revision")
+            .expect("source revision");
+        runtime
+            .block_on(handle.write_project_file(&path, canvas, Some(revision)))
+            .expect("canvas written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&path))
+            .expect("canvas view");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (panel, window) =
+            cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+        window.update(|_, cx| panel.update(cx, check));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    const THREE_SHOTS: [(&str, &str); 3] = [
+        (
+            "canvases/main/nodes/shot-a.xml",
+            "<video-gen id=\"shot-a\" name=\"A\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n",
+        ),
+        (
+            "canvases/main/nodes/shot-b.xml",
+            "<video-gen id=\"shot-b\" name=\"B\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n",
+        ),
+        (
+            "canvases/main/nodes/shot-c.xml",
+            "<video-gen id=\"shot-c\" name=\"C\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>Shot.</prompt>\n</video-gen>\n",
+        ),
+    ];
+
+    #[gpui_kit::test]
+    fn arranging_shots_that_skip_a_neighbour_shows_a_notice_and_moves_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}}},"nodes":[]}"#;
+        canvas_panel_with_files(&THREE_SHOTS, canvas, cx, |panel, cx| {
+            let skipping = ["shot-a", "shot-c"]
+                .map(|id| NodeId::parse(id).expect("node id"))
+                .to_vec();
+            panel.arrange_canvas(Some(ArrangeScope::SmartSelection(skipping)), None, cx);
+            assert!(panel.in_flight_canvas_edits.is_empty());
+            assert_eq!(
+                panel.notice().map(ToString::to_string),
+                Some(t!("canvas.semantic.notice.arrange_film_order").to_string())
+            );
+            assert!(matches!(
+                panel.notice_action,
+                Some(CanvasNoticeAction::ArrangeAll)
+            ));
+            panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+            assert!(!panel.in_flight_canvas_edits.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn arranging_ignores_layout_entries_of_deleted_cards(cx: &mut TestAppContext) {
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"gone":{"position":{"x":-900,"y":-900}},"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}}},"nodes":[]}"#;
+        canvas_panel_with_files(&THREE_SHOTS, canvas, cx, |panel, cx| {
+            panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+            let moved: Vec<&str> = panel
+                .in_flight_canvas_edits
+                .iter()
+                .filter_map(|patch| match patch {
+                    ViewPatch::MoveNode { node, .. } => Some(node.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(moved, ["shot-b", "shot-c"]);
+            assert_eq!(panel.in_flight_canvas_edits.len(), moved.len());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn arranging_places_an_image_that_only_uses_a_rail_entity_left_of_the_shots(
+        cx: &mut TestAppContext,
+    ) {
+        let mut files = THREE_SHOTS.to_vec();
+        files.push((
+            "entities/hero.xml",
+            "<entity id=\"hero\" kind=\"character\" name=\"Hero\">\n  <summary>Hero</summary>\n  <variant id=\"default\" name=\"base\">\n    <desc>Hero</desc>\n  </variant>\n</entity>\n",
+        ));
+        files.push((
+            "canvases/main/nodes/portrait.xml",
+            "<image-gen id=\"portrait\" name=\"Portrait\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{hero}</prompt>\n</image-gen>\n",
+        ));
+        let canvas = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{"shot-a":{"position":{"x":0,"y":0}},"shot-b":{"position":{"x":400,"y":0}},"shot-c":{"position":{"x":800,"y":0}},"portrait":{"position":{"x":1200,"y":0}}},"nodes":[]}"#;
+        canvas_panel_with_files(&files, canvas, cx, |panel, cx| {
+            panel.arrange_canvas(Some(ArrangeScope::All), None, cx);
+            let portrait = panel
+                .in_flight_canvas_edits
+                .iter()
+                .find_map(|patch| match patch {
+                    ViewPatch::MoveNode { node, position } if node.as_str() == "portrait" => {
+                        Some(*position)
+                    }
+                    _ => None,
+                })
+                .expect("portrait moved");
+            assert!(portrait.x() < 0.0);
+        });
+    }
+
     #[gpui_kit::test]
     fn drag_rebases_onto_a_concurrent_edit_without_error_center(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -13996,14 +14173,6 @@ mod tests {
             GenerationPreview::Hidden
         );
         assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Text), true, true),
-            GenerationPreview::Hidden
-        );
-        assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Text), false, true),
-            GenerationPreview::Hidden
-        );
-        assert_eq!(
             generation_preview(Some(SemanticGenerationCategory::Video), false, true),
             GenerationPreview::Ready
         );
@@ -14050,7 +14219,6 @@ mod tests {
     #[test]
     fn card_size_signature_follows_generation_state() {
         for category in [
-            SemanticGenerationCategory::Text,
             SemanticGenerationCategory::Image,
             SemanticGenerationCategory::Video,
             SemanticGenerationCategory::Audio,

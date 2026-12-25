@@ -1354,6 +1354,14 @@ impl AppHandle {
             .await
             {
                 Ok(node) => node,
+                Err(error) if error.code().as_str() == "app.task_not_resumable" => {
+                    logging::warn!(
+                        target = %id.as_str(),
+                        error.code = %error.code(),
+                        "app.semantic_task_record_skipped"
+                    );
+                    None
+                }
                 Err(error) => {
                     if !purged.is_empty() {
                         self.emit_trash_changed(semantic);

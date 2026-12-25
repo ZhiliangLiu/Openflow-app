@@ -4,10 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::FinishReason;
-use app::test_support::{
-    ScriptedMediaProvider, ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent,
-};
+use app::test_support::{ScriptedMediaProvider, ScriptedTextProvider, TestAppHarness};
 use app::{
     AppHandle, CanvasDocument, CreativeDefaults, GeneratedMedia, MediaSource, MediaType,
     ModelConfig, NewSemanticProject, NodeId, NodeLayout, Point, Protocol, ProviderConfig,
@@ -197,24 +194,8 @@ fn advance_to(
     }
 }
 
-fn install_text_provider(
-    harness: &TestAppHarness,
-    runtime: &tokio::runtime::Runtime,
-    steps: usize,
-) -> Arc<ScriptedTextProvider> {
-    let provider = Arc::new(ScriptedTextProvider::new());
-    for _ in 0..steps {
-        provider.push_step(ScriptedTextStep::events(vec![
-            TextEvent::TextDelta {
-                block_id: "block-1".to_owned(),
-                text: "the written line".to_owned(),
-            },
-            TextEvent::Finished {
-                reason: FinishReason::Stop,
-            },
-        ]));
-    }
-    harness.install_text_provider(provider.clone());
+fn install_text_provider(harness: &TestAppHarness, runtime: &tokio::runtime::Runtime) {
+    harness.install_text_provider(Arc::new(ScriptedTextProvider::new()));
     let handle = harness.handle();
     let config = ProviderConfig::new(
         "local-test",
@@ -233,7 +214,6 @@ fn install_text_provider(
             },
         ))
         .expect("text provider settings");
-    provider
 }
 
 fn install_controllable_image_provider(
@@ -264,6 +244,43 @@ fn install_controllable_image_provider(
     (provider, entered, release)
 }
 
+fn install_parameter_image_provider(harness: &TestAppHarness) {
+    let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+    descriptor.requires_secret = false;
+    descriptor.models = vec![ProviderModel::new(
+        "image-preview",
+        "Image Preview",
+        ProviderModelType::Image,
+    )];
+    harness.install_media_provider(Arc::new(
+        ScriptedMediaProvider::new(descriptor)
+            .with_enum_parameter(
+                "image-preview",
+                MediaType::Image,
+                "quality",
+                None,
+                &["high", "low"],
+                None,
+                false,
+            )
+            .with_enum_parameter(
+                "image-preview",
+                MediaType::Image,
+                "output-format",
+                None,
+                &["png"],
+                None,
+                false,
+            )
+            .with_boolean_parameter(
+                "image-preview",
+                MediaType::Image,
+                "transparent-background",
+                false,
+            ),
+    ));
+}
+
 fn install_image_provider(
     harness: &TestAppHarness,
     responses: usize,
@@ -275,15 +292,23 @@ fn install_image_provider(
         "Image Preview",
         ProviderModelType::Image,
     )];
-    let provider = Arc::new(ScriptedMediaProvider::new(descriptor).with_enum_parameter(
-        "image-preview",
-        MediaType::Image,
-        "quality",
-        None,
-        &["high", "low"],
-        None,
-        false,
-    ));
+    let provider = Arc::new(
+        ScriptedMediaProvider::new(descriptor)
+            .with_input_roles(
+                "image-preview",
+                MediaType::Image,
+                &[app::ReferenceRole::ReferenceImage],
+            )
+            .with_enum_parameter(
+                "image-preview",
+                MediaType::Image,
+                "quality",
+                None,
+                &["high", "low"],
+                None,
+                false,
+            ),
+    );
     for index in 0..responses {
         provider.push_generation(Ok(vec![GeneratedMedia::new(
             0,
@@ -296,15 +321,15 @@ fn install_image_provider(
     provider
 }
 
-fn write_text_node(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
+fn write_line_node(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
     write_file(
         handle,
         runtime,
         "canvases/main/nodes/line.xml",
-        r#"<text-gen id="line" name="Line">
-  <params provider="local-test" model="test-model" />
-  <prompt>write a line</prompt>
-</text-gen>
+        r#"<image-gen id="line" name="Line">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a line</prompt>
+</image-gen>
 "#,
     );
 }
@@ -389,8 +414,8 @@ fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_text_provider(&harness, &runtime, 0);
-    write_text_node(&handle, &runtime);
+    install_parameter_image_provider(&harness);
+    write_line_node(&handle, &runtime);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -412,39 +437,39 @@ fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
     window.update(|_, cx| {
         let inspector = inspector.read(cx);
         let schema = inspector.generation_schema().expect("schema loaded");
-        assert_eq!(schema.provider(), "local-test");
-        assert_eq!(schema.model(), "test-model");
+        assert_eq!(schema.provider(), "studio");
+        assert_eq!(schema.model(), "image-preview");
         assert!(
             schema
                 .parameters()
                 .iter()
-                .any(|parameter| parameter.key() == "doc-glossary")
+                .any(|parameter| parameter.key() == "transparent-background")
         );
         assert!(inspector.generation_incompatible_params().is_empty());
-        let glossary = schema
+        let transparency = schema
             .parameters()
             .iter()
-            .find(|parameter| parameter.key() == "doc-glossary")
-            .expect("doc-glossary");
-        assert_eq!(glossary.default_value(), Some("false"));
+            .find(|parameter| parameter.key() == "transparent-background")
+            .expect("transparent-background");
+        assert_eq!(transparency.default_value(), Some("false"));
     });
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
         assert!(
             window
-                .try_find("semantic-generation-param-doc-glossary-switch")
+                .try_find("semantic-generation-param-transparent-background-switch")
                 .is_some(),
             "a boolean parameter renders a switch"
         );
         assert!(
             window
-                .try_find("semantic-generation-param-vision-fixed")
+                .try_find("semantic-generation-param-output-format-fixed")
                 .is_some(),
             "a single allowed value renders as fixed"
         );
         assert!(
             window
-                .try_find("semantic-generation-param-vision-input")
+                .try_find("semantic-generation-param-output-format-input")
                 .is_none()
         );
     });
@@ -460,25 +485,25 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_text_provider(&harness, &runtime, 0);
+    install_parameter_image_provider(&harness);
     write_file(
         &handle,
         &runtime,
         "canvases/main/nodes/first.xml",
-        r#"<text-gen id="first" name="First">
-  <params provider="local-test" model="test-model" vision="false" />
+        r#"<image-gen id="first" name="First">
+  <params provider="studio" model="image-preview" quality="high" />
   <prompt>first</prompt>
-</text-gen>
+</image-gen>
 "#,
     );
     write_file(
         &handle,
         &runtime,
         "canvases/main/nodes/second.xml",
-        r#"<text-gen id="second" name="Second">
-  <params provider="local-test" model="test-model" vision="true" />
+        r#"<image-gen id="second" name="Second">
+  <params provider="studio" model="image-preview" quality="low" />
   <prompt>second</prompt>
-</text-gen>
+</image-gen>
 "#,
     );
     refresh(&handle, &runtime);
@@ -494,8 +519,8 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
     });
     window.update(|_, cx| {
         assert_eq!(
-            inspector.read(cx).generation_parameter_value("vision", cx),
-            Some("false".to_owned())
+            inspector.read(cx).generation_parameter_value("quality", cx),
+            Some("high".to_owned())
         );
     });
     window.update(|window, cx| {
@@ -503,13 +528,13 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
     });
     window.update(|_, cx| {
         assert_eq!(
-            inspector.read(cx).generation_parameter_value("vision", cx),
-            Some("true".to_owned())
+            inspector.read(cx).generation_parameter_value("quality", cx),
+            Some("low".to_owned())
         );
         assert_eq!(
             inspector
                 .read(cx)
-                .generation_parameter_value("doc-glossary", cx),
+                .generation_parameter_value("transparent-background", cx),
             Some("false".to_owned())
         );
     });
@@ -525,7 +550,7 @@ fn ai_help_action_opens_the_prompt_help_bar_and_disables_on_locked_nodes(
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_text_provider(&harness, &runtime, 0);
+    install_text_provider(&harness, &runtime);
     write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
     write_file(&handle, &runtime, "canvases/main/nodes/shot02.xml", LOCKED_NODE);
     refresh(&handle, &runtime);
@@ -565,7 +590,7 @@ fn a_prompt_older_than_its_source_clip_is_marked_and_can_match_its_neighbors(
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_text_provider(&harness, &runtime, 0);
+    install_text_provider(&harness, &runtime);
     write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
     write_file(
         &handle,
@@ -678,19 +703,20 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
-    install_text_provider(&harness, &runtime, 1);
+    install_image_provider(&harness, 1);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_text_node(&handle, &runtime);
+    write_line_node(&handle, &runtime);
     refresh(&handle, &runtime);
     let node = canvas_node("line");
     let takes = runtime
-        .block_on(handle.semantic_generation_execute_text_for_test(
+        .block_on(handle.semantic_generation_execute_media_for_test(
             node.clone(),
             app::TaskId::new(),
-            "write a line".to_owned(),
-            "local-test".to_owned(),
-            "test-model".to_owned(),
+            app::MediaRequest::Image(app::ImageRequest::new(
+                app::MediaSelection::new("studio", "image-preview"),
+                "paint a line",
+            )),
         ))
         .expect("candidate takes");
     assert_eq!(takes.len(), 1);
@@ -730,7 +756,7 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
             strip.last_adopted().is_some()
         })
     });
-    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.json").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_ok(),
         "adoption writes the output record"
@@ -751,10 +777,10 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
-    let provider = install_text_provider(&harness, &runtime, 1);
+    let provider = install_image_provider(&harness, 1);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_text_node(&handle, &runtime);
+    write_line_node(&handle, &runtime);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -789,10 +815,10 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
             ));
         })
     });
-    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.json").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_ok(),
-        "the cascade adopts the generated text"
+        "the cascade adopts the generated image"
     );
     assert_eq!(
         provider.recorded_requests().len(),
@@ -848,10 +874,10 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
-    let provider = install_text_provider(&harness, &runtime, 1);
+    let provider = install_image_provider(&harness, 1);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_text_node(&handle, &runtime);
+    write_line_node(&handle, &runtime);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -909,18 +935,18 @@ fn run_bar_pauses_a_multi_layer_plan_by_default(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
-    let provider = install_text_provider(&harness, &runtime, 3);
+    let provider = install_image_provider(&harness, 3);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_text_node(&handle, &runtime);
+    write_line_node(&handle, &runtime);
     write_file(
         &handle,
         &runtime,
         "canvases/main/nodes/next.xml",
-        r#"<text-gen id="next" name="Next">
-  <params provider="local-test" model="test-model" />
+        r#"<image-gen id="next" name="Next">
+  <params provider="studio" model="image-preview" />
   <prompt>continue @{line}</prompt>
-</text-gen>
+</image-gen>
 "#,
     );
     refresh(&handle, &runtime);
@@ -952,7 +978,7 @@ fn run_bar_pauses_a_multi_layer_plan_by_default(cx: &mut TestAppContext) {
         assert_eq!(bar.last_mode(), app::CascadeMode::StepWithGate);
         assert_eq!(bar.gate().expect("gate").layer(), 0);
     });
-    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.json").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_err(),
         "the upstream output is not adopted without the user"
@@ -1155,7 +1181,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
-    let provider = install_text_provider(&harness, &runtime, 1);
+    let provider = install_image_provider(&harness, 1);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     let media_directory = directory.path().join("media/imports");
@@ -1163,7 +1189,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     std::fs::write(media_directory.join("portrait.png"), b"portrait").expect("portrait");
     write_file(&handle, &runtime, "entities/linxiao.xml", REGRESSION_ENTITY);
     write_file(&handle, &runtime, "canvases/main/nodes/poster.xml", REGRESSION_POSTER);
-    write_text_node(&handle, &runtime);
+    write_line_node(&handle, &runtime);
     refresh(&handle, &runtime);
     let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let view = runtime
@@ -1255,7 +1281,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
         bar.update(cx, |bar, cx| bar.start_from_plan(cx));
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Finished);
-    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.json").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_ok(),
         "the workspace tab adopts the generated output"

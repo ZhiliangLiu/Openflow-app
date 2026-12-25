@@ -1,6 +1,6 @@
 # Documents and Scripts
 
-Openflow stores scripts, shot tables, lore bibles, and production notes as standard Markdown files under `docs/*.md`. The integrated Document Editor combines rich-text editing, live `@{...}` semantic references, complex tables, and document references in text generation prompts.
+Openflow stores scripts, shot tables, lore bibles, and production notes as standard Markdown files under `docs/*.md`. The integrated Document Editor combines rich-text editing, live `@{...}` semantic references, and complex tables.
 
 ## Editor Modes (`Rich text`, `Source`, `Preview`)
 
@@ -208,10 +208,10 @@ Review the matches grouped by file. Enter the replacement text or leave it empty
 
 ## Documents in Generation Prompts
 
-Image, video, and audio generation prompts are written from the script by the author or AI and never reference script or storyboard documents or document sections; write the needed dialogue, action, and setting content directly into the prompt. Document references belong in text generation nodes only: a text generation node prompt can use `@{ep01-script}` for a whole document or `@{ep01-script/s01}` for an anchored section, and the referenced body is expanded into the text prompt.
+Generation prompts are written from the script by the author or AI and never reference script or storyboard documents or document sections; write the needed dialogue, action, and setting content directly into the prompt. Other documents and the AI Assistant composer can use `@{ep01-script}` for a whole document or `@{ep01-script/s01}` for an anchored section.
 
 - Headings are addressable only when they end with an explicit `{#anchor}`; keep referenced anchors stable.
-- Dragging a document or section from the `Library` onto empty canvas opens `New text node with this` and creates a text generation node with the prompt reference `@{<address>}`. Clicking the document in the `Library` or a reference chip's `Jump to definition` opens the document in the Inspector. Document roots and sections do not appear as reference-rail cards.
+- Dragging a document or section from the `Library` onto empty canvas creates nothing and shows `This item cannot be added to the canvas.` Clicking the document in the `Library` or a reference chip's `Jump to definition` opens the document in the Inspector. Document roots and sections do not appear as reference-rail cards.
 
 ---
 

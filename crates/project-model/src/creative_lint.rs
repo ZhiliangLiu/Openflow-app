@@ -1421,7 +1421,6 @@ fn check_dialogue_coverage(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PromptMedium {
-    Text,
     Audio,
     Visual,
 }
@@ -1447,7 +1446,6 @@ impl PromptSource {
             }
         }
         let medium = match prompt.parent().map(|parent| parent.tag_name().name()) {
-            Some("text-gen") => PromptMedium::Text,
             Some("audio-gen") => PromptMedium::Audio,
             Some(_) | None => PromptMedium::Visual,
         };
@@ -1747,9 +1745,6 @@ fn check_prompt(
             "",
             format!("The prompt has {length} characters; the limit is {limit}"),
         );
-    }
-    if prompt.medium == PromptMedium::Text {
-        return;
     }
     let mut hidden = dialogue_ranges(text);
     let folded = text.to_ascii_lowercase();

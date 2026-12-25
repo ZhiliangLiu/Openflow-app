@@ -1,9 +1,11 @@
 mod clipboard;
 mod document;
 mod error;
+mod film;
 mod layout;
 mod session;
 mod structure;
+mod zones;
 
 pub mod contracts;
 

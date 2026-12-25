@@ -24,7 +24,7 @@ Use `git show master:<path>` to view the old behavior. Project files were genera
 | `apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts`, `selectionConnections.ts`, `components/selectionToolbar.vue` | `getSelectionRoots`, `getSelectionTree` and `getSelectionConnections` keep the semantics of selection roots, descendants and connections. `duplicateNodes` and `startDragCopy` create copies. |
 | `apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `index.vue`, `packages/nodeScaffold/src/values.ts`, `packages/nodeScaffold/src/nodeEvent.ts`, `packages/nodes/textNode/src/index.vue`, the legacy scene node's `index.vue`, `packages/nodes/frameAnalysisNode/src/index.vue` | `copyNodesToClipboard`, `readClipboardNodes`, `pasteClipboardNode` and `isNodeOutput` keep the token, the latest snapshot and the project restriction on relative media references. A node's `copy` event returns a data patch from the node's hook; both copying and creating a copy shallow-merge it into the node's `data`: the text node returns `textSnapshot` and clears `textPath`, and the shot analysis node returns `frameAnalysis`. An `undefined` in the patch means the key is deleted. |
 | `apps/web/src/pages/workspace/panels/canvas/canvasDrop.ts` | `getCanvasFileType`, `importCanvasSource` and `importCanvasFiles` distinguish the actual import type and add nodes only after the asset has been written successfully. Browser drag-and-drop conversion is replaced by `ui`, and in-application orchestration is done by `app`. |
-| `apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`, `arrangeSelection.ts` | `arrangeCanvas` projects edges between nodes and lays out components; `arrangeSelection` uses actual sizes and 80 px spacing and arranges by mode. Keep the geometry rules; coordinates may vary with the layout library. In the old version one arrangement was one history step; the `fitView` at the end of `arrangeCanvas` belongs to the viewport. |
+| `apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`, `arrangeSelection.ts` | `arrangeCanvas` projects edges between nodes and lays out components; `arrangeSelection` uses actual sizes and 80 px spacing and arranges by mode. Keep the geometry rules of `arrangeSelection`. [Fixed zones](#arrangement) replace the component layout of `arrangeCanvas`, because they keep the film order and stay stable when one card is added. In the old version one arrangement was one history step; the `fitView` at the end of `arrangeCanvas` belongs to the viewport. |
 | `apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts`, `useCanvasTools.ts`, `packages/tools/canvas/src/runtime.ts` | `createCanvasQueries`, `projectValue` and `canvasSchemas` define queries, pagination, budgets and arguments; `moveNodes` and `renameNodes` validate every target first, and the name is written to `data.label`. Registration, permissions, switching and execution of canvas and node tools are handled by `app`. |
 
 The old HTTP, WebView, IndexedDB and Vue Flow reactive state are replaced by native in-process interfaces.
@@ -45,7 +45,6 @@ Internal dependencies are `types` and `logging`. Third-party dependencies are se
 | File and query formats | `serde`, `serde_json`. The latter enables `preserve_order` (preserve nested key order) and `float_roundtrip` (decimals round correctly per IEEE 754, with the same value JavaScript parses); `arbitrary_precision` is not enabled. |
 | New nodes and query session identifiers | Reuse the `uuid` v4 pinned by the workspace. |
 | Compatible query cursor signatures | `sha2`, computing SHA-256 over the normalized operation name, arguments and external metadata. |
-| Layered arrangement | `rust-sugiyama` and its graph types, verified per the migration plan. Graph indexing, component enumeration and layout calls stay internal. |
 | Errors and snapshot tests | `thiserror`, and the dev dependency `insta` (with `json` and `redactions`). |
 
 The `serde_json` features apply uniformly across the whole workspace in a single build; after enabling `preserve_order` and `float_roundtrip`, regress the existing behavior of `logging`, `types` and other crates that depend on JSON (`float_roundtrip` changes only the precision and speed of decimal parsing, not serialization). `arbitrary_precision` changes the numeric representation of `serde_json::to_value` across the whole workspace (integer parameters of `types::AppError` would become private number objects), so it is not enabled. The compatibility baseline for numbers is described in [Number Representation](#number-representation).
@@ -74,9 +73,23 @@ The pinned version, types and fields are validated by the [canvas protocol](proj
 
 ### Arrangement
 
-- The edges used for whole-graph arrangement are the projected edges passed in by `app`. Whole-graph arrangement moves every node to an absolute position. Edges are lifted to the arranged nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
-- Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are absolute. Fewer than two selection roots means no change.
-- `measured` must cover every node that takes part in the arrangement: all nodes for whole-graph arrangement and every selected node for selection arrangement. When a required size is missing, return `MissingDimensions`.
+- Whole-canvas and smart selection arrangement place cards in four fixed zones from left to right: references, images, videos, audio. Unconnected cards go below them. A zone without cards takes no width. The lines are the projected edges that the caller passes in; only lines between arranged cards count. The caller also passes the links from the entities of the derived reference rail to the cards that use them, and a card with only such links still counts as connected. The zones are 160 px apart, and every sort ends with the node ID, so document order never changes the result.
+
+  | Zone | Cards | Placement |
+  |---|---|---|
+  | References | Connected entities, documents, notes and other roles | Sorted by role, median row of the videos that use the card, natural title. The top aims at that row; cards stack downward 96 px apart. |
+  | Images | Connected image generation cards, imported images and imported videos | An image that one video uses sits in the row of that video: first frame, last frame, reference, prompt, then natural title, 32 px apart. After 6 images the row continues in another sub-column to the left. An image that several videos use sits in a sub-column at the left of the zone, at the median row. The source of another image moves one sub-column to the left. An image linked only to a rail entity is placed like a shared image, at the median row of the videos that use the entity directly or through another card; when no video uses it, the image goes to a row below the videos. |
+  | Videos | Every video generation card, connected or not | One column in film order. A row is as high as the video or its own image stack. Rows are 96 px apart, or 192 px when no sequence or image links the two videos. |
+  | Audio | Connected audio generation cards and imported audio | At the row of its video, stacked 32 px apart. |
+  | Below | Every other card | Grouped by role, natural title; each role starts a new line. The line width is the width of the zones, at least 1600 px. |
+
+- A bridge image between two videos belongs to the row of the later video, because the row comes from the videos a card feeds; only a card that feeds none takes the row of a video that feeds it. Connected cards without any video get rows of their own below the videos.
+- A reference or shared image sub-column holds at most 8 cards, and a card more than 3 rows above the lowest card of its sub-column starts a new one. These limits are constants, so adding an image to a video moves only cards in that row and below, unless the image is the first to need a new or wider sub-column, which shifts the sub-columns to its left. `stack_in_columns` holds this rule, and `ui` uses it for the derived reference rail.
+- The result is anchored at the current top-left of the videos, or of all arranged cards when there is no video.
+- `film_order` is the only place that turns card positions into the order of the film. `app` (prompt help, seams, film assembly), `ui` and the arrangement all call it. It sorts by x, groups cards whose x range overlaps the leftmost card of the group by at least half of the narrower width, reads each group top to bottom and then follows the `Sequence` lines. The width is the stored one rounded to single precision, which is what `ui` holds, or `DEFAULT_GENERATION_CARD_WIDTH`.
+- Arranging the whole canvas or a smart selection keeps the film order of the whole canvas. When no simple placement of a selection keeps it, the arrangement has no positions and `film_order_conflict()` returns true; `ui` shows a notice that offers arranging the whole canvas.
+- Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. A selection of only video generation cards follows the film order instead, and grid mode then fills column by column. These modes never refuse. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are absolute. Fewer than two selection roots means no change.
+- `measured` must cover every node that takes part in the arrangement: all nodes for whole-graph arrangement and every selected node for selection arrangement. When a required size is missing, return `MissingDimensions`. A layout entry whose card no longer exists has no size, so `ui` leaves such entries out of the document it arranges.
 - Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. A layout command records one structural history item. Fit view in a semantic project updates the viewport in local state.
 
 ### Clipboard
@@ -148,7 +161,7 @@ impl CanvasDocument {
         &self,
         scope: ArrangeScope,
         measured: &[(NodeId, Size)],
-        available: Option<Size>,
+        projection_lines: &[ProjectionLine],
     ) -> Result<ArrangementInput, CanvasError>;
 }
 
@@ -248,12 +261,38 @@ pub enum ArrangeScope {
     Horizontal(Vec<NodeId>),
     Vertical(Vec<NodeId>),
     Grid(Vec<NodeId>),
+    SmartSelection(Vec<NodeId>),
 }
 pub struct ArrangementInput { }
 impl ArrangementInput {
+    pub fn with_node_hints(self, hints: &[(NodeId, NodeLayoutHint)]) -> Self;
+    pub fn with_reference_links(self, reference_links: Vec<(NodeId, NodeId)>) -> Self;
+    pub fn with_snap_grid(self, grid: Option<f64>) -> Self;
     pub fn compute(self) -> Result<Arrangement, CanvasError>;
 }
 pub struct Arrangement { }
+impl Arrangement {
+    pub fn positions(&self) -> &[(NodeId, Point)];
+    pub fn film_order_conflict(&self) -> bool;
+    pub fn into_patches(self, document: &CanvasDocument) -> Result<Vec<ViewPatch>, CanvasError>;
+}
+
+#[non_exhaustive]
+pub enum ProjectionPurpose { FirstFrame, LastFrame, StructuralInput, Prompt, Sequence }
+
+pub const DEFAULT_GENERATION_CARD_WIDTH: f64;
+pub struct FilmShot<Id> { }
+impl<Id> FilmShot<Id> {
+    pub fn new(id: Id, position: Point, size: Option<Size>) -> Self;
+}
+pub fn film_order<Id: Clone + Ord>(shots: Vec<FilmShot<Id>>, sequence: &[(Id, Id)]) -> Vec<Id>;
+
+pub struct RowCard { }
+impl RowCard {
+    pub fn new(row: usize, top: f64, height: f64) -> Self;
+}
+pub fn stack_in_columns(cards: &[RowCard], gap: f64) -> Vec<Vec<(usize, f64)>>;
+pub fn natural_compare(left: &str, right: &str) -> std::cmp::Ordering;
 
 pub struct ClipboardPayload { }
 impl ClipboardPayload {
@@ -357,7 +396,7 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 | Patches and shared snapshots | Verify that a canvas patch succeeds or is rejected as a whole batch in the project transaction, that issued shared snapshots keep their original content, and that edits do not deep-copy unrelated nodes. |
 | Number representation | Finite numbers round-trip unchanged; `1e400` and non-finite values return `Json`; the bytes are unchanged when unedited. |
 | Copying and patches | `DuplicateNodes` offset, copy ID, name suffix and `SourceChanged`; `PatchNodeData` changes only the listed keys. |
-| Arrangement | With heterogeneous sizes, edges between nodes and several components, compare layering, top alignment, spacing, row breaking and absence of overlap against the old graph, not point-by-point coordinates. Cover the three selection modes, stale submissions and missing sizes. |
+| Arrangement | With random graphs, cycles included: the film order is the same before and after, arranging twice gives identical positions, no cards overlap, the zones have disjoint x ranges, all videos share one x and document order does not matter. Adding an image to a video moves only its row and the cards below. Cover canvases without videos or images, 300 nodes, a selection that would change the film, the three selection modes, stale submissions and missing sizes. |
 | Queries | Snapshot fixed query responses. Cover empty pages, stale and bad cursors, cursors still valid after viewport changes, restricted ports, nested values, text segmentation, array and object budgets, and truncation information. |
 | Saving and performance | In `app` integration, open, edit, undo, save and reopen a semantic project, and cover project transaction commits and disk conflicts. Record parse, move and undo durations and memory for 2k/5k nodes on the same device, and compare against the old baseline per the [migration plan](../../migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets). Measured medians on macOS 15.8.3 / Intel Core i5-8259U / rustc 1.100.1 / release: 2k nodes parse 9.2 ms, single-node move 0.016 ms, hundred-node move 0.41 ms, undo/redo 0.37 ms, serialize 13.8 ms, shared snapshot 0.000 ms; 5k nodes respectively 24.5 ms, 0.81 ms, 1.20 ms, 0.91 ms, 36.2 ms, 0.000 ms; peak RSS about 116 MiB. The old Node baseline and `app`/`ui` input latency are not yet recorded. |
 
@@ -365,4 +404,4 @@ The old version provides the behavioral reference for formats, editing, queries 
 
 ## Open questions
 
-- **Whole-graph arrangement dependency.** Validate the structural constraints with `rust-sugiyama` first. If its layering results cannot meet the requirements, evaluate an existing Dagre port and update the choice per [dependency selection](../../migration/MIGRATION_PLAN.md#3-module-migration-and-dependency-selection); an alternative dependency needs project owner confirmation. `rust-sugiyama`'s `vertex_spacing` cannot express `nodesep`, `ranksep` and `edgesep` separately, so acceptance compares layering, minimum spacing and absence of overlap rather than point-by-point coordinates. The remaining batches can be delivered while the layout is being validated.
+None. The fixed zones need no graph layout library.

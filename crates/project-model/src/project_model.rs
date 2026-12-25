@@ -16,8 +16,8 @@ pub mod syntax;
 
 pub use assemble_film::{
     FILM_DOCUMENT_VERSION, FilmAudioClip, FilmAudioTrack, FilmAudioTracks, FilmClip, FilmDocument,
-    FilmMixSettings, FilmTimeline, MissingVideoShot, PersistedClipTrim, order_shot_symbols,
-    parse_film_document, serialize_film_document,
+    FilmMixSettings, FilmTimeline, MissingVideoShot, PersistedClipTrim, parse_film_document,
+    serialize_film_document,
 };
 pub use batch_recipe::{
     batch_recipe_media_paths, compute_batch_recipe_fingerprint, inherited_generation_model,
@@ -27,7 +27,7 @@ pub use compiler::{
     EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,
     MediaFactRequest, MediaFactResult, MediaFacts, ModelSchema, ParameterEffect, ParameterRule,
     ParameterValueType, PromptPart, ReferenceEffect, ResolvedMedia, ResolvedTarget, SelectorLabel,
-    SlotSource, SlotTransform, SourceCategory, TextPromptPolicy, TypedParams, classify_path,
+    SlotSource, SlotTransform, SourceCategory, TypedParams, classify_path,
     classify_project_path, compile, compile_for_preview, compile_prompt_for_preview,
     compile_with_mode, parse_source, parse_source_in_scope, reference_effect, resolve, resolve_in_scope, update_snapshot,
 };
@@ -60,14 +60,13 @@ pub use schema::{
     GENERATION_NODE_FILE_EXTENSION, GenerationInputsSlot, GenerationKind, GenerationNode,
     GenerationParams, GenerationRecipeAttribute, GenerationRecipeSource, IdLocation, InputBinding,
     MarkerTime, MediaBinding, MediaOutput, MediaSourceViolation, NameEntry,
-    OUTPUT_MEDIA_FILE_EXTENSION, OUTPUT_RECORD_VERSION, OUTPUT_TEXT_FILE_EXTENSION,
-    OutputRecordRef, TextOutput, TimeMarker, Variant, VoiceBinding, ascii_short_name,
-    check_duplicate_ids, duplicate_search_names, escape_xml_attribute, escape_xml_text,
-    generate_id, generate_scoped_id, generation_inputs_slot, is_generation_parameter_name,
-    is_object_file_name, normalize_search_text, output_ownership_conflicts, parse_entity,
-    parse_generation_node, parse_generation_recipe_source, parse_media_output, parse_text_output,
-    transliterate, validate_alias_list, validate_alias_value, validate_media_output_source,
-    validate_media_source,
+    OUTPUT_MEDIA_FILE_EXTENSION, OUTPUT_RECORD_VERSION, OutputRecordRef, TimeMarker, Variant,
+    VoiceBinding, ascii_short_name, check_duplicate_ids, duplicate_search_names,
+    escape_xml_attribute, escape_xml_text, generate_id, generate_scoped_id, generation_inputs_slot,
+    is_generation_parameter_name, is_object_file_name, normalize_search_text,
+    output_ownership_conflicts, parse_entity, parse_generation_node, parse_generation_recipe_source,
+    parse_media_output, transliterate, validate_alias_list, validate_alias_value,
+    validate_media_output_source, validate_media_source,
 };
 pub use entity_media_edit::{
     EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,

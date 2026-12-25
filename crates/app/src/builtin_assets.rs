@@ -37,7 +37,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/gen-node",
         display_name: "Generation node XML protocol",
-        description: "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
+        description: "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/gen-node/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/gen-node/SKILL.md"),

@@ -1,7 +1,8 @@
 use canvas::{
     ArrangeScope, CanvasClipboard, CanvasDocument, CanvasError, CanvasNode, CanvasNodeData,
-    CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, NodeId, NodeLayout, NoteContent,
-    Point, ProjectionLine, ProjectionPurpose, Size, ViewPatch, Viewport,
+    CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, NodeId, NodeLayout, NodeLayoutHint,
+    NoteContent, Point, ProjectionLine, ProjectionPurpose, SemanticNodeRole, Size, ViewPatch,
+    Viewport,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -940,8 +941,12 @@ fn layout_uses_externally_supplied_projection_lines() {
     let measured = [(id("a"), size(200.0, 100.0)), (id("b"), size(200.0, 100.0))];
     let line = ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput);
     let arrangement = document
-        .arrangement_input(ArrangeScope::All, &measured, None, &[line])
+        .arrangement_input(ArrangeScope::All, &measured, &[line])
         .unwrap()
+        .with_node_hints(&[
+            (id("a"), NodeLayoutHint::new(SemanticNodeRole::GenerationImage)),
+            (id("b"), NodeLayoutHint::new(SemanticNodeRole::GenerationVideo)),
+        ])
         .compute()
         .unwrap();
     assert_eq!(arrangement.positions().len(), 2);
@@ -954,16 +959,17 @@ fn layout_uses_externally_supplied_projection_lines() {
     assert_eq!(change.changed().len(), patch_count);
     let left = session.document().layout(&id("a")).unwrap().position();
     let right = session.document().layout(&id("b")).unwrap().position();
-    assert!(left.x() < right.x());
+    assert_eq!(left.x() + 200.0 + 160.0, right.x());
+    assert_eq!(left.y(), right.y());
 
     let missing = ProjectionLine::new(id("a"), id("missing"), ProjectionPurpose::Prompt);
     assert!(matches!(
-        document.arrangement_input(ArrangeScope::All, &measured, None, &[missing]),
+        document.arrangement_input(ArrangeScope::All, &measured, &[missing]),
         Err(CanvasError::InvalidCommand)
     ));
 
     assert!(matches!(
-        document.arrangement_input(ArrangeScope::All, &measured[..1], None, &[]),
+        document.arrangement_input(ArrangeScope::All, &measured[..1], &[]),
         Err(CanvasError::MissingDimensions)
     ));
 }
@@ -979,7 +985,6 @@ fn selection_arrangement_places_nodes_horizontally() {
         .arrangement_input(
             ArrangeScope::Horizontal(vec![id("shot"), id("m1")]),
             &measured,
-            None,
             &[],
         )
         .unwrap()

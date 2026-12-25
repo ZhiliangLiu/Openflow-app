@@ -341,13 +341,11 @@ fn collect_tree(
 
 const ENTITY: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>雨夜客栈的旅人</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n    <media id=\"portrait\" src=\"media/imports/portrait.png\" name=\"正面照\" />\n  </variant>\n</entity>\n";
 
-const NODE: &str = "<text-gen id=\"scene-01\" name=\"雨夜客栈开场旁白\">\n  <params provider=\"studio\" model=\"script-preview\" />\n  <prompt>雨夜客栈开场的旁白，第一人称，克制而紧张。</prompt>\n</text-gen>\n";
-
 const IMAGE_NODE: &str = "<image-gen id=\"rainy-night-inn\" name=\"雨夜客栈全景\">\n  <params provider=\"studio\" model=\"poster-preview\" />\n  <prompt>rainy night inn, warm windows, wet stone street, cinematic wide shot</prompt>\n</image-gen>\n";
 
 const DOC: &str = "---\nid: opening\nkind: script\nname: 雨夜客栈开场\n---\n\n## 开场旁白 {#s01}\n\n雨落在青石板上，像有人在门外数着更漏。\n";
 
-const CANVAS: &str = "{\"openflowCanvas\":true,\"version\":3,\"id\":\"main\",\"name\":\"雨夜客栈\",\"layout\":{\"scene-01\":{\"position\":{\"x\":120,\"y\":80}},\"rainy-night-inn\":{\"position\":{\"x\":520,\"y\":80}}},\"nodes\":[{\"id\":\"note-1\",\"type\":\"note\",\"position\":{\"x\":120,\"y\":80},\"data\":{\"text\":\"雨夜客栈开场\"}},{\"id\":\"portrait-1\",\"type\":\"media\",\"position\":{\"x\":520,\"y\":80},\"data\":{\"src\":\"media/imports/portrait.png\",\"label\":\"雨夜客栈全景\"}}]}\n";
+const CANVAS: &str = "{\"openflowCanvas\":true,\"version\":3,\"id\":\"main\",\"name\":\"雨夜客栈\",\"layout\":{\"rainy-night-inn\":{\"position\":{\"x\":520,\"y\":80}}},\"nodes\":[{\"id\":\"note-1\",\"type\":\"note\",\"position\":{\"x\":120,\"y\":80},\"data\":{\"text\":\"雨夜客栈开场\"}},{\"id\":\"portrait-1\",\"type\":\"media\",\"position\":{\"x\":520,\"y\":80},\"data\":{\"src\":\"media/imports/portrait.png\",\"label\":\"雨夜客栈全景\"}}]}\n";
 
 #[tokio::test]
 async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching_the_source() {
@@ -411,14 +409,6 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             }),
         ),
         sse_tool_call_response(
-            "call-node",
-            "write",
-            json!({
-                "path": "canvases/main/nodes/scene-01.xml",
-                "content": NODE
-            }),
-        ),
-        sse_tool_call_response(
             "call-node-image",
             "write",
             json!({
@@ -442,16 +432,8 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
                 "content": CANVAS
             }),
         ),
-        sse_tool_call_response(
-            "call-import-adopted-text",
-            "write",
-            json!({
-                "path": "media/imports/opening.md",
-                "sourcePath": "legacy/assets/text-node/output.md"
-            }),
-        ),
         sse_text_response(
-            "Migrated 1 canvas from `legacy/Canvas.json`, 1 entity, 2 generation nodes, 1 doc and 2 media files. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"rainy-night-inn\",\"source\":\"media/imports/adopted.png\",\"kind\":\"media\"},{\"node\":\"scene-01\",\"source\":\"media/imports/opening.md\",\"kind\":\"text\"}]}\n```\n",
+            "Migrated 1 canvas from `legacy/Canvas.json`, 1 entity, 1 generation node, 1 doc and 2 media files. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"rainy-night-inn\",\"source\":\"media/imports/adopted.png\"}]}\n```\n",
         ),
     ]);
     let (_app, handle) = common::start_app(&temp).await;
@@ -500,8 +482,8 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     );
     assert_eq!(
         outcome.adoptions().len(),
-        2,
-        "both adopted outputs are listed"
+        1,
+        "the adopted output is listed"
     );
 
     let imported =
@@ -511,19 +493,12 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     assert_eq!(imported, original);
     let adopted_media =
         std::fs::read(fixture_root().join("assets/image-node/adopted.png")).expect("adopted media");
-    let adopted_text =
-        std::fs::read(fixture_root().join("assets/text-node/output.md")).expect("adopted text");
     assert_eq!(
         std::fs::read(target.join("media/imports/adopted.png")).expect("imported adopted media"),
         adopted_media
     );
-    assert_eq!(
-        std::fs::read(target.join("media/imports/opening.md")).expect("imported adopted text"),
-        adopted_text
-    );
     for path in [
         "entities/linxiao.xml",
-        "canvases/main/nodes/scene-01.xml",
         "canvases/main/nodes/rainy-night-inn.xml",
         "docs/opening.md",
         "canvases/main/canvas.json",
@@ -594,28 +569,13 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
         std::fs::read(target.join(media_source)).expect("adopted media bytes"),
         adopted_media
     );
-    assert_eq!(
-        std::fs::read(target.join("canvases/main/results/scene-01.md")).expect("adopted text output"),
-        adopted_text
-    );
-    assert!(!target.join("canvases/main/results/scene-01.json").exists());
-    assert!(!target.join("canvases/main/results/rainy-night-inn.md").exists());
     let snapshot = handle.semantic_snapshot().expect("semantic snapshot");
-    let main_scope = app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("main"));
     let media_node = app::NodeKey::new(
-        main_scope.clone(),
+        app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("main")),
         app::SymbolId::parse("rainy-night-inn").expect("media node"),
-    );
-    let text_node = app::NodeKey::new(
-        main_scope,
-        app::SymbolId::parse("scene-01").expect("text node"),
     );
     assert_eq!(
         snapshot.core().node_state_in(&media_node),
-        Some(app::NodeState::Ready)
-    );
-    assert_eq!(
-        snapshot.core().node_state_in(&text_node),
         Some(app::NodeState::Ready)
     );
     let task_records = target.join(".openflow/tasks");
@@ -626,7 +586,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     let after = snapshot_tree(&source);
     assert_eq!(before.directories, after.directories);
     assert_eq!(before.files, after.files);
-    assert_eq!(server.count(), 14);
+    assert_eq!(server.count(), 12);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -885,7 +845,7 @@ async fn migration_report_without_canvas_paths_requires_explicit_confirmation() 
     copy_directory(&fixture_root(), &source);
     std::fs::create_dir_all(&target).expect("target directory");
     let server = FakeProviderServer::start(vec![sse_text_response(
-        "The migration stopped without a usable report.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"scene-01\"\n```\n",
+        "The migration stopped without a usable report.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"rainy-night-inn\"\n```\n",
     )]);
     let (_app, handle) = common::start_app(&temp).await;
     configure_provider(&handle, &server.base_url).await;

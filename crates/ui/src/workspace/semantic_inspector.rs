@@ -796,7 +796,6 @@ pub struct SemanticInspector {
     generation_choices_loading: bool,
     generation_choices_pending: bool,
     media_generation_choices_loaded: bool,
-    text_generation_choices_loaded: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
     generation_advanced_params_expanded: bool,
@@ -1243,7 +1242,6 @@ impl SemanticInspector {
             generation_choices_loading: false,
             generation_choices_pending: false,
             media_generation_choices_loaded: false,
-            text_generation_choices_loaded: false,
             generation_kind: None,
             generation_params_expanded: true,
             generation_advanced_params_expanded: false,
@@ -3915,7 +3913,7 @@ impl SemanticInspector {
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let result_path =
-                    crate::state::app_state::result_path_for_node(&node_key, "json")?;
+                    crate::state::app_state::result_path_for_node(&node_key)?;
                 let result_bytes = handle.read_project_file(&result_path).await?;
                 let result_revision = app::FileRevision::from_bytes(&result_bytes);
                 let entity_path = app::WorkspacePath::parse(&entity_file)?;
@@ -7367,7 +7365,6 @@ fn generation_action_key(row: &app::SymbolRow) -> &'static str {
     match row.generation_kind() {
         Some(GenerationKind::Video) => "workspace.inspector.generation.generate_video",
         Some(GenerationKind::Audio) => "workspace.inspector.generation.generate_audio",
-        Some(GenerationKind::Text) => "workspace.inspector.generation.generate_text",
         _ => "workspace.inspector.generation.generate_image",
     }
 }
@@ -7375,7 +7372,6 @@ fn generation_action_key(row: &app::SymbolRow) -> &'static str {
 fn category_concept(row: &app::SymbolRow) -> Concept {
     if row.category() == app::SymbolCategory::GenerationNode {
         return match row.generation_kind() {
-            Some(GenerationKind::Text) => Concept::Document,
             Some(GenerationKind::Image) => Concept::Image,
             Some(GenerationKind::Video) => Concept::Video,
             Some(GenerationKind::Audio) => Concept::Audio,
@@ -8104,13 +8100,6 @@ fn preview_slot_source_details(
             .then(|| workspace_media_path(path));
             (label.display, Some(jump), thumbnail)
         }
-        SlotSource::TextOutput { node } => {
-            let display = snapshot
-                .and_then(|snapshot| snapshot.resolve_row(node.as_str()))
-                .map(|row| row.display_name().to_owned())
-                .unwrap_or_else(|| node.as_str().to_owned());
-            (display, Some(format!("@{{{}}}", node.as_str())), None)
-        }
         SlotSource::Marker { address } => {
             let display = snapshot
                 .and_then(|snapshot| snapshot.resolve_reference(address).ok())
@@ -8556,8 +8545,7 @@ fn input_roles_for_generation(kind: GenerationKind) -> &'static [&'static str] {
             "background-audio",
             "lip-sync-audio",
         ],
-        GenerationKind::Text => &["system-context", "attachment"],
-        _ => &["attachment"],
+        _ => &[],
     }
 }
 
@@ -8584,13 +8572,12 @@ fn node_kind_allows_role(kind: GenerationKind, role: &str) -> bool {
         "voice-reference" | "audio-reference" | "background-audio" | "lip-sync-audio" => {
             kind == GenerationKind::Audio
         }
-        "system-context" => kind == GenerationKind::Text,
         _ => true,
     }
 }
 
 fn entity_allows_role(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow, role: &str) -> bool {
-    if role == "sequence" || role == "system-context" {
+    if role == "sequence" {
         return false;
     }
     let is_voice = row.entity_kind().or_else(|| {
@@ -8632,8 +8619,6 @@ fn is_multi_select_role(role: &str) -> bool {
             | "reference-video"
             | "audio-reference"
             | "sequence"
-            | "system-context"
-            | "attachment"
     )
 }
 
@@ -8741,8 +8726,7 @@ fn generation_node_candidate_concept(kind: GenerationKind) -> Concept {
         GenerationKind::Image => Concept::Image,
         GenerationKind::Video => Concept::Video,
         GenerationKind::Audio => Concept::Audio,
-        GenerationKind::Text => Concept::Document,
-        _ => Concept::Document,
+        _ => Concept::Generate,
     }
 }
 
@@ -8810,7 +8794,9 @@ fn add_input_menu_entries(
     schema: Option<&app::SemanticModelSchema>,
     canvas_media: &[CanvasMediaNode],
 ) -> Vec<(String, String, Vec<AddInputCandidate>)> {
-    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+    let Some(kind) = row.generation_kind() else {
+        return Vec::new();
+    };
     add_input_menu_entries_for_roles(
         snapshot,
         row,
@@ -8849,7 +8835,9 @@ fn add_input_menu_entries_for_roles(
             if node.root().as_str() == row.root().as_str() {
                 continue;
             }
-            let node_kind = node.generation_kind().unwrap_or(GenerationKind::Text);
+            let Some(node_kind) = node.generation_kind() else {
+                continue;
+            };
             if !node_kind_allows_role(node_kind, role) {
                 continue;
             }
@@ -13049,7 +13037,9 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = self.generation_kind.unwrap_or(GenerationKind::Text);
+        let Some(kind) = self.generation_kind else {
+            return;
+        };
         let provider_options =
             generation_provider_options(&self.generation_choices, kind, provider);
         let provider_index = provider_options
@@ -13110,10 +13100,8 @@ impl SemanticInspector {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let media = handle.media_provider_settings().await;
-            let text = handle.text_model_choices().await;
-            let text_providers = handle.text_provider_settings().await;
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
-                inspector.apply_generation_choices(media, text, text_providers, window, cx);
+                inspector.apply_generation_choices(media, window, cx);
             }) {
                 logging::warn!(reason = ?error, "generation model choices update failed");
             }
@@ -13124,8 +13112,6 @@ impl SemanticInspector {
     fn apply_generation_choices(
         &mut self,
         media: Result<app::MediaProviderSettings, app::AppError>,
-        text: Result<Vec<app::TextModelChoice>, app::AppError>,
-        text_providers: Result<app::TextProviderSettings, app::AppError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -13135,7 +13121,6 @@ impl SemanticInspector {
             return;
         }
         let media_loaded = media.is_ok();
-        let text_loaded = text.is_ok();
         let mut choices = Vec::new();
         match media {
             Ok(media) => {
@@ -13173,61 +13158,8 @@ impl SemanticInspector {
                 );
             }
         }
-        let text_provider_labels = match text_providers {
-            Ok(settings) => settings
-                .providers()
-                .iter()
-                .map(|entry| (entry.config().id.clone(), entry.config().label.clone()))
-                .collect::<BTreeMap<_, _>>(),
-            Err(error) => {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "text provider choices unavailable"
-                );
-                BTreeMap::new()
-            }
-        };
-        match text {
-            Ok(text) => {
-                for choice in text {
-                    let provider = choice.selection().provider_id.clone();
-                    let label = text_provider_labels
-                        .get(&provider)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            choice
-                                .label()
-                                .split(" · ")
-                                .next()
-                                .unwrap_or(provider.as_str())
-                                .to_owned()
-                        });
-                    let model = choice.selection().model_id.clone();
-                    let model_label = choice
-                        .label()
-                        .split(" · ")
-                        .nth(1)
-                        .unwrap_or(model.as_str())
-                        .to_owned();
-                    choices.push(GenerationModelChoice {
-                        provider: provider.clone(),
-                        provider_label: label,
-                        model,
-                        model_label,
-                        kind: GenerationKind::Text,
-                    });
-                }
-            }
-            Err(error) => {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "text model choices unavailable"
-                );
-            }
-        }
         self.generation_choices = choices;
         self.media_generation_choices_loaded = media_loaded;
-        self.text_generation_choices_loaded = text_loaded;
         if let Some(recipe) = self.generation_recipe.clone() {
             self.sync_generation_selects(&recipe.provider, &recipe.model, window, cx);
         }
@@ -13249,7 +13181,9 @@ impl SemanticInspector {
         if provider == recipe.provider {
             return;
         }
-        let kind = self.generation_kind.unwrap_or(GenerationKind::Text);
+        let Some(kind) = self.generation_kind else {
+            return;
+        };
         let model = generation_model_options(&self.generation_choices, kind, &provider, "")
             .into_iter()
             .next()
@@ -13538,16 +13472,6 @@ impl SemanticInspector {
         })
     }
 
-    fn generation_choices_loaded_for(&self, kind: GenerationKind) -> bool {
-        match kind {
-            GenerationKind::Text => self.text_generation_choices_loaded,
-            GenerationKind::Image | GenerationKind::Video | GenerationKind::Audio => {
-                self.media_generation_choices_loaded
-            }
-            _ => false,
-        }
-    }
-
     fn saved_generation_selection_unavailable(&self) -> bool {
         let Some(recipe) = self.generation_recipe.as_ref() else {
             return false;
@@ -13557,8 +13481,10 @@ impl SemanticInspector {
         if provider.trim().is_empty() || model.trim().is_empty() {
             return false;
         }
-        let kind = self.generation_kind.unwrap_or(GenerationKind::Text);
-        self.generation_choices_loaded_for(kind)
+        let Some(kind) = self.generation_kind else {
+            return false;
+        };
+        self.media_generation_choices_loaded
             && !self.generation_choices_loading
             && !self.generation_choices_pending
             && !self.generation_choices.iter().any(|choice| {
@@ -14541,11 +14467,7 @@ impl SemanticInspector {
             &recency,
         );
         let context = completion_context(caret.text(), caret.offset());
-        let candidates = if self.generation_kind == Some(GenerationKind::Text) {
-            result.candidates().to_vec()
-        } else {
-            without_document_references(result.candidates().to_vec())
-        };
+        let candidates = without_document_references(result.candidates().to_vec());
         let mut candidates = with_description_only(snapshot.core(), candidates);
         if let Some(context) = context.as_ref()
             && !context.body().contains('/')
@@ -14881,11 +14803,10 @@ impl SemanticInspector {
 
 fn generation_output_key(row: &app::SymbolRow) -> &'static str {
     match row.generation_kind() {
-        Some(GenerationKind::Text) => "canvas.semantic.generation.text",
         Some(GenerationKind::Image) => "canvas.semantic.generation.image",
         Some(GenerationKind::Video) => "canvas.semantic.generation.video",
         Some(GenerationKind::Audio) => "canvas.semantic.generation.audio",
-        Some(_) | None => "canvas.semantic.generation.text",
+        Some(_) | None => "workspace.inspector.inputs.picker_source_node",
     }
 }
 
@@ -15661,9 +15582,11 @@ impl SemanticInspector {
                     ));
             }
         }
-        let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
-        let roles = input_roles_for_generation(kind)
-            .iter()
+        let roles = row
+            .generation_kind()
+            .map(input_roles_for_generation)
+            .into_iter()
+            .flatten()
             .copied()
             .filter(|role| {
                 input_role_supported_by_schema(role, self.generation_schema.as_ref())
@@ -21586,10 +21509,7 @@ mod tests {
         MediaSource, MediaType, NodeId, Point, GenerationKind, ProviderDescriptor, ProviderModel,
         ProviderModelType, RunDisposition, SemanticModelParameterType, Target, WorkspacePath,
     };
-    use app::test_support::{
-        ScriptedMediaProvider, ScriptedTextProvider, ScriptedTextStep, TextEvent,
-    };
-    use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
+    use app::test_support::ScriptedMediaProvider;
     use project_model::{
         Diagnostic, DiagnosticCode, DiagnosticError, SemanticUpdate, Severity, SourceFile,
         SymbolId, parse_source, update_snapshot,
@@ -22444,56 +22364,31 @@ summary: First episode
         }
     }
 
-    fn install_preview_text_provider(project: &InspectorProject) {
-        let provider = Arc::new(ScriptedTextProvider::new());
-        provider.push_step(ScriptedTextStep::events(vec![
-            TextEvent::TextDelta {
-                block_id: "block-1".to_owned(),
-                text: "the written line".to_owned(),
-            },
-            TextEvent::Finished {
-                reason: FinishReason::Stop,
-            },
-        ]));
-        project.harness.install_text_provider(provider);
-        let handle = project.harness.handle();
-        let config = ProviderConfig::new(
-            "local-test",
-            "https://example.com/v1".parse().expect("url"),
-            Protocol::OpenAiCompletions,
-        )
-        .with_label("Local Test")
-        .with_models(vec![ModelConfig::new("test-model", "Test Model")]);
-        let settings = project.runtime.block_on(handle.settings()).expect("settings");
-        project
-            .runtime
-            .block_on(handle.apply_text_provider_settings(
-                settings.revision().clone(),
-                TextProviderChange::Upsert {
-                    config,
-                    api_key: Some("test-key".to_owned()),
-                },
-            ))
-            .expect("text provider settings");
+    fn install_preview_image_provider(project: &InspectorProject) {
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "image-preview",
+            "Image Preview",
+            ProviderModelType::Image,
+        )];
+        project.harness.install_media_provider(Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_empty_schema("image-preview", MediaType::Image),
+        ));
     }
 
-    fn add_preview_text_node(project: &InspectorProject, cx: &mut gpui_kit::TestAppContext) {
-        let path = WorkspacePath::parse("canvases/main/nodes/line.xml").expect("line path");
-        let source = r#"<text-gen id="line" name="Line">
-  <params provider="local-test" model="test-model" />
+    fn add_preview_image_node(project: &InspectorProject, cx: &mut gpui_kit::TestAppContext) {
+        write_inspector_source(
+            project,
+            "canvases/main/nodes/line.xml",
+            r#"<image-gen id="line" name="Line">
+  <params provider="studio" model="image-preview" />
   <prompt>write a line</prompt>
-</text-gen>
-"#;
-        let handle = project.harness.handle();
-        project
-            .runtime
-            .block_on(handle.write_project_file(&path, source, None))
-            .expect("line written");
-        project
-            .runtime
-            .block_on(handle.refresh_semantic_snapshot())
-            .expect("snapshot refreshed");
-        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+</image-gen>
+"#,
+            cx,
+        );
     }
 
     fn write_inspector_source(
@@ -23027,7 +22922,6 @@ summary: First episode
             model_choice("image-a", "sketch", project_model::GenerationKind::Image),
             model_choice("image-b", "render", project_model::GenerationKind::Image),
             model_choice("video-a", "motion", project_model::GenerationKind::Video),
-            model_choice("text-a", "writer", project_model::GenerationKind::Text),
         ];
         let providers = generation_provider_options(
             &choices,
@@ -24241,8 +24135,6 @@ summary: First episode
             "reference-video",
             "audio-reference",
             "sequence",
-            "system-context",
-            "attachment",
         ] {
             assert!(is_multi_select_role(role), "{role}");
         }
@@ -25063,8 +24955,8 @@ summary: First episode
     #[gpui_kit::test]
     fn generation_preview_toggle_expands_and_collapses(cx: &mut gpui_kit::TestAppContext) {
         let project = start_inspector_project(cx);
-        install_preview_text_provider(&project);
-        add_preview_text_node(&project, cx);
+        install_preview_image_provider(&project);
+        add_preview_image_node(&project, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -25129,8 +25021,8 @@ summary: First episode
     #[gpui_kit::test]
     fn generation_preview_disclosure_collapses_and_dismisses(cx: &mut gpui_kit::TestAppContext) {
         let project = start_inspector_project(cx);
-        install_preview_text_provider(&project);
-        add_preview_text_node(&project, cx);
+        install_preview_image_provider(&project);
+        add_preview_image_node(&project, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -25221,8 +25113,8 @@ summary: First episode
     #[gpui_kit::test]
     fn generation_preview_refreshes_for_unsaved_prompt_drafts(cx: &mut gpui_kit::TestAppContext) {
         let project = start_inspector_project(cx);
-        install_preview_text_provider(&project);
-        add_preview_text_node(&project, cx);
+        install_preview_image_provider(&project);
+        add_preview_image_node(&project, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -25282,8 +25174,8 @@ summary: First episode
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
-        install_preview_text_provider(&project);
-        add_preview_text_node(&project, cx);
+        install_preview_image_provider(&project);
+        add_preview_image_node(&project, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -25631,12 +25523,11 @@ summary: First episode
     }
 
     #[gpui_kit::test]
-    fn media_prompt_mention_picker_omits_documents_that_text_prompt_offers(
+    fn generation_prompt_mention_picker_omits_documents(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
         write_inspector_source(&project, "docs/script.md", SCRIPT_DOCUMENT, cx);
-        add_preview_text_node(&project, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -25670,42 +25561,6 @@ summary: First episode
             assert!(!inspector.prompt_mention.is_active());
             assert!(inspector.prompt_mention.candidates().is_empty());
         });
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
-            window.draw(cx).clear(cx);
-        });
-        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
-            inspector.generation_kind == Some(GenerationKind::Text)
-                && inspector.prompt_editor.is_some()
-        });
-        let text_editor = window.update(|_, cx| {
-            inspector
-                .read(cx)
-                .prompt_editor
-                .clone()
-                .expect("text prompt editor")
-        });
-        window.update(|window, cx| {
-            text_editor.update(cx, |editor, cx| {
-                editor.focus(window, cx);
-                let len = editor.source_text().len();
-                editor
-                    .replace_caret_source_range(0..len, "@script", window, cx)
-                    .expect("mention trigger");
-            });
-        });
-        window.run_until_parked();
-        window.update(|_, cx| {
-            let inspector = inspector.read(cx);
-            assert!(inspector.prompt_mention.is_active());
-            assert!(
-                inspector
-                    .prompt_mention
-                    .candidates()
-                    .iter()
-                    .any(|candidate| candidate.address() == "script")
-            );
-        });
         project
             .runtime
             .block_on(project.harness.shutdown())
@@ -25732,10 +25587,10 @@ summary: First episode
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
-        install_preview_text_provider(&project);
+        install_preview_image_provider(&project);
         let prompt = "Keep *stars*, # hash, _under_, `tick`, [link](x).\n```text\nliteral\n```";
         let source = format!(
-            "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"local-test\" model=\"test-model\" />\n  <prompt>{prompt}</prompt>\n</text-gen>\n"
+            "<image-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
         );
         write_inspector_source(&project, "canvases/main/nodes/line.xml", &source, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
@@ -27344,7 +27199,6 @@ summary: First episode
             !inspector.generation_choices_loading
                 && !inspector.generation_choices_pending
                 && inspector.media_generation_choices_loaded
-                && inspector.text_generation_choices_loaded
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
@@ -27467,61 +27321,6 @@ summary: First episode
             });
             window.draw(cx).clear(cx);
             assert!(inspector.read(cx).saved_generation_selection_unavailable());
-        });
-        project
-            .runtime
-            .block_on(project.harness.shutdown())
-            .expect("test shutdown");
-    }
-
-    #[gpui_kit::test]
-    fn saved_text_generation_checks_the_text_model_choices(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        let project = start_inspector_project(cx);
-        write_inspector_source(
-            &project,
-            "canvases/main/nodes/line.xml",
-            "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"local-test\" model=\"test-model\" />\n  <prompt>write a line</prompt>\n</text-gen>\n",
-            cx,
-        );
-        let (inspector, window) = cx.add_window_view(|window, cx| {
-            SemanticInspector::new(project.state.clone(), window, cx)
-        });
-        window.simulate_resize(size(px(960.), px(1600.)));
-        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
-            !inspector.generation_choices_loading
-                && !inspector.generation_choices_pending
-                && inspector.media_generation_choices_loaded
-                && inspector.text_generation_choices_loaded
-        });
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
-        });
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            assert!(inspector.read(cx).saved_generation_selection_unavailable());
-        });
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| {
-                inspector.text_generation_choices_loaded = false;
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
-        });
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| {
-                inspector.text_generation_choices_loaded = true;
-                inspector.generation_choices.push(model_choice(
-                    "local-test",
-                    "test-model",
-                    project_model::GenerationKind::Text,
-                ));
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
         });
         project
             .runtime

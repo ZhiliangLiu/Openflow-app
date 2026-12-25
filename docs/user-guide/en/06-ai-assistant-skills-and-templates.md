@@ -265,7 +265,7 @@ These consolidated standalone craft skills cover visual review, shot craft, and 
 
 Plugins can add skills to this tab. Plugin skills appear like other skills and are read-only; the assistant reads them with `Read skill`, whose source line shows the skill's `plugin://<plugin-id>/skills/<skill>/SKILL.md` location and resolves references inside the same skill. Project, user, and built-in skills take precedence over plugin skills with the same name; among plugins, assistant extension order decides and the first match wins. Disabling the plugin or turning off its Skills switch removes its skills from the tab and from the assistant's skill list.
 
-When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only. A video prompt states where each person stands, which way they face and what touches what in the first second, and the pose held in the last second, so the next shot can open from it.
+When the Assistant writes generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. A video prompt states where each person stands, which way they face and what touches what in the first second, and the pose held in the last second, so the next shot can open from it.
 
 The Assistant writes each video prompt in the format of the node's model:
 

@@ -41,9 +41,6 @@ canvas.semantic.card.media:
 canvas.semantic.card.note:
   en: 'Note'
   zh-CN: '便签'
-canvas.semantic.generation.text:
-  en: 'Text generation'
-  zh-CN: '文本生成'
 canvas.semantic.generation.image:
   en: 'Image generation'
   zh-CN: '图像生成'
@@ -92,9 +89,6 @@ canvas.semantic.drop.new_image_node:
 canvas.semantic.drop.new_video_node:
   en: 'New video node with this'
   zh-CN: '用此内容新建视频节点'
-canvas.semantic.drop.new_text_node:
-  en: 'New text node with this'
-  zh-CN: '用此内容新建文本节点'
 canvas.semantic.role.first_frame:
   en: 'First frame'
   zh-CN: '首帧'
@@ -131,9 +125,6 @@ canvas.semantic.role.background_audio:
 canvas.semantic.role.lip_sync_audio:
   en: 'Lip-sync audio'
   zh-CN: '口型音频'
-canvas.semantic.role.system_context:
-  en: 'System context'
-  zh-CN: '系统上下文'
 canvas.semantic.role.attachment:
   en: 'Attachment'
   zh-CN: '附件'
@@ -152,9 +143,9 @@ canvas.semantic.prompt_drop.confirm:
 canvas.semantic.prompt_drop.cancel:
   en: 'Cancel'
   zh-CN: '取消'
-canvas.semantic.prompt_drop.document_requires_text:
-  en: 'Documents and sections can only be referenced in text generation node prompts.'
-  zh-CN: '文档与文档章节只能在文本生成节点的提示词中引用。'
+canvas.semantic.prompt_drop.document_not_allowed:
+  en: 'Generation prompts cannot reference documents or sections. Write the needed content into the prompt.'
+  zh-CN: '生成提示词不能引用文档或文档章节，请把需要的内容写进提示词。'
 canvas.semantic.selection.count:
   en: '%{count} selected'
   zh-CN: '已选 %{count} 项'
@@ -251,6 +242,9 @@ canvas.semantic.notice.change_not_applied:
 canvas.semantic.notice.arrange_stale:
   en: 'The Assistant just changed this canvas; arrange again to include the new nodes.'
   zh-CN: 'AI 助手刚修改了这个画布，请重新排列以包含新节点。'
+canvas.semantic.notice.arrange_film_order:
+  en: 'Arranging only these shots would change the film order, so nothing moved. Arrange the whole canvas instead.'
+  zh-CN: '只排列这些镜头会改变成片顺序，已保持不动。可以改为排列整张画布。'
 canvas.semantic.notice.arrange_again:
   en: 'Arrange again'
   zh-CN: '重新排列'

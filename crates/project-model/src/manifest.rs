@@ -34,9 +34,7 @@ const APP_OWNED_FIELDS: [&str; 4] = ["schema_version", "id", "created_at", "crea
 
 const CREATIVE_KEYS: [&str; 4] = ["aspect_ratio", "resolution", "fps", "language"];
 
-const MODEL_KEYS: [&str; 8] = [
-    "text_provider",
-    "text_model",
+const MODEL_KEYS: [&str; 6] = [
     "image_provider",
     "image_model",
     "video_provider",
@@ -44,6 +42,8 @@ const MODEL_KEYS: [&str; 8] = [
     "audio_provider",
     "audio_model",
 ];
+
+const IGNORED_MODEL_KEYS: [&str; 2] = ["text_provider", "text_model"];
 
 const IMAGE_EXTENSIONS: [&str; 14] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "avif", "heic", "heif", "ico",
@@ -495,7 +495,6 @@ impl ModelDefaults {
             model: model.to_owned(),
         };
         match task {
-            ModelTask::Text => self.text = Some(selection),
             ModelTask::Image => self.image = Some(selection),
             ModelTask::Video => self.video = Some(selection),
             ModelTask::Audio => self.audio = Some(selection),
@@ -579,10 +578,6 @@ impl ProjectManifest {
         if !self.model_defaults.is_empty() {
             let mut model = Table::new();
             model.decor_mut().set_prefix("\n");
-            if let Some(selection) = self.model_defaults.text.as_ref() {
-                model["text_provider"] = Item::Value(Value::from(selection.provider.as_str()));
-                model["text_model"] = Item::Value(Value::from(selection.model.as_str()));
-            }
             if let Some(selection) = self.model_defaults.image.as_ref() {
                 model["image_provider"] = Item::Value(Value::from(selection.provider.as_str()));
                 model["image_model"] = Item::Value(Value::from(selection.model.as_str()));
@@ -999,7 +994,12 @@ fn parse_model_defaults(root: &Table, analysis: &mut ManifestAnalysis<'_>) -> Mo
         );
         return ModelDefaults::new();
     };
-    reject_unknown_keys(table, "model_defaults", &MODEL_KEYS, analysis);
+    reject_unknown_keys(
+        table,
+        "model_defaults",
+        &[&MODEL_KEYS[..], &IGNORED_MODEL_KEYS[..]].concat(),
+        analysis,
+    );
 
     let mut defaults = ModelDefaults::new();
     for task in ModelTask::ALL {
@@ -1045,7 +1045,6 @@ fn parse_model_defaults(root: &Table, analysis: &mut ManifestAnalysis<'_>) -> Mo
         if let (Some(provider), Some(model)) = (provider, model) {
             let selection = ModelSelection { provider, model };
             match task {
-                ModelTask::Text => defaults.text = Some(selection),
                 ModelTask::Image => defaults.image = Some(selection),
                 ModelTask::Video => defaults.video = Some(selection),
                 ModelTask::Audio => defaults.audio = Some(selection),

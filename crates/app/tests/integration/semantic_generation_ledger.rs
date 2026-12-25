@@ -8,11 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
 use app::{
-    AdoptSemanticTake, App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CandidateTakePreview,
-    CreativeDefaults, FileRevision, GeneratedMedia, ImageRequest, LegacyMigrationAdoption,
-    LegacyMigrationOutput,
+    AdoptSemanticTake, App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CreativeDefaults,
+    FileRevision, GeneratedMedia, ImageRequest, LegacyMigrationAdoption,
     MediaRequest, MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts,
     ProjectLocation, ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor,
     ProviderModel, ProviderModelType, ProviderPrice, SymbolId, TaskId, TaskState, TaskType,
@@ -21,8 +19,8 @@ use app::{
 use futures::future::BoxFuture;
 use logging::LogConfig;
 use providers::{
-    FinishReason, MediaCancel, MediaPoll, MediaProviderPlugin, MediaSubmission,
-    ModelParameterSchema, PluginContext, PriceRequest, ProviderError, ProviderTaskData, TextEvent,
+    MediaCancel, MediaPoll, MediaProviderPlugin, MediaSubmission,
+    ModelParameterSchema, PluginContext, PriceRequest, ProviderError, ProviderTaskData,
 };
 use types::CancellationToken;
 
@@ -279,28 +277,6 @@ async fn write_named_node(handle: &AppHandle, node: &str, name: &str, prompt: &s
         )
         .await
         .expect("write node");
-}
-
-async fn write_text_node(handle: &AppHandle, node: &str) {
-    let epoch = handle.project_epoch().expect("epoch");
-    let xml = format!(
-        "<text-gen id=\"{node}\" name=\"{node}\"><params provider=\"scripted-text\" model=\"text-1\" /><prompt>write a line</prompt></text-gen>"
-    );
-    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node}.xml")).expect("node path");
-    let expected = handle
-        .semantic_source_revision(&path)
-        .expect("source revision lookup");
-    handle
-        .commit_project_edit(
-            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
-                path,
-                xml.into_bytes(),
-                expected,
-            )),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("write text node");
 }
 
 async fn write_locked_node(handle: &AppHandle, node: &str) {
@@ -1797,230 +1773,53 @@ async fn switching_takes_rejects_a_tampered_active_adopted_output() {
 }
 
 #[tokio::test]
-async fn adopting_another_take_preserves_the_demoted_text_take_and_can_switch_back() {
-    let harness = TestAppHarness::start().await.expect("start harness");
-    let handle = harness.handle();
-    let scripted = Arc::new(ScriptedTextProvider::new());
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "first line of text".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "second line of text".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    harness.install_text_provider(scripted);
+async fn re_adopting_a_take_after_undoing_a_switch_restores_its_record() {
+    const FIRST: &[u8] = b"first undone take";
+    const SECOND: &[u8] = b"second undone take";
     let temp = tempfile::tempdir().expect("temp");
-    let (directory, _) = create_project(&handle, &temp, "switch-text").await;
-    write_text_node(&handle, "line").await;
-    let node = node_key("line");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(FIRST.to_vec()));
+    provider.push_generate(GenerateAction::Complete(SECOND.to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "undo-switch").await;
+    write_node(&handle, NODE, "undo switch prompt").await;
+    let node = node_key(NODE);
+    let result_path = directory.join("canvases/main/results/hero.json");
+    let adopted_bytes = || {
+        let source =
+            adopted_media_source(&std::fs::read_to_string(&result_path).expect("result record"));
+        std::fs::read(directory.join(source)).expect("adopted media")
+    };
 
     let first_takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write a line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
-        .expect("first text take");
-    assert_eq!(first_takes.len(), 1);
-    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("first text result"),
-        "first line of text"
-    );
-    let first_task = first_takes[0].id().task().clone();
-
-    let second_takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write another line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
-        .await
-        .expect("second text take");
-    assert_eq!(second_takes.len(), 1);
-    let second_task = second_takes[0].id().task().clone();
-    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("second text result"),
-        "second line of text"
-    );
-    let takes = candidate_takes(&handle, node.clone()).await;
-    assert_eq!(takes.len(), 2);
-    let adopted = takes
-        .iter()
-        .filter(|take| take.is_adopted())
-        .collect::<Vec<_>>();
-    assert_eq!(adopted.len(), 1);
-    assert_eq!(adopted[0].id(), second_takes[0].id());
-    let first = takes
-        .iter()
-        .find(|take| take.id() == first_takes[0].id())
-        .expect("first text take");
-    assert!(!first.is_adopted());
-    assert!(first.trash_expires_at_milliseconds().is_some());
-    let first_candidate = format!("{}:0", first_task.as_str());
-    let page = trash_page(&handle).await;
-    assert!(page.entries().iter().any(|entry| {
-        entry.reason() == TrashReason::TakeSuperseded
-            && entry.candidate() == Some(first_candidate.as_str())
-    }));
-
-    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("restored first text"),
-        "first line of text"
-    );
-    let takes = candidate_takes(&handle, node.clone()).await;
-    let adopted = takes
-        .iter()
-        .filter(|take| take.is_adopted())
-        .collect::<Vec<_>>();
-    assert_eq!(adopted.len(), 1);
-    assert_eq!(adopted[0].id(), first_takes[0].id());
-    let second_record = record_value(&handle, &second_task).await;
-    assert_eq!(second_record["candidates"][0]["adopted"].as_bool(), Some(false));
-    let second_path = second_record["candidates"][0]["path"]
-        .as_str()
-        .expect("second text path");
-    assert!(second_path.starts_with(".openflow/trash/files/"));
-    assert_eq!(
-        std::fs::read(directory.join(second_path)).expect("preserved second text"),
-        b"second line of text".to_vec()
-    );
-
-    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("restored second text"),
-        "second line of text"
-    );
-    let first_record = record_value(&handle, &first_task).await;
-    assert_eq!(first_record["candidates"][0]["adopted"].as_bool(), Some(false));
-    let first_path = first_record["candidates"][0]["path"]
-        .as_str()
-        .expect("first text path");
-    assert!(first_path.starts_with(".openflow/trash/files/"));
-    assert_eq!(
-        std::fs::read(directory.join(first_path)).expect("preserved first text"),
-        b"first line of text".to_vec()
-    );
-    harness.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn re_adopting_a_text_take_after_undoing_a_switch_restores_its_record() {
-    let harness = TestAppHarness::start().await.expect("start harness");
-    let handle = harness.handle();
-    let scripted = Arc::new(ScriptedTextProvider::new());
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "first undoed line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "second undoed line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    harness.install_text_provider(scripted);
-    let temp = tempfile::tempdir().expect("temp");
-    let (directory, _) = create_project(&handle, &temp, "undo-switch-text").await;
-    write_text_node(&handle, "line").await;
-    let node = node_key("line");
-
-    let first_takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write a line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
-        .await
-        .expect("first text take");
-    let first_task = first_takes[0].id().task().clone();
+        .expect("first take");
     adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
     let second_takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write another line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
-        .expect("second text take");
+        .expect("second take");
     let second_task = second_takes[0].id().task().clone();
     adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("second text result"),
-        "second undoed line"
-    );
+    assert_eq!(adopted_bytes(), SECOND);
     handle
         .undo_project()
         .await
         .expect("undo")
         .expect("undo step");
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("undone text result"),
-        "first undoed line"
-    );
+    assert_eq!(adopted_bytes(), FIRST);
 
     adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("re-adopted first text"),
-        "first undoed line"
-    );
+    assert_eq!(adopted_bytes(), FIRST);
     let second_record = record_value(&handle, &second_task).await;
     assert_eq!(
         second_record["candidates"][0]["adopted"].as_bool(),
         Some(false)
     );
-    let second_path = second_record["candidates"][0]["path"]
-        .as_str()
-        .expect("second text path");
-    assert!(second_path.starts_with(".openflow/trash/files/"));
-    assert_eq!(
-        std::fs::read(directory.join(second_path)).expect("preserved second text"),
-        b"second undoed line".to_vec()
-    );
 
     adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
-            .expect("re-adopted second text"),
-        "second undoed line"
-    );
+    assert_eq!(adopted_bytes(), SECOND);
     let takes = candidate_takes(&handle, node.clone()).await;
     assert_eq!(takes.len(), 2);
     let adopted = takes
@@ -2032,23 +1831,16 @@ async fn re_adopting_a_text_take_after_undoing_a_switch_restores_its_record() {
     let first = takes
         .iter()
         .find(|take| take.id() == first_takes[0].id())
-        .expect("first text take");
+        .expect("first take");
     assert!(!first.is_adopted());
     assert!(first.trash_expires_at_milliseconds().is_some());
-    let first_record = record_value(&handle, &first_task).await;
-    assert_eq!(
-        first_record["candidates"][0]["adopted"].as_bool(),
-        Some(false)
-    );
-    let first_path = first_record["candidates"][0]["path"]
-        .as_str()
-        .expect("first text path");
+    let first_path = first.media_path().expect("first media path");
     assert!(first_path.starts_with(".openflow/trash/files/"));
     assert_eq!(
-        std::fs::read(directory.join(first_path)).expect("preserved first text"),
-        b"first undoed line".to_vec()
+        std::fs::read(directory.join(first_path)).expect("preserved first take"),
+        FIRST
     );
-    harness.shutdown().await.expect("shutdown");
+    app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
@@ -2177,132 +1969,18 @@ async fn adoption_of_a_locked_node_is_refused() {
 }
 
 #[tokio::test]
-async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
-    let harness = TestAppHarness::start().await.expect("start harness");
-    let handle = harness.handle();
-    let scripted = Arc::new(ScriptedTextProvider::new());
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "the written line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    harness.install_text_provider(scripted);
-    let temp = tempfile::tempdir().expect("temp");
-    let (directory, _) = create_project(&handle, &temp, "text").await;
-    write_text_node(&handle, "line").await;
-    std::fs::create_dir_all(directory.join("media/outputs")).expect("media outputs");
-    let epoch = handle.project_epoch().expect("epoch");
-    handle
-        .commit_project_edit(
-            ProjectTransaction::new(epoch).with_patches([
-                ProjectPatch::write(
-                    WorkspacePath::parse("media/outputs/line-old.png").expect("old output"),
-                    b"old media".to_vec(),
-                    None,
-                ),
-                ProjectPatch::write(
-                    WorkspacePath::parse("canvases/main/results/line.json").expect("old record"),
-                    b"{\n  \"version\": 2,\n  \"node\": \"line\",\n  \"src\": \"media/outputs/line-old.png\"\n}\n".to_vec(),
-                    None,
-                ),
-            ]),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("previous media output");
-    let node = node_key("line");
-    let task = TaskId::new();
-    let takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            task.clone(),
-            "write a line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
-        .await
-        .expect("text generation");
-    assert_eq!(takes.len(), 1);
-    assert!(matches!(
-        takes[0].preview(),
-        CandidateTakePreview::Text { excerpt, .. } if excerpt == "the written line"
-    ));
-    assert!(trash_page(&handle).await.is_empty());
-    handle
-        .adopt_semantic_take(
-            AdoptSemanticTake::new(
-                handle.project_epoch().expect("epoch"),
-                node,
-                takes[0].id().clone()
-            ),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("text adoption");
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("text result"),
-        "the written line"
-    );
-    assert!(!directory.join("canvases/main/results/line.json").exists());
-    assert!(!directory.join("media/outputs/line-old.png").exists());
-    let page = trash_page(&handle).await;
-    assert_eq!(page.entries().len(), 1);
-    assert_eq!(page.entries()[0].reason(), TrashReason::TakeSuperseded);
-    handle
-        .undo_project()
-        .await
-        .expect("undo")
-        .expect("undo step");
-    assert!(!directory.join("canvases/main/results/line.md").exists());
-    assert!(directory.join("canvases/main/results/line.json").is_file());
-    assert!(directory.join("media/outputs/line-old.png").is_file());
-    handle
-        .redo_project()
-        .await
-        .expect("redo")
-        .expect("redo step");
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("redone text result"),
-        "the written line"
-    );
-    assert!(!directory.join("canvases/main/results/line.json").exists());
-    assert!(!directory.join("media/outputs/line-old.png").exists());
-    harness.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
 async fn adoption_tolerates_an_unrelated_snapshot_refresh() {
-    let harness = TestAppHarness::start().await.expect("start harness");
-    let handle = harness.handle();
-    let scripted = Arc::new(ScriptedTextProvider::new());
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "the written line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    harness.install_text_provider(scripted);
     let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"refreshed image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "unrelated-refresh").await;
-    write_text_node(&handle, "line").await;
-    let node = node_key("line");
+    write_node(&handle, NODE, "unrelated refresh prompt").await;
+    let node = node_key(NODE);
     let takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write a line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
-        .expect("text generation");
+        .expect("generation");
     assert_eq!(takes.len(), 1);
     handle
         .commit_project_edit(
@@ -2328,51 +2006,31 @@ async fn adoption_tolerates_an_unrelated_snapshot_refresh() {
         )
         .await
         .expect("unrelated refresh does not stale the candidate");
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("text result"),
-        "the written line"
+    let source = adopted_media_source(
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("result record"),
     );
-    harness.shutdown().await.expect("shutdown");
+    assert_eq!(
+        std::fs::read(directory.join(source)).expect("adopted media"),
+        b"refreshed image"
+    );
+    app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
 async fn adoption_rejects_a_changed_output_baseline() {
-    let harness = TestAppHarness::start().await.expect("start harness");
-    let handle = harness.handle();
-    let scripted = Arc::new(ScriptedTextProvider::new());
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "the first line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "the second line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    harness.install_text_provider(scripted);
     let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"first baseline image".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"second baseline image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "output-baseline").await;
-    write_text_node(&handle, "line").await;
-    let node = node_key("line");
+    write_node(&handle, NODE, "output baseline prompt").await;
+    let node = node_key(NODE);
     let first_takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write a line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
-        .expect("first text generation");
+        .expect("first generation");
     assert_eq!(first_takes.len(), 1);
     handle
         .adopt_semantic_take(
@@ -2385,19 +2043,13 @@ async fn adoption_rejects_a_changed_output_baseline() {
         )
         .await
         .expect("first adoption");
-    let first_result = std::fs::read(directory.join("canvases/main/results/line.md")).expect("first result");
+    let first_result = std::fs::read(directory.join("canvases/main/results/hero.json")).expect("first result");
     let second_takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write another line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
-        .expect("second text generation");
+        .expect("second generation");
     assert_eq!(second_takes.len(), 1);
-    std::fs::write(directory.join("canvases/main/results/line.md"), b"external result").expect("change output");
+    std::fs::write(directory.join("canvases/main/results/hero.json"), b"{\n  \"version\": 2,\n  \"node\": \"hero\",\n  \"src\": \"media/outputs/external.png\"\n}\n").expect("change output");
     let stale = handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -2410,7 +2062,7 @@ async fn adoption_rejects_a_changed_output_baseline() {
         .await
         .expect_err("a changed output baseline rejects adoption");
     assert_eq!(stale.code().as_str(), "project_model.revision_conflict");
-    std::fs::write(directory.join("canvases/main/results/line.md"), &first_result).expect("restore output");
+    std::fs::write(directory.join("canvases/main/results/hero.json"), &first_result).expect("restore output");
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -2422,11 +2074,15 @@ async fn adoption_rejects_a_changed_output_baseline() {
         )
         .await
         .expect("restored output baseline adopts");
-    assert_eq!(
-        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("second result"),
-        "the second line"
+    let source = adopted_media_source(
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("second result"),
     );
-    harness.shutdown().await.expect("shutdown");
+    assert_eq!(
+        std::fs::read(directory.join(source)).expect("second adopted media"),
+        b"second baseline image"
+    );
+    app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
@@ -2717,6 +2373,108 @@ async fn corrupt_task_record_does_not_block_media_trash() {
 }
 
 #[tokio::test]
+async fn an_unreadable_text_record_is_skipped_beside_media_records() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"kept image".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"text take".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"expired take".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "text-record").await;
+    write_node(&handle, NODE, "kept prompt").await;
+    let node = node_key(NODE);
+    let kept = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("kept take");
+    let text_task = TaskId::new();
+    let expired_task = TaskId::new();
+    let mut entry_paths = Vec::new();
+    for task in [&text_task, &expired_task] {
+        let discarded = handle
+            .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+            .await
+            .expect("discarded take");
+        handle
+            .discard_semantic_takes(
+                app::DiscardSemanticTakes::new(
+                    handle.project_epoch().expect("epoch"),
+                    node.clone(),
+                    vec![discarded[0].id().clone()],
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("discard");
+        let page = trash_page(&handle).await;
+        let candidate = format!("{}:0", task.as_str());
+        let entry = page
+            .entries()
+            .iter()
+            .find(|entry| entry.candidate() == Some(candidate.as_str()))
+            .expect("trash entry");
+        entry_paths.push(directory.join(format!(
+            ".openflow/trash/entries/{}.json",
+            entry.id().as_str()
+        )));
+    }
+    let mut record = record_value(&handle, &text_task).await;
+    record["engine"] = serde_json::Value::String("text".to_owned());
+    let text_record = serde_json::to_vec_pretty(&record).expect("text record");
+    let text_path = task_path(&directory, &text_task);
+    std::fs::write(&text_path, &text_record).expect("write text record");
+    handle.close_project().await.expect("close project");
+    for path in &entry_paths {
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("entry")).expect("entry record");
+        entry["removed_at"] = serde_json::Value::String("2020-01-01T00:00:00Z".to_owned());
+        std::fs::write(path, serde_json::to_vec(&entry).expect("encode entry"))
+            .expect("write entry");
+    }
+
+    handle
+        .open_project(ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen project");
+    common::wait_for_open_cleanup(&handle, &entry_paths[1]).await;
+    assert!(entry_paths[0].is_file());
+    let takes = candidate_takes(&handle, node).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), kept[0].id());
+
+    handle
+        .rename_symbol(
+            app::RenameSubject::Reference(app::Target::symbol(
+                SymbolId::parse(NODE).expect("node id"),
+                Vec::new(),
+            )),
+            SymbolId::parse("renamed").expect("new id"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("rename node");
+    let takes = candidate_takes(&handle, node_key("renamed")).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), kept[0].id());
+
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let project = handle.project_epoch().expect("epoch").project().clone();
+    let report = handle
+        .purge_project_trash(app::TrashPurgeApproval::everything(project, &page))
+        .expect("purge handle")
+        .result()
+        .await
+        .expect("purge");
+    assert_eq!(report.purged().len(), 1);
+    assert_eq!(
+        std::fs::read(&text_path).expect("text record kept"),
+        text_record
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn legacy_migration_adoption_writes_managed_results() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());
@@ -2731,7 +2489,6 @@ async fn legacy_migration_adoption_writes_managed_results() {
         .adopt_legacy_migration_output(LegacyMigrationAdoption::new(
             NODE.to_owned(),
             "media/imports/legacy.png".to_owned(),
-            LegacyMigrationOutput::Media,
         ))
         .await
         .expect("adopt legacy output");
@@ -3245,104 +3002,6 @@ async fn purge_everything_only_removes_listed_trash_entries() {
         .expect("second path");
     assert!(directory.join(second_path).is_file());
     app.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn discarding_and_restoring_a_text_candidate_follows_the_same_rules() {
-    let harness = TestAppHarness::start().await.expect("start harness");
-    let handle = harness.handle();
-    let scripted = Arc::new(ScriptedTextProvider::new());
-    scripted.push_step(ScriptedTextStep::events(vec![
-        TextEvent::TextDelta {
-            block_id: "block-1".to_owned(),
-            text: "text candidate line".to_owned(),
-        },
-        TextEvent::Finished {
-            reason: FinishReason::Stop,
-        },
-    ]));
-    harness.install_text_provider(scripted);
-    let temp = tempfile::tempdir().expect("temp");
-    let (directory, _) = create_project(&handle, &temp, "trash-text").await;
-    write_text_node(&handle, "line").await;
-    let node = node_key("line");
-    let takes = handle
-        .semantic_generation_execute_text_for_test(
-            node.clone(),
-            TaskId::new(),
-            "write a line".to_owned(),
-            "scripted-text".to_owned(),
-            "text-1".to_owned(),
-        )
-        .await
-        .expect("text generation");
-    assert_eq!(takes.len(), 1);
-    let take_id = takes[0].id().clone();
-    let task = take_id.task().clone();
-    let report = handle
-        .discard_semantic_takes(
-            app::DiscardSemanticTakes::new(
-                handle.project_epoch().expect("epoch"),
-                node.clone(),
-                vec![take_id.clone()],
-            ),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("discard text");
-    assert_eq!(report.discarded(), std::slice::from_ref(&take_id));
-    assert!(candidate_takes(&handle, node.clone()).await.is_empty());
-    let page = trash_page(&handle).await;
-    assert_eq!(page.entries().len(), 1);
-    let entry = page.entries().first().expect("text entry");
-    assert_eq!(entry.reason(), TrashReason::CandidateDiscarded);
-    assert_eq!(entry.candidate_index(), Some(0));
-    assert!(
-        entry
-            .original_path()
-            .as_str()
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.ends_with("-0.md"))
-    );
-    let record = record_value(&handle, &task).await;
-    let original_path = record["candidates"][0]["path"]
-        .as_str()
-        .expect("text path")
-        .to_owned();
-    assert!(directory.join(&original_path).is_file());
-    let entry_id = entry.id().clone();
-    let restored = handle
-        .restore_trash_entries(vec![entry_id.clone()])
-        .await
-        .expect("restore text");
-    match restored.outcomes().first().expect("outcome") {
-        app::TrashRestoreOutcome::ToCandidates {
-            entry: restored_entry,
-            node: outcome_node,
-        } => {
-            assert_eq!(restored_entry, &entry_id);
-            assert_eq!(outcome_node, &node);
-        }
-        other => panic!("unexpected restore outcome: {other:?}"),
-    }
-    let takes = candidate_takes(&handle, node.clone()).await;
-    assert_eq!(takes.len(), 1);
-    assert_eq!(takes[0].id(), &take_id);
-    assert!(matches!(
-        takes[0].preview(),
-        CandidateTakePreview::Text { excerpt, .. } if excerpt == "text candidate line"
-    ));
-    assert!(takes[0].media_path().is_none());
-    let record = record_value(&handle, &task).await;
-    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(false));
-    assert_eq!(
-        record["candidates"][0]["path"].as_str(),
-        Some(original_path.as_str())
-    );
-    assert!(directory.join(&original_path).is_file());
-    assert!(trash_page(&handle).await.is_empty());
-    harness.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]

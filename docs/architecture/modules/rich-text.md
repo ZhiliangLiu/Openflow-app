@@ -4,7 +4,7 @@
 
 ## Responsibilities
 
-Provide rich text editing interactions for documents and text nodes, including input methods, cross-block selection, local undo, task lists, find and replace, plain tables and complex tables. This package is the custom-built GPUI rich text editor control, shared by the `ui` document view and canvas text nodes.
+Provide rich text editing interactions for documents, including input methods, cross-block selection, local undo, task lists, find and replace, plain tables and complex tables. This package is the custom-built GPUI rich text editor control, used by the `ui` document view.
 
 ## master reference
 
