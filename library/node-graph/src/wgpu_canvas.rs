@@ -1831,6 +1831,25 @@ type StrokeStamp = [(i32, i32, f32); STAMP_PIXELS * 2];
 
 const EMPTY_STAMP: StrokeStamp = [(0, 0, 0.0); STAMP_PIXELS * 2];
 
+fn stroke_pixels(position: f32, is_thick: bool) -> [(i32, f32); STAMP_PIXELS] {
+    let pixel = position.floor();
+    let offset = position - pixel;
+    let pixel = pixel as i32;
+    if !is_thick {
+        return [(pixel, 1.0 - offset), (pixel + 1, offset), (pixel - 1, 0.0)];
+    }
+    let outer = if offset < 0.5 {
+        (pixel - 1, 0.5 - offset)
+    } else {
+        (pixel + 2, offset - 0.5)
+    };
+    [
+        (pixel, (1.5 - offset).min(1.0)),
+        (pixel + 1, (0.5 + offset).min(1.0)),
+        outer,
+    ]
+}
+
 fn resting_edge_rgba(color: [f32; 4], uniforms: &CanvasUniforms) -> [f32; 4] {
     let [focus_dim, weak_fade, ..] = uniforms.edge_dim_params;
     let strength = visible_edge_strength(color[3], focus_dim, weak_fade);
@@ -2059,7 +2078,7 @@ fn draw_software_segment(
     if !full_dx.is_finite() || !full_dy.is_finite() {
         return;
     }
-    let (origin_x, origin_y, dx, dy, last) = if full_dx.abs().max(full_dy.abs()) <= 65_536.0 {
+    let (origin_x, origin_y, dx, dy) = if full_dx.abs().max(full_dy.abs()) <= 65_536.0 {
         let min_x = start[0].min(end[0]) - stroke_width;
         let max_x = start[0].max(end[0]) + stroke_width;
         let min_y = start[1].min(end[1]) - stroke_width;
@@ -2071,7 +2090,7 @@ fn draw_software_segment(
         {
             return;
         }
-        (start[0], start[1], full_dx, full_dy, end)
+        (start[0], start[1], full_dx, full_dy)
     } else {
         let pad = stroke_width.max(1.0).min(8.0) + 2.0;
         let clip_min_x = clip.min_x as f32 - pad;
@@ -2115,37 +2134,38 @@ fn draw_software_segment(
             start[1] + t0 * full_dy,
             t1 * full_dx - t0 * full_dx,
             t1 * full_dy - t0 * full_dy,
-            [start[0] + t1 * full_dx, start[1] + t1 * full_dy],
         )
     };
-    let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as i32;
-    let inv_steps = 1.0 / steps as f32;
-    let step_x = dx * inv_steps;
-    let step_y = dy * inv_steps;
-    let outer_coverage = if stroke_width > 1.6 { 0.5 } else { 0.0 };
-    let mut x = origin_x;
-    let mut y = origin_y;
-    for step in 0..=steps {
-        if step == steps {
-            [x, y] = last;
+    let is_thick = stroke_width > 1.6;
+    let is_flat = dx.abs() >= dy.abs();
+    let (along, run, across, rise) = if is_flat {
+        (origin_x, dx, origin_y, dy)
+    } else {
+        (origin_y, dy, origin_x, dx)
+    };
+    let direction = if run < 0.0 { -1 } else { 1 };
+    let (mut first, mut last) = if run < 0.0 {
+        (along.floor() as i32, (along + run).ceil() as i32)
+    } else {
+        (along.ceil() as i32, (along + run).floor() as i32)
+    };
+    if recent == EMPTY_STAMP {
+        first = along.round() as i32;
+        if (last - first) * direction < 0 {
+            last = first;
         }
-        let ix = x.floor() as i32;
-        let iy = y.floor() as i32;
-        let fx = x - ix as f32;
-        let fy = y - iy as f32;
-        let mut covered = if dx.abs() >= dy.abs() {
-            [
-                (ix, iy, 1.0 - fy),
-                (ix, iy + 1, fy),
-                (ix, iy - 1, outer_coverage),
-            ]
-        } else {
-            [
-                (ix, iy, 1.0 - fx),
-                (ix + 1, iy, fx),
-                (ix - 1, iy, outer_coverage),
-            ]
-        };
+    }
+    let slope = if run == 0.0 { 0.0 } else { rise / run };
+    for step in 0..=(last - first) * direction {
+        let position = first + step * direction;
+        let center = across + (position as f32 - along) * slope;
+        let mut covered = stroke_pixels(center, is_thick).map(|(crossing, coverage)| {
+            if is_flat {
+                (position, crossing, coverage)
+            } else {
+                (crossing, position, coverage)
+            }
+        });
         let reachable = if step < 2 {
             recent.len()
         } else {
@@ -2167,8 +2187,6 @@ fn draw_software_segment(
         let [center, next, outer] = covered;
         let [last_center, last_next, last_outer, ..] = recent;
         recent = [center, next, outer, last_center, last_next, last_outer];
-        x += step_x;
-        y += step_y;
     }
     *stamp = recent;
 }
@@ -3425,6 +3443,95 @@ mod tests {
             .expect("software image");
             let columns = brightest_in_columns(image.as_bytes(0).expect("frame bytes"));
             assert!(columns.iter().all(|value| (45..=103).contains(value)));
+        }
+    }
+
+    #[test]
+    fn software_thick_edge_keeps_a_solid_core_at_every_offset() {
+        for offset in [0.0, 0.25, 0.5, 0.75, 0.95] {
+            let mut edge = horizontal_edge(48.0, 1.0, 1.0);
+            for point in [
+                &mut edge.point0,
+                &mut edge.point1,
+                &mut edge.point2,
+                &mut edge.point3,
+            ] {
+                point[1] += offset;
+            }
+            edge.color = [1.0, 1.0, 1.0, 1.0];
+            edge.width_and_style[0] = 2.0;
+            let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+            uniforms.show_grid = 0;
+            uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
+            let image = render_software_canvas(&WgpuCanvasFrameInput {
+                width: 64,
+                height: 64,
+                scene_key: 1,
+                uniforms,
+                edges: &[edge],
+                cards: &[],
+                circles: &[],
+            })
+            .expect("software image");
+            let bytes = image.as_bytes(0).expect("frame bytes");
+            let column: Vec<u32> = (0..64)
+                .map(|y| u32::from(bytes[(y * 64 + 32) * 4]))
+                .collect();
+            assert_eq!(column.iter().max(), Some(&255));
+            assert!((505..=515).contains(&column.iter().sum::<u32>()));
+        }
+    }
+
+    #[test]
+    fn software_curve_turning_past_the_diagonal_has_no_notch() {
+        let mut edges = joined_translucent_pieces(STEEP_CURVE, 1.0);
+        for edge in &mut edges {
+            edge.color[3] = 1.0;
+        }
+        let image = render_software_canvas(&WgpuCanvasFrameInput {
+            width: 320,
+            height: 320,
+            scene_key: 1,
+            uniforms: joined_pieces_uniforms(320.0),
+            edges: &edges,
+            cards: &[],
+            circles: &[],
+        })
+        .expect("software image");
+        let bytes = image.as_bytes(0).expect("frame bytes");
+        let centers: Vec<f32> = (10..306)
+            .map(|y| {
+                let (light, weighted) = (0..320).fold((0.0, 0.0), |(light, weighted), x| {
+                    let value = f32::from(bytes[(y * 320 + x) * 4]);
+                    (light + value, weighted + value * x as f32)
+                });
+                assert!(light > 0.0);
+                weighted / light
+            })
+            .collect();
+        let curve = |t: f32| {
+            let inverse = 1.0 - t;
+            let weights = [
+                inverse * inverse * inverse,
+                3.0 * inverse * inverse * t,
+                3.0 * inverse * t * t,
+                t * t * t,
+            ];
+            weights
+                .iter()
+                .zip(STEEP_CURVE)
+                .fold((0.0, 0.0), |(x, y), (weight, point)| {
+                    (x + weight * point.0, y + weight * point.1)
+                })
+        };
+        for step in 0..=1000 {
+            let (x, y) = curve(step as f32 / 1000.0);
+            let (before, after) = (curve(step as f32 / 1000.0 - 0.001), (x, y));
+            let is_steep = (after.1 - before.1).abs() > 0.7 * (after.0 - before.0).abs();
+            if is_steep && (y - y.round()).abs() < 0.05 && (12.0..304.0).contains(&y) {
+                let center = centers[y.round() as usize - 10];
+                assert!((center - x).abs() < 0.8, "row {y}: {center} instead of {x}");
+            }
         }
     }
 
