@@ -12,7 +12,7 @@ path = "src/node_graph.rs"
 bytemuck = { version = "1", features = ["derive"] }
 gpui-kit.workspace = true
 image.workspace = true
-pollster = "0.4"
+pollster = "1"
 theme.workspace = true
 tracing.workspace = true
 wgpu.workspace = true

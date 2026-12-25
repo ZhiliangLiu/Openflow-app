@@ -49,17 +49,17 @@ Internal: `types`, `logging`. Third-party:
 
 | Purpose | Choice | Notes |
 |---|---|---|
-| Wasm runtime | `wasmtime` 51.0.1, component model | `default-features = false` with `async`, `component-model`, `cranelift`, `runtime`, `std`; fuel, epoch interruption, memory and stack limits |
+| Wasm runtime | `wasmtime` 52.0.1, component model | `default-features = false` with `async`, `component-model`, `cranelift`, `runtime`, `std`; fuel, epoch interruption, memory and stack limits |
 | Host bindings | `wasmtime::component::bindgen!` | one invocation per world and WIT version: `path = "wit"` for the 1.0.0 worlds, `path = "wit/v1_1"` and `path = "wit/v1_2"` for the media worlds |
 | Serialization | `serde`, `serde_json`, `toml` | manifest, registry and configuration JSON, localization dictionaries |
 | Version | `semver` 1.0.28 | upgrade precedence |
 | Verification | `sha2` 0.11.3 | package digest |
-| Compression | `zip` 9.9.0 | `.ofplugin` archives; `default-features = false` with `deflate-flate2-zlib-rs`, same as `connectors` and `workspace` |
+| Compression | `zip` 9.10.1 | `.ofplugin` archives; `default-features = false` with `deflate-flate2-zlib-rs`, same as `connectors` and `workspace` |
 | URLs and origins | `url` | canonical permission origins |
 | Path normalization | `unicode-normalization` | case-folded and NFC collision checks |
 | Tokens | `uuid` | random capability tokens |
 | Async | `tokio`, `futures` | actor tasks, timers, channels, boxed futures |
-| Test fixtures | `wat` 1.264.0, `wit-component` 0.264.0, `wit-parser` 0.264.0, `zip`, `flate2`, `tempfile` | development and `test-support` only; versions match the WIT line inside Wasmtime 51.0.1 |
+| Test fixtures | `wat` 1.264.0, `wit-component` 0.264.0, `wit-parser` 0.264.0, `zip`, `flate2`, `tempfile` | development and `test-support` only; versions match the WIT line inside Wasmtime 52.0.1 |
 
 ## Design
 

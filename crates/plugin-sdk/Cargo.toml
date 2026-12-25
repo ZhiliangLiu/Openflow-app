@@ -9,4 +9,4 @@ publish.workspace = true
 path = "src/plugin_sdk.rs"
 
 [dependencies]
-wit-bindgen = "=0.60.0"
+wit-bindgen = "=0.64.1"

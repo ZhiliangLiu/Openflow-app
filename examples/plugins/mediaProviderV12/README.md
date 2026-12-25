@@ -9,7 +9,7 @@ returns deterministic bytes.
 
 | File | Contents |
 | --- | --- |
-| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.60.0 and `serde_json` |
+| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.64.1 and `serde_json` |
 | `src/lib.rs` | Plugin implementation |
 | `wit/plugin.wit` | Host WIT 1.2.0, copied verbatim from `crates/plugins/wit/v1_2/plugin.wit` |
 | `plugin.toml` | Manifest with one media provider contribution and the `loopback` permission |

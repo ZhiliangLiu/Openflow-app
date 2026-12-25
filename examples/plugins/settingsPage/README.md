@@ -6,7 +6,7 @@ An `interactive-plugin` that contributes a settings page. The page reads and wri
 
 | File | Contents |
 | --- | --- |
-| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.60.0 |
+| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.64.1 |
 | `src/lib.rs` | Plugin implementation |
 | `wit/plugin.wit` | Host WIT 1.0.0, copied verbatim |
 | `plugin.toml` | Manifest |
@@ -15,7 +15,7 @@ An `interactive-plugin` that contributes a settings page. The page reads and wri
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.264 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
 
 `cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
