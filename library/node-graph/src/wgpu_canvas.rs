@@ -24,6 +24,7 @@ use tracing::debug;
 use tracing::warn;
 
 use crate::perf::PhaseTimer;
+use crate::render::ARROW_SPREAD;
 use crate::render::MIN_EDGE_STRENGTH;
 use crate::render::visible_edge_strength;
 
@@ -36,6 +37,7 @@ const READBACK_WARN_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_REJECTED_TEXTURE_UPDATES: u32 = 3;
 const SOFTWARE_CURVE_TOLERANCE_PX: f32 = 0.25;
 const MAX_SOFTWARE_CURVE_SEGMENTS: usize = 32;
+pub(crate) const EDGE_ARROW: f32 = 4.0;
 pub(crate) const EDGE_JOINS_START: f32 = 8.0;
 pub(crate) const EDGE_JOINS_END: f32 = 16.0;
 
@@ -1633,6 +1635,7 @@ fn render_software_region(
             &input.uniforms,
             last_stamp,
         );
+        draw_software_arrowhead(pixels, width, height, clip, edge, &input.uniforms);
     }
     for card in input.cards {
         draw_software_card(pixels, width, height, clip, card, &input.uniforms);
@@ -1871,10 +1874,15 @@ fn draw_software_edge(
         packed_style
     };
     let joins_start = start_and_style >= EDGE_JOINS_START - 0.5;
-    let raw_style = if joins_start {
+    let arrow_and_style = if joins_start {
         start_and_style - EDGE_JOINS_START
     } else {
         start_and_style
+    };
+    let raw_style = if arrow_and_style >= EDGE_ARROW - 0.5 {
+        arrow_and_style - EDGE_ARROW
+    } else {
+        arrow_and_style
     };
     let mut stamp = if joins_start {
         previous_stamp
@@ -2108,6 +2116,54 @@ fn draw_software_segment(
         y += step_y;
     }
     *stamp = recent;
+}
+
+fn draw_software_arrowhead(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    clip: ClipRect,
+    edge: &EdgeInstance,
+    uniforms: &CanvasUniforms,
+) {
+    let arrow_and_style = edge.width_and_style[1] % EDGE_JOINS_START;
+    let length = uniforms.edge_dim_params[2];
+    if arrow_and_style < EDGE_ARROW - 0.5 || length <= 0.0 {
+        return;
+    }
+    let is_dynamic = arrow_and_style - EDGE_ARROW >= 1.5;
+    let color = rgba_f32_to_bgra_u8(if is_dynamic {
+        edge.color
+    } else {
+        resting_edge_rgba(edge.color, uniforms)
+    });
+    let tip = world_to_screen_px(edge.point3, uniforms);
+    let heading = [edge.point2, edge.point0]
+        .into_iter()
+        .map(|point| [edge.point3[0] - point[0], edge.point3[1] - point[1]])
+        .find(|heading| heading[0].hypot(heading[1]) > 0.001);
+    let Some(heading) = heading else {
+        return;
+    };
+    if color[3] == 0 || !tip[0].is_finite() || !tip[1].is_finite() {
+        return;
+    }
+    let norm = heading[0].hypot(heading[1]);
+    let forward = [heading[0] / norm, heading[1] / norm];
+    let min_x = ((tip[0] - length - 1.0).floor() as i32).max(clip.min_x);
+    let max_x = ((tip[0] + length + 1.0).ceil() as i32).min(clip.max_x);
+    let min_y = ((tip[1] - length - 1.0).floor() as i32).max(clip.min_y);
+    let max_y = ((tip[1] + length + 1.0).ceil() as i32).min(clip.max_y);
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            let from_tip = [x as f32 - tip[0], y as f32 - tip[1]];
+            let behind = -(from_tip[0] * forward[0] + from_tip[1] * forward[1]);
+            let aside = (from_tip[1] * forward[0] - from_tip[0] * forward[1]).abs();
+            let flank = (aside - behind * ARROW_SPREAD) / ARROW_SPREAD.hypot(1.0);
+            let coverage = (0.5 - flank.max(behind - length)).clamp(0.0, 1.0);
+            blend_pixel_clipped(pixels, width, height, clip, x, y, color, coverage);
+        }
+    }
 }
 
 fn draw_software_card(
@@ -3158,6 +3214,47 @@ mod tests {
         let short = [horizontal_edge(4.0, 1.0, 0.0)];
         assert_eq!(software_edge_red(&short, [1.0; 4], 0.2), 0);
         assert!(software_edge_red(&short, [1.0; 4], 0.5) > 0);
+    }
+
+    #[test]
+    fn arrowhead_widens_the_target_end_and_hides_without_a_length() {
+        let edges = [EdgeInstance {
+            point0: [8.0, 32.0],
+            point1: [24.0, 32.0],
+            point2: [40.0, 32.0],
+            point3: [56.0, 32.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            width_and_style: [2.0, 1.0 + EDGE_ARROW],
+        }];
+        let mut hardware = WgpuCanvasRenderer::try_new(None, true);
+        for (scene_key, length) in [(1, 10.0), (2, 0.0)] {
+            let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+            uniforms.show_grid = 0;
+            uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
+            uniforms.edge_dim_params = [1.0, 1.0, length, 0.0];
+            let input = WgpuCanvasFrameInput {
+                width: 64,
+                height: 64,
+                scene_key,
+                uniforms,
+                edges: &edges,
+                cards: &[],
+                circles: &[],
+            };
+            let software = render_software_canvas(&input).expect("software image");
+            let rendered = hardware
+                .as_mut()
+                .map(|renderer| renderer.render(&input).expect("hardware image"));
+            for image in std::iter::once(software).chain(rendered) {
+                let bytes = image.as_bytes(0).expect("frame bytes");
+                let lit = |x: usize, y: usize| bytes[(y * 64 + x) * 4] > 128;
+                assert!(lit(48, 32));
+                assert_eq!(lit(48, 29), length > 0.0);
+                assert_eq!(lit(48, 34), length > 0.0);
+                assert!(!lit(40, 29));
+                assert!(!lit(12, 29));
+            }
+        }
     }
 
     const FLAT_CURVE: [(f32, f32); 4] =

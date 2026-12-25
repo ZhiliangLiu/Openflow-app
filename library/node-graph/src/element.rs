@@ -116,6 +116,7 @@ use crate::wgpu_canvas::CanvasUniforms;
 use crate::wgpu_canvas::CardInstance;
 use crate::wgpu_canvas::CircleInstance;
 use crate::wgpu_canvas::DynamicCanvasOverlay;
+use crate::wgpu_canvas::EDGE_ARROW;
 use crate::wgpu_canvas::EDGE_JOINS_END;
 use crate::wgpu_canvas::EDGE_JOINS_START;
 use crate::wgpu_canvas::EdgeInstance;
@@ -991,6 +992,17 @@ impl Element for GraphCanvas {
                             warn!(count = 1, "edge path skipped");
                         }
                     }
+                    if let Some(path) = render::build_arrowheads(
+                        frame
+                            .edges
+                            .iter()
+                            .filter(|edge| edge.active)
+                            .map(|edge| edge.geometry.as_ref()),
+                        inputs.viewport,
+                        frame.bounds.origin,
+                    ) {
+                        window.paint_path(path, frame.active_edge_color);
+                    }
                     for edge in frame.edges.iter().filter(|edge| edge.active) {
                         let Some(progress) = edge.progress else {
                             continue;
@@ -1252,6 +1264,10 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
                 .edge
                 .opacity(f32::from(step) / EDGE_STRENGTH_STEPS),
         );
+        if let Some(path) = render::build_arrowheads(geometries.iter().copied(), viewport, origin) {
+            window.paint_path(path.clone(), color);
+            paths.push((path, color));
+        }
         if fast {
             render::paint_edge_batch_fast(geometries, viewport, origin, width, color, window);
             continue;
@@ -2961,7 +2977,12 @@ fn render_wgpu_canvas_layer(
                 0.0
             },
         ],
-        edge_dim_params: [focus_dim, render::weak_edge_fade(viewport.zoom), 0.0, 0.0],
+        edge_dim_params: [
+            focus_dim,
+            render::weak_edge_fade(viewport.zoom),
+            render::arrow_length(viewport.zoom) * scale,
+            0.0,
+        ],
     };
 
     let frame_input = WgpuCanvasFrameInput {
@@ -3282,6 +3303,7 @@ fn rebuild_static_scene(
                 stroke.width,
                 EdgeLayer::Static,
             );
+            point_at_target(edge_instances.get_mut(start_index..), geometry);
             let end_index = edge_instances.len();
             if end_index > start_index {
                 static_index
@@ -3634,6 +3656,7 @@ fn rebuild_dynamic_overlay(
         );
     }
     for (geometry, width, progress) in &active_geometries {
+        let start_index = dynamic_edges.len();
         push_world_edge_instances(
             dynamic_edges,
             geometry,
@@ -3641,6 +3664,7 @@ fn rebuild_dynamic_overlay(
             *width,
             EdgeLayer::Dynamic,
         );
+        point_at_target(dynamic_edges.get_mut(start_index..), geometry);
         if let Some(progress) = *progress
             && let Some(sample) = render::arc_sample(&geometry.samples, progress)
         {
@@ -3832,6 +3856,13 @@ fn push_world_node_ports(
                 border_color: hsla_to_rgba_array(base_color.opacity(opacity)),
             });
         }
+    }
+}
+
+fn point_at_target(instances: Option<&mut [EdgeInstance]>, geometry: &EdgeGeometry) {
+    if let Some(last) = instances.and_then(<[_]>::last_mut) {
+        last.point3 = [geometry.to.x, geometry.to.y];
+        last.width_and_style[1] += EDGE_ARROW;
     }
 }
 
@@ -4694,6 +4725,40 @@ mod tests {
         assert!(!painted_nodes[0].ports.is_empty());
         assert!(!painted_nodes[1].ports.is_empty());
         assert_eq!(counters.fallback_recoveries, 1);
+    }
+
+    #[test]
+    fn only_the_last_instance_of_an_edge_carries_the_arrowhead() {
+        for style in [crate::EdgeStyle::Bezier, crate::EdgeStyle::Dashed] {
+            let geometry = EdgeGeometry::compute(
+                style,
+                Point::new(0.0, 0.0),
+                PortSide::Right,
+                Point::new(900.0, 300.0),
+                PortSide::Left,
+            );
+            let mut instances = Vec::new();
+            push_world_edge_instances(
+                &mut instances,
+                &geometry,
+                [1.0; 4],
+                2.0,
+                EdgeLayer::Dynamic,
+            );
+            let count = instances.len();
+            point_at_target(instances.get_mut(0..), &geometry);
+            assert_eq!(instances.len(), count);
+            let arrows: Vec<bool> = instances
+                .iter()
+                .map(|instance| instance.width_and_style[1] % EDGE_JOINS_START >= EDGE_ARROW)
+                .collect();
+            assert_eq!(arrows.iter().filter(|arrow| **arrow).count(), 1);
+            assert_eq!(arrows.last(), Some(&true));
+            assert_eq!(
+                instances.last().map(|instance| instance.point3),
+                Some([900.0, 300.0])
+            );
+        }
     }
 
     #[test]

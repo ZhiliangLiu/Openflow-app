@@ -48,6 +48,8 @@ const WEAK_EDGE_FADED_ZOOM: f32 = 0.20;
 const LONG_EDGE_START: f32 = 900.0;
 const LONG_EDGE_END: f32 = 2700.0;
 const FULL_WIDTH_CARD_EDGES: f32 = 8.0;
+const ARROW_LENGTH_PX: f32 = 10.0;
+pub(crate) const ARROW_SPREAD: f32 = 0.45;
 pub(crate) const RUN_GLOW_WIDTH_PX: f32 = 8.0;
 pub(crate) const RUN_DOT_DIAMETER_PX: f32 = 4.0;
 pub(crate) const NODE_STRIP_HEIGHT_PX: f32 = 2.0;
@@ -253,6 +255,47 @@ pub(crate) fn weak_edge_fade(zoom: f32) -> f32 {
 
 pub(crate) fn visible_edge_strength(strength: f32, focus_dim: f32, weak_fade: f32) -> f32 {
     strength * (weak_fade + (1.0 - weak_fade) * strength) * focus_dim
+}
+
+pub(crate) fn arrow_length(zoom: f32) -> f32 {
+    if zoom >= FAR_ZOOM_SHADOW_THRESHOLD {
+        ARROW_LENGTH_PX
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn build_arrowheads<'a>(
+    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
+    viewport: Viewport,
+    origin: PixelPoint,
+) -> Option<Path> {
+    let length = arrow_length(viewport.zoom);
+    let mut geometries = geometries.into_iter().peekable();
+    if length <= 0.0 || geometries.peek().is_none() {
+        return None;
+    }
+    let mut builder = batch_fill();
+    for geometry in geometries {
+        let tip = screen_point(geometry.to, viewport, origin);
+        let [left, right] = arrow_base(geometry.to_side, length);
+        builder.move_to(tip);
+        builder.line_to(tip + left);
+        builder.line_to(tip + right);
+        builder.close();
+    }
+    builder.build().ok()
+}
+
+fn arrow_base(to_side: PortSide, length: f32) -> [PixelPoint; 2] {
+    let spread = length * ARROW_SPREAD;
+    let [left, right] = match to_side {
+        PortSide::Left => [(-length, -spread), (-length, spread)],
+        PortSide::Right => [(length, spread), (length, -spread)],
+        PortSide::Top => [(spread, -length), (-spread, -length)],
+        PortSide::Bottom => [(-spread, length), (spread, length)],
+    };
+    [point(px(left.0), px(left.1)), point(px(right.0), px(right.1))]
 }
 
 pub(crate) fn paint_edge(
@@ -1043,6 +1086,34 @@ mod tests {
         assert_eq!(card_edge_width(1.5, 2.0, 8), 2.0);
         assert!(card_edge_width(1.5, 2.0, 100) < 1.6);
         assert!(card_edge_width(1.5, 2.0, 100) > 1.5);
+    }
+
+    #[test]
+    fn arrowheads_open_away_from_the_target_and_hide_at_far_zoom() {
+        for base in arrow_base(PortSide::Left, 10.0) {
+            assert_eq!(base.x, px(-10.0));
+        }
+        for base in arrow_base(PortSide::Right, 10.0) {
+            assert_eq!(base.x, px(10.0));
+        }
+        for base in arrow_base(PortSide::Top, 10.0) {
+            assert_eq!(base.y, px(-10.0));
+        }
+        for base in arrow_base(PortSide::Bottom, 10.0) {
+            assert_eq!(base.y, px(10.0));
+        }
+
+        let geometry = EdgeGeometry::compute(
+            EdgeStyle::Bezier,
+            Point::default(),
+            PortSide::Right,
+            Point::new(300.0, 200.0),
+            PortSide::Left,
+        );
+        let near = Viewport::default();
+        let far = Viewport { zoom: 0.3, ..near };
+        assert!(build_arrowheads([&geometry], near, PixelPoint::default()).is_some());
+        assert!(build_arrowheads([&geometry], far, PixelPoint::default()).is_none());
     }
 
     #[test]

@@ -15,6 +15,7 @@ struct CanvasUniforms {
 var<uniform> uniforms: CanvasUniforms;
 
 const MIN_EDGE_STRENGTH: f32 = 0.08;
+const ARROW_SPREAD: f32 = 0.45;
 
 fn world_to_screen_px(world_pos: vec2<f32>) -> vec2<f32> {
     return world_pos * uniforms.zoom + uniforms.camera_origin;
@@ -82,6 +83,7 @@ struct EdgeVertexOut {
     @location(4) @interpolate(flat, either) point3: vec2<f32>,
     @location(5) @interpolate(flat, either) color: vec4<f32>,
     @location(6) @interpolate(flat, either) stroke: vec4<f32>,
+    @location(7) @interpolate(flat, either) arrow_length: f32,
 }
 
 @vertex
@@ -103,7 +105,10 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     let joins_end = packed_style >= 15.5;
     let start_and_style = select(packed_style, packed_style - 16.0, joins_end);
     let joins_start = start_and_style >= 7.5;
-    let raw_style = select(start_and_style, start_and_style - 8.0, joins_start);
+    let arrow_and_style = select(start_and_style, start_and_style - 8.0, joins_start);
+    let has_arrow = arrow_and_style >= 3.5;
+    let raw_style = select(arrow_and_style, arrow_and_style - 4.0, has_arrow);
+    let arrow_length = select(0.0, uniforms.edge_dim_params.z, has_arrow);
     let is_dynamic = raw_style >= 1.5;
     let style = select(raw_style, raw_style - 2.0, is_dynamic);
     let strength = instance.color.a;
@@ -113,7 +118,7 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
         select(0.0, 1.0, resting_strength >= MIN_EDGE_STRENGTH),
     );
     let effective_color = select(resting_color, instance.color, is_dynamic);
-    let pad = stroke_width * 0.5 + 2.5;
+    let pad = max(stroke_width * 0.5, arrow_length) + 2.5;
 
     let first_xy = min(min(p0, p1), min(p2, p3));
     let last_xy = max(max(p0, p1), max(p2, p3));
@@ -134,6 +139,7 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
         select(0.0, 1.0, joins_start),
         select(0.0, 1.0, joins_end),
     );
+    out.arrow_length = arrow_length;
 
     if stroke_width <= 0.0
         || effective_color.a <= 0.001
@@ -191,6 +197,25 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     return out;
 }
 
+fn distance_to_arrow(input: EdgeVertexOut) -> f32 {
+    if input.arrow_length <= 0.0 {
+        return 100000.0;
+    }
+    var heading = input.point3 - input.point2;
+    if length(heading) <= 0.001 {
+        heading = input.point3 - input.point0;
+    }
+    if length(heading) <= 0.001 {
+        return 100000.0;
+    }
+    let forward = normalize(heading);
+    let from_tip = input.screen_position - input.point3;
+    let behind = -dot(from_tip, forward);
+    let aside = abs(dot(from_tip, vec2<f32>(-forward.y, forward.x)));
+    let flank = (aside - behind * ARROW_SPREAD) / sqrt(1.0 + ARROW_SPREAD * ARROW_SPREAD);
+    return max(flank, behind - input.arrow_length);
+}
+
 fn distance_to_segment(point: vec2<f32>, start: vec2<f32>, end: vec2<f32>) -> f32 {
     let ab = end - start;
     let denom = dot(ab, ab);
@@ -224,7 +249,8 @@ fn fs_edge(input: EdgeVertexOut) -> @location(0) vec4<f32> {
     }
     let half_width = input.stroke.x * 0.5;
     let aa = max(fwidth(min_distance), 0.75);
-    let coverage = 1.0 - smoothstep(half_width - aa * 0.5, half_width + aa * 0.5, min_distance);
+    let outside = min(min_distance - half_width, distance_to_arrow(input));
+    let coverage = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, outside);
     let alpha = coverage * input.color.a;
     let pixel = input.clip_position.xy;
     let from_start = pixel - input.point0;
