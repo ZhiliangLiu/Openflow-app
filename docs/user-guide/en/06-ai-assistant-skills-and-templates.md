@@ -83,15 +83,16 @@ For example, ask the Assistant to continue `shot01` while two characters are sti
 
 Unique inline changes use the single-span edit action, including separate inline changes across files; complete-line changes across files can use an `Apply patch` file patch. Project writes take effect directly and can be undone; if you changed the same place at the same time, the Assistant receives the conflict and the latest content instead of overwriting your edit. Text search matches literal content and can target a single file or directory. It searches the whole of every UTF-8 text file up to 20 MiB and shortens very long matching lines around the match. Files it cannot search, such as media, non-UTF-8 text, or larger files, are named with the reason (the first 20, then a count), and each result reports how many files and lines were searched and whether coverage was complete; a search stops after 200 matches. After writing, the Assistant checks tool results, omitted diagnostics, and whether the intended targets changed. A clean diagnostics result does not by itself prove that the structure or content is correct, so review the changes before accepting them.
 
-### Script, Storyboard, and Prompt Checks
+### Script, Storyboard, Prompt, and Entity Checks
 
-The Assistant has a built-in read-only tool, `check_creative_document`, that finds mechanical errors in a script, a storyboard, or the prompt of a generation node. It applies fixed rules without calling a model, so the same text in the same project always gives the same result. You can ask for it directly, for example: "Check `docs/ep01-storyboard.md` against its script". It is also available in prompt help sessions.
+The Assistant has a built-in read-only tool, `check_creative_document`, that finds mechanical errors in a script, a storyboard, the prompt of a generation node, or an entity file. It applies fixed rules without calling a model, so the same text in the same project always gives the same result. You can ask for it directly, for example: "Check `docs/ep01-storyboard.md` against its script". It is also available in prompt help sessions.
 
 | Document | What it checks |
 | :--- | :--- |
 | Script (`kind: script` in the front matter) | Scene header form and numbering, `出场人物` / `Cast` that differs from `人物` / `Characters`, dialogue lines over 38 characters, `△` action lines over 80 characters, camera and post-production tags such as `[BGM]`, and likely misspellings of character or location names (one character apart), also across the project's other scripts |
 | Storyboard (`kind: storyboard` in the front matter) | Missing columns, unreadable durations, clips over the length limit, a total more than 10% off the target, `接着演` / `Continue` rows whose opening state is empty or does not match the row above, `@{...}` references that do not resolve, and scripted dialogue left out or repeated |
 | Prompt (generation node `.xml`) | Character names outside dialogue, wording that points to another clip such as `same as above`, cut times that do not increase, trigger words such as `softly` or `god rays`, and, when the Assistant supplies a limit, prompt length |
+| Entity (`entities/*.xml`) | Character names left in the text of locations, props, and styles, which would otherwise reach every prompt that references the entity |
 
 - **Results**: Each finding gives its line and is an error or a warning. The result also lists checks that were skipped because something was missing, such as a target duration or a script.
 - **Storyboard inputs**: The script defaults to the first one the storyboard references, the target comes from a line such as `目标时长：50 秒` or `Target duration: 50 s`, and the clip limit is 15 seconds. Name another script, target, or limit in your message when these do not fit.
@@ -303,7 +304,7 @@ The Assistant gives each rejected item one reason, so repeated failures are easy
 
 When the Assistant reviews a clip, it answers 5 to 8 questions taken from the storyboard with Pass, Fail, or Uncertain and names the frame it looked at. Camera movement, lip sync, and acting stay Uncertain until you play the clip. After 4 repair rounds on one shot it stops and leaves the decision to you. When the story depends on a pose, such as a hug from behind, the Assistant can suggest making a still of it first, because wording alone may not hold the pose.
 
-The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml`.
+The `workflow` skill also governs how image prompts use the project style. The project style is saved as a Library style entity under `entities/<style-id>.xml` with two variants: a one-sentence cue with the style image, and an `Art bible` with the full guidelines (see [Style cue and art bible](03-semantic-library-and-entities.md#style-cue-and-art-bible)). Asset image prompts start with the short cue, the style image itself is generated from the art bible, and retouching uses neither.
 
 ### Novel Adaptation
 
@@ -314,6 +315,8 @@ Give the Assistant a novel and ask, for example, `Turn this novel into a comic d
 3. **Art style**: a style entity the project already has is reused without a new confirmation image.
 4. **Full reading and outline**: every chapter is read before the outline of several episodes is locked. Episodes are cut where a character's situation changes, not by chapter or word count. Each source event is kept, merged, moved forward, rewritten, or cut with a reason and a chapter citation, and added beats are tagged as new.
 5. **Pilot**: 3 episodes when an episode runs 5 minutes or less, 1 episode when it runs longer. Only the characters, locations, and props that appear in the pilot are made first.
+
+For each location, the Assistant first collects the spatial facts with their chapter citations, then rewrites them as an empty set without character names or actions. The location gets a neutral name, and the name used in the novel, such as `Lin Xiao's bedroom`, becomes an alias.
 
 You do not need to split a long novel yourself. Add it to the project as one UTF-8 `.txt` or `.md` file and ask the Assistant to import it: its `import_novel_source` tool saves each chapter as a `source` document under `docs/source/`, splits long chapters so the Assistant can read each document in one call, and creates a coverage index (see [Importing a Novel as Source Documents](05-documents-and-scripts.md#importing-a-novel-as-source-documents)). The Assistant keeps the alias table, the list of planted hooks and their payoff episodes, and the continuity notes in `docs/` and checks them by reading; Openflow has no automatic check for an adaptation, so review these lists yourself before you approve the outline.
 
@@ -368,14 +371,14 @@ The preview body is selectable and scrolls inside the panel with a scrollbar; wi
 
 | Template Name | Kind | Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s face, body and personality for an entity description |
-| `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
+| `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s face, hair, build, and posture for an entity description, in any style |
+| `Character variant state` | `Drafting` | `character/variant-state.md` | Complete visible state of a costume, age, or injury variant: clothing, hair and makeup, accessories, and marks |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
 | `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured 11-column shot breakdown table for `docs/*.md`, with a scene header and each shot's clip and input mode, join, viewing task, camera, and opening and ending state |
 | `Idea bank` | `Drafting` | `doc/idea-bank.md` | List of sharp or risky ideas cut in review, with the reason and a final verdict for each |
-| `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and lighting skeleton for location entities |
-| `Prop design` | `Drafting` | `prop/design.md` | Shape, scale, material, and marking skeleton for story-critical prop entities |
-| `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton, one axis per line, for style entities |
+| `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and fixed light source positions for location entities |
+| `Prop design` | `Drafting` | `prop/design.md` | Object category, shape, scale, material, and marking skeleton for story-critical prop entities |
+| `Global art direction` | `Drafting` | `style/art-direction.md` | Art bible skeleton for style entities: four required axes, an optional shape and line axis, and an optional line for the look to keep |
 | `Voice profile` | `Drafting` | `voice/profile.md` | Speaker timbre, pacing, and delivery skeleton for voice entities |
 | `Location establishing shot` | `Fragment` | `framing/location-establishing.md` | 3/4 wide spatial establishing view preset for empty location reference images |
 | `Cinematic mood lighting` | `Fragment` | `lighting/cinematic-mood.md` | Directional key and rim lighting preset for narrative keyframes |

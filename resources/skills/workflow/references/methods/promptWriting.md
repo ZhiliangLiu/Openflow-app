@@ -14,7 +14,7 @@ Put only two kinds of material in a sentence; adjectives and nested clauses get 
 - **Position and quantity** use checkable units: within 1 meter, left third of the frame, foreground/midground/background, hip height, eye height, one step, two people, three visible people.
 - **One action per sentence**; three actions in one sentence each come out half done. Between two people `hug`, `hold`, or `lean` needs the contact written out (skill `video-prompting`).
 - **Turn psychology into visible behavior**: "she does not look at him, jaw tight", not "she is angry"; performance-to-body mapping is in skill `shot-craft`. Character naming, anchor phrases, and reference wording follow skills `image-prompting` and `protocol/mentions`.
-- **Each piece of information appears only once**; two facts cancel (back to the door and facing the door), and the model can only choose one. Do not add "cinematic, atmospheric, premium, blockbuster texture"—it only makes the image muddier; for texture write specific light, material, and grain.
+- **Each piece of information appears only once**; two facts cancel (back to the door and facing the door), and the model can only choose one. Do not add "cinematic, atmospheric, premium, blockbuster texture"—it only makes the image muddier; for texture write specific light, material, and grain. Medium phrases that name an identifiable look (`写实电影画风`, `35mm film`) belong in the style short cue (`references/globalStyle.md` section 2).
 - **Literal visual language**: follow skill `image-prompting` section "Literal visual language" for what the camera can see and how to rewrite figurative phrases in image and video prompts.
 
 Concrete nouns, measurable quantities, micro-events, material behavior, and sound-light timing carry a thin sentence: hit at least three of the five in each block; modifiers alone only make it longer.
@@ -23,7 +23,7 @@ Concrete nouns, measurable quantities, micro-events, material behavior, and soun
 
 A constant is text identical character for character across two or more prompts: style text, appearance description, spatial map, lighting contract, timbre, common lock sentences. Each constant appears only once within one prompt; when reused across shots or clips, the copy matches the source exactly. Do not write synonymous variants: mixing "fully matches the reference", "highly faithful", and "consistent with the reference" makes the model resample from new wording each time, and the face changes by the second shot.
 
-Style guidance goes into asset image prompts through the Library style entity or an image-type style variant per `references/methods/formatRules/assets.md`; never paste style text. Video prompts inherit the style from fixed reference images; only a video with no reference images at all references the style entity at the start. A constant is a function, not a spell: identity can be locked with a fixed lock sentence or through the role sentence of each reference ("this provides only this face, not the camera position"); either works, the function cannot be empty.
+Style guidance goes into asset image prompts through `@{<style-id>}`, which expands the style entity's short cue (`references/methods/formatRules/assets.md`); never paste style text or the `bible` lines. Video prompts inherit the style from fixed reference images; only a video with no reference images at all references the style entity at the start. A constant is a function, not a spell: identity can be locked with a fixed lock sentence or through the role sentence of each reference ("this provides only this face, not the camera position"); either works, the function cannot be empty.
 
 ## 3. Context isolation: every prompt is a sealed file
 
@@ -40,7 +40,7 @@ The model has no prior context. A word pointing to earlier text brings in the pe
 
 ## 5. Negatives: one default and one exception
 
-Default: rewrite descriptive body text as positive states and count declarations. Exception: only what cannot be rewritten becomes a negative, in one short sentence. Where it goes (beside its positive sentence, at the end, or in a negative field) and which fixed exclusions a model needs are set by the active format file under `references/methods/formatRules/`. Asset images and retouching may name prohibitions ("do not change the face, do not smooth skin"). Fixed lighting failures (flat light, beauty fill, studio key light, plastic highlights) go only in that constraint position, not in the descriptive lighting body.
+Default: rewrite descriptive body text as positive states and count declarations; for an asset image, "the space stands empty and still" replaces "no people". Exception: only what cannot be rewritten becomes a negative. Put it in the model's dedicated negative field when the schema has one; without that field, write it in the body only where the active format file under `references/methods/formatRules/` requires a fixed exclusion. Retouching may name prohibitions ("do not change the face, do not smooth skin"). Fixed lighting failures (flat light, beauty fill, studio key light, plastic highlights) go only in that constraint position, not in the descriptive lighting body.
 
 ## 6. Observed trigger-word priors
 

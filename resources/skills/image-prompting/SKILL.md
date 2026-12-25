@@ -27,7 +27,8 @@ References resolve in canvas scope; only text nodes may reference documents/sect
 
 | Need | Use |
 |---|---|
-| Image + text | `@{entity}` / `@{entity/variant}`; Character = marker + description, no name; other entities keep name + description; style entities add `style:` and prefer `style-reference` |
+| Image + text | `@{entity}` / `@{entity/variant}`; Character and Location = marker + description, no name; Prop drops its name when it contains a character name or alias; other entities keep name + description |
+| Style | `@{style}` expands the short `default` cue and binds the style image as `style-reference`, or as the lowest-priority `reference-image` with a role note when the model has no style slot; `@{style#image}` binds the image the same way without text |
 | Text or image only | `@{entity#desc}` / `@{entity/variant#desc}`; `@{entity#image}` / `@{entity/variant#image}` |
 | Text, frame or media | `#name`/`#summary` (Character `#name`: text/quoted dialogue only, warns outside quotes); `#output`, `#first`, `#last`, `#f=0`, `#t=2.5s`, `#at=80%`, `@{media:imports/...}`; `@{text-node}`/`@{doc}` in text nodes only |
 | Structured slot | `<ref role="..." target="..." />` in `<inputs>`, unbraced, schema-declared, no inline duplicate |
@@ -55,7 +56,7 @@ References resolve in canvas scope; only text nodes may reference documents/sect
 
 ### Literal visual language
 
-Describe only what the camera can see — shape, proportion, color, material, texture, light, pose and motion. Never use metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object belongs in frame; replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with concrete light, lens, material or framing choices. Quoted dialogue is exempt.
+Describe only what the camera can see — shape, proportion, color, material, texture, light, pose and motion. Never use metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object belongs in frame; replace evaluative words (`电影级`, `高级感`, `唯美`, `cinematic`, `beautiful`) with concrete light, lens, material or framing choices, because no picture proves them. A medium phrase that names an identifiable look (`写实电影画风`, `2D cel animation`, `35mm film`) is allowed inside the style short cue, paired with one or two visible traits. Quoted dialogue is exempt.
 
 Text encoders read figurative words literally and leak associations, so rewrite to visible geometry, color and texture first:
 
@@ -115,7 +116,7 @@ The editing intent is in the turn block of the context pack.
 ## Pitfalls checklist
 
 - References: `@{...}` only in source; existing refs kept; no invented IDs, docs in media prompts, inline/`<inputs>` duplicates, native markers or placeholders.
-- Literal language: visible shape, proportion, color, material, texture, light, pose and motion only; no metaphors, idioms, literary epithets or abstract quality words; nouns belong in frame; quoted dialogue exempt.
+- Literal language: visible shape, proportion, color, material, texture, light, pose and motion only; no metaphors, idioms, literary epithets or evaluative words; medium phrases only in the style cue; nouns belong in frame; quoted dialogue exempt.
 - Naming: character names and literal-meaning nicknames (`小X`) stay in quoted dialogue; first appearance pairs the reference with one fixed anchor phrase reused verbatim, then the same visual role; no `@{character#name}` outside dialogue.
 - Multi-reference: one `@{character#image}` per face plus two to four anchors; role sentence and owner per ref; positions, count, facing, gaze, depth, landmarks, 180-degree line, scale trio, one light direction; location gives space not camera; schema exclusive roles and capacity checked.
 - Still: every opener in opening pose/state, faces visible/unobstructed/not tiny, room to move; inspect chosen images and actual still with `view_reference`, exclude sheet artifacts, reconcile start pose; viewing read-only and separate from binding/generation/adoption.
