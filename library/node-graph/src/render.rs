@@ -47,6 +47,7 @@ pub(crate) const MIN_EDGE_STRENGTH: f32 = 0.08;
 const WEAK_EDGE_FADED_ZOOM: f32 = 0.20;
 const LONG_EDGE_START: f32 = 900.0;
 const LONG_EDGE_END: f32 = 2700.0;
+const FULL_STRETCH_DIMMING: f32 = 0.25;
 const FULL_WIDTH_CARD_EDGES: f32 = 8.0;
 const ARROW_LENGTH_PX: f32 = 10.0;
 pub(crate) const ARROW_SPREAD: f32 = 0.45;
@@ -228,7 +229,13 @@ pub(crate) fn resting_edge_stroke(
     };
     let length = (geometry.to.x - geometry.from.x).hypot(geometry.to.y - geometry.from.y);
     let stretch = ((length - LONG_EDGE_START) / (LONG_EDGE_END - LONG_EDGE_START)).clamp(0.0, 1.0);
-    let dimming = edge.dimming.clamp(0.0, 1.0).max(stretch);
+    let base_dimming = edge.dimming.clamp(0.0, 1.0);
+    let stretch_share = if edge.quiet {
+        1.0
+    } else {
+        (base_dimming / FULL_STRETCH_DIMMING).min(1.0)
+    };
+    let dimming = base_dimming.max(stretch * stretch_share);
     EdgeStroke {
         width: f32::from(width),
         strength: strength * (1.0 - dimming * (1.0 - tokens.edge_dimmed_strength)),
@@ -1070,14 +1077,21 @@ mod tests {
             let by_dimming = [0.0, 0.25, 0.5, 0.75, 1.0]
                 .map(|dimming| stroke_of(quiet, dimming, 200.0).strength);
             assert!(by_dimming.is_sorted_by(|left, right| left > right));
-            let by_length = [900.0, 1400.0, 2000.0, 2700.0]
-                .map(|length| stroke_of(quiet, 0.0, length).strength);
+        }
+        for (quiet, dimming) in [(true, 0.0), (false, 0.1)] {
+            let by_length = [900.0, 1600.0, 2100.0, 2700.0]
+                .map(|length| stroke_of(quiet, dimming, length).strength);
             assert!(by_length.is_sorted_by(|left, right| left > right));
         }
         assert_eq!(
             stroke_of(false, 1.0, 9000.0).strength,
-            stroke_of(false, 0.0, 2700.0).strength
+            stroke_of(false, 0.25, 2700.0).strength
         );
+    }
+
+    #[test]
+    fn long_input_edge_of_a_single_consumer_keeps_full_strength() {
+        assert_eq!(stroke_of(false, 0.0, 9000.0).strength, 1.0);
     }
 
     #[test]

@@ -92,7 +92,7 @@ const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
 const LOWER_NEIGHBOR_REVEAL_GAP: f32 = 48.0;
 const FULL_DIMMING_FAN_OUT: f32 = 11.0;
-const REFERENCE_EDGE_DIMMING: f32 = 0.6;
+const FULL_REFERENCE_DIMMING_FAN_OUT: f32 = 5.0;
 const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
 const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
     0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
@@ -313,18 +313,33 @@ fn projection_graph_edge(line: &ProjectionLine) -> GraphEdge {
 fn edge_dimming(
     purpose: ProjectionPurpose,
     source: Option<&SemanticCard>,
-    out_degree: usize,
+    consumers: usize,
 ) -> f32 {
     match purpose {
         ProjectionPurpose::Sequence => return 0.0,
         ProjectionPurpose::Input | ProjectionPurpose::Prompt => {}
     }
-    let fan_out = (out_degree.saturating_sub(1) as f32 / FULL_DIMMING_FAN_OUT).min(1.0);
-    if source.is_some_and(is_reference_source) {
-        fan_out.max(REFERENCE_EDGE_DIMMING)
+    let full_dimming = if source.is_some_and(is_reference_source) {
+        FULL_REFERENCE_DIMMING_FAN_OUT
     } else {
-        fan_out
+        FULL_DIMMING_FAN_OUT
+    };
+    (consumers.saturating_sub(1) as f32 / full_dimming).min(1.0)
+}
+
+fn consumer_counts(lines: &[ProjectionLine]) -> HashMap<&NodeId, usize> {
+    let mut links = HashSet::with_capacity(lines.len());
+    let mut counts = HashMap::new();
+    for line in lines {
+        let feeds_consumer = match line.purpose() {
+            ProjectionPurpose::Input | ProjectionPurpose::Prompt => true,
+            ProjectionPurpose::Sequence => false,
+        };
+        if feeds_consumer && links.insert((line.source(), line.target())) {
+            *counts.entry(line.source()).or_insert(0) += 1;
+        }
     }
+    counts
 }
 
 fn is_reference_source(card: &SemanticCard) -> bool {
@@ -4914,10 +4929,7 @@ impl SemanticCanvasPanel {
             nodes.push(node);
         }
         self.node_sizes.retain(|id, _| present.contains(id));
-        let mut source_out_degree: HashMap<&NodeId, usize> = HashMap::new();
-        for line in self.projection.lines() {
-            *source_out_degree.entry(line.source()).or_insert(0) += 1;
-        }
+        let consumers = consumer_counts(self.projection.lines());
         let mut edges = Vec::with_capacity(self.projection.lines().len());
         let mut edge_ids = HashSet::with_capacity(self.projection.lines().len());
         for line in self.projection.lines() {
@@ -4928,7 +4940,7 @@ impl SemanticCanvasPanel {
             edge.dimming = edge_dimming(
                 line.purpose(),
                 self.projection.card(line.source()),
-                source_out_degree.get(line.source()).copied().unwrap_or(0),
+                consumers.get(line.source()).copied().unwrap_or(0),
             );
             edges.push(edge);
         }
@@ -11324,8 +11336,8 @@ mod tests {
         card_concept, card_content, card_focus_visible, card_has_thumbnail, card_metrics,
         card_output_media_item, card_preview_media, card_size, card_size_signature,
         card_size_signature_with_aspect, card_status_display, card_title_lines, card_type_label,
-        coalesce_move_patches, edge_dimming, edge_highlight_color, editing_context_focused,
-        generation_preview, locate_card, media_asset_type, media_format_label, media_preview_path,
+        coalesce_move_patches, consumer_counts, edge_dimming, edge_highlight_color,
+        editing_context_focused, generation_preview, locate_card, media_asset_type, media_format_label, media_preview_path,
         menu_anchor, preview_prompt_drop, project_semantic_canvas, projection_edge_id,
         projection_edge_label, projection_graph_edge, reveal_target_bounds,
         settle_canvas_thumbnails, stepped_zoom,
@@ -11816,7 +11828,7 @@ mod tests {
     }
 
     #[test]
-    fn edge_dimming_grows_with_the_number_of_lines_and_starts_higher_for_references() {
+    fn edge_dimming_grows_with_the_number_of_consumers_and_faster_for_references() {
         let shot = reference_card(Some(SemanticGenerationCategory::Image), None);
         let character = reference_card(None, Some(EntityKind::Character));
         let input =
@@ -11828,12 +11840,42 @@ mod tests {
             assert!(step > 0.0 && step < 0.1);
         }
         assert_eq!(input(&shot, 40), 1.0);
-        assert!(input(&character, 1) > input(&shot, 4));
+        assert_eq!(input(&character, 1), 0.0);
+        for count in 2..12 {
+            assert!(input(&character, count) > input(&shot, count));
+            assert!(input(&character, count) - input(&character, count - 1) < 0.25);
+        }
         assert_eq!(input(&character, 40), 1.0);
         assert_eq!(
             edge_dimming(ProjectionPurpose::Sequence, Some(&character), 40),
             0.0
         );
+    }
+
+    #[test]
+    fn consumer_counts_ignore_sequence_lines_and_repeated_links() {
+        let id = |value: &str| NodeId::parse(value).expect("node id");
+        let line = |target: &str, purpose| {
+            ProjectionLine::new(
+                id("frame"),
+                id(target),
+                purpose,
+                "@frame".to_owned(),
+                Vec::new(),
+                1,
+            )
+        };
+        let lines = [
+            line("shot-a", ProjectionPurpose::Input),
+            line("shot-a", ProjectionPurpose::Prompt),
+            line("shot-b", ProjectionPurpose::Sequence),
+        ];
+        assert_eq!(consumer_counts(&lines).get(&id("frame")), Some(&1));
+        let lines = [
+            line("shot-a", ProjectionPurpose::Input),
+            line("shot-b", ProjectionPurpose::Input),
+        ];
+        assert_eq!(consumer_counts(&lines).get(&id("frame")), Some(&2));
     }
 
     #[gpui_kit::test]
