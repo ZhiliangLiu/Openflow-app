@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
@@ -9,6 +10,7 @@ use std::panic::Location;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 
 use gpui_kit::AnyElement;
 use gpui_kit::App;
@@ -42,6 +44,7 @@ use gpui_kit::Size as PixelSize;
 use gpui_kit::Stateful;
 use gpui_kit::Styled;
 use gpui_kit::Subscription;
+use gpui_kit::Task;
 use gpui_kit::TextAlign;
 use gpui_kit::TextRun;
 use gpui_kit::Window;
@@ -52,6 +55,7 @@ use gpui_kit::font;
 use gpui_kit::point;
 use gpui_kit::px;
 use theme::AppTheme;
+use theme::CanvasStyleTokens;
 use theme::Category;
 use theme::ThemePreference;
 use theme::ThemeRegistry;
@@ -65,6 +69,7 @@ use crate::contracts::DropPayload;
 use crate::contracts::EdgeId;
 use crate::contracts::EdgePresentation;
 use crate::contracts::GraphConfig;
+use crate::contracts::GraphEdge;
 use crate::contracts::GraphEvent;
 use crate::contracts::GraphNode;
 use crate::contracts::GraphPort;
@@ -80,6 +85,9 @@ use crate::contracts::Viewport;
 use crate::controller::GraphController;
 use crate::data::GraphData;
 use crate::edge_path::EdgeGeometry;
+use crate::edge_path::cubic_pieces;
+use crate::edge_path::cubics;
+use crate::edge_path::piece_arc_length;
 use crate::edge_path::port_anchor;
 use crate::interaction::FrameInputs;
 use crate::interaction::Interaction;
@@ -93,6 +101,7 @@ use crate::perf::GraphPerfSink;
 use crate::perf::PhaseTimer;
 use crate::perf::RenderBackend;
 use crate::render;
+use crate::render::EdgeStroke;
 use crate::render::NodeFrameStyle;
 use crate::render::PortEmphasis;
 use crate::render::PortPaint;
@@ -108,6 +117,9 @@ use crate::wgpu_canvas::CanvasUniforms;
 use crate::wgpu_canvas::CardInstance;
 use crate::wgpu_canvas::CircleInstance;
 use crate::wgpu_canvas::DynamicCanvasOverlay;
+use crate::wgpu_canvas::EDGE_ARROW;
+use crate::wgpu_canvas::EDGE_JOINS_END;
+use crate::wgpu_canvas::EDGE_JOINS_START;
 use crate::wgpu_canvas::EdgeInstance;
 use crate::wgpu_canvas::HardwareRenderTimings;
 use crate::wgpu_canvas::MAX_OFFSCREEN_DIMENSION;
@@ -115,6 +127,7 @@ use crate::wgpu_canvas::SharedInitPoll;
 use crate::wgpu_canvas::SoftwareCanvasRenderer;
 use crate::wgpu_canvas::WgpuCanvasFrameInput;
 use crate::wgpu_canvas::WgpuCanvasRenderer;
+use crate::wgpu_canvas::edge_dash_style;
 use crate::wgpu_canvas::hsla_to_rgba_array;
 use crate::wgpu_canvas::resolve_env_backend_override;
 use crate::wgpu_canvas::select_canvas_backend;
@@ -130,7 +143,7 @@ type VisibleNodesHandler = Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mu
 
 const MAX_HARDWARE_FAILURES: u32 = 3;
 const PADDING_TOLERANCE: f32 = 1.5;
-const HIGH_FANOUT_EDGE_OPACITY: f32 = 0.50;
+const EDGE_STRENGTH_STEPS: f32 = 8.0;
 pub(crate) const FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
@@ -353,13 +366,13 @@ pub(crate) struct CanvasFrame {
     edges: Vec<PaintedEdge>,
     edge_labels: Vec<PaintedEdgeLabel>,
     graph_version: u64,
-    inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePath>>>,
+    inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePaths>>>,
     rem_size: Pixels,
     edge_skip_warned: Rc<Cell<bool>>,
     edge_batch_warned: Rc<Cell<bool>>,
     node_batch_warned: Rc<Cell<bool>>,
     edge_visible: bool,
-    inactive_edge_color: Hsla,
+    focus_active: bool,
     active_edge_color: Hsla,
     run_glow_color: Hsla,
     run_dot_color: Hsla,
@@ -388,6 +401,7 @@ pub(crate) struct CanvasFrame {
     expected_offscreen: bool,
     fallback_reconstructed: bool,
     hovered_node: Option<NodeId>,
+    lit_node: Option<NodeId>,
     hovered_edge: Option<EdgeId>,
     port_hovered_node: Option<NodeId>,
     source_direction: Option<PortDirection>,
@@ -426,9 +440,165 @@ struct PaintedNode {
 struct PaintedEdge {
     id: EdgeId,
     geometry: Arc<EdgeGeometry>,
+    stroke: EdgeStroke,
     active: bool,
     running: bool,
     progress: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+struct EdgeActivity<'a> {
+    selection: &'a Selection,
+    preview: &'a Preview,
+    presentation: &'a EdgePresentation,
+    hovered_edge: Option<&'a EdgeId>,
+    lit_node: Option<&'a NodeId>,
+}
+
+impl<'a> EdgeActivity<'a> {
+    fn contains(&self, edge: &GraphEdge) -> bool {
+        self.contains_directly(&edge.id)
+            || self.contains_card(&edge.from.node)
+            || self.contains_card(&edge.to.node)
+    }
+
+    fn contains_directly(&self, id: &EdgeId) -> bool {
+        self.selection.contains_edge(id)
+            || self.presentation.running_edges().contains(id)
+            || self.presentation.highlighted_edges().contains(id)
+            || self.hovered_edge == Some(id)
+    }
+
+    fn contains_card(&self, id: &NodeId) -> bool {
+        self.selection.contains_node(id)
+            || self.preview.moved.contains_key(id)
+            || self.resized_card() == Some(id)
+            || self.lit_node == Some(id)
+    }
+
+    fn resized_card(&self) -> Option<&'a NodeId> {
+        self.preview.resized.as_ref().map(|(id, _)| id)
+    }
+
+    fn cards(self) -> impl Iterator<Item = &'a NodeId> {
+        let Self {
+            selection, preview, ..
+        } = self;
+        let unlit = Self {
+            lit_node: None,
+            ..self
+        };
+        let moved = preview
+            .moved
+            .keys()
+            .filter(move |id| !selection.contains_node(id));
+        let resized = self
+            .resized_card()
+            .filter(|id| !selection.contains_node(id) && !preview.moved.contains_key(*id));
+        let lit = self.lit_node.filter(|id| !unlit.contains_card(id));
+        selection
+            .nodes()
+            .iter()
+            .chain(moved)
+            .chain(resized)
+            .chain(lit)
+    }
+
+    fn card_edge_count(&self, data: &GraphData) -> usize {
+        self.cards()
+            .map(|id| data.edges_of_node(id).len())
+            .sum()
+    }
+
+    fn lowers_other_edges(&self) -> bool {
+        !self.selection.is_empty()
+            || !self.preview.moved.is_empty()
+            || self.preview.resized.is_some()
+            || !self.presentation.highlighted_edges().is_empty()
+            || self.lit_node.is_some()
+    }
+
+    fn active_stroke(
+        &self,
+        edge: &GraphEdge,
+        resting: EdgeStroke,
+        tokens: &CanvasStyleTokens,
+        card_edge_count: usize,
+    ) -> EdgeStroke {
+        let active_width = f32::from(tokens.edge_active_width);
+        EdgeStroke {
+            width: if self.contains_directly(&edge.id) {
+                active_width
+            } else {
+                render::card_edge_width(resting.width, active_width, card_edge_count)
+            },
+            strength: 1.0,
+        }
+    }
+
+    fn painted_edge(
+        &self,
+        data: &GraphData,
+        edge: &GraphEdge,
+        tokens: &CanvasStyleTokens,
+        card_edge_count: usize,
+    ) -> Option<PaintedEdge> {
+        let active = self.contains(edge);
+        if !self.presentation.visible() && !active {
+            return None;
+        }
+        let geometry = preview_edge_geometry(data, edge, self.preview)
+            .or_else(|| data.edge_geometry(&edge.id))?;
+        let resting = render::resting_edge_stroke(edge, &geometry, tokens);
+        Some(PaintedEdge {
+            id: edge.id.clone(),
+            stroke: if active {
+                self.active_stroke(edge, resting, tokens, card_edge_count)
+            } else {
+                resting
+            },
+            geometry,
+            active,
+            running: self.presentation.running_edges().contains(&edge.id),
+            progress: None,
+        })
+    }
+}
+
+#[derive(Default)]
+struct LitCard {
+    shown: Option<NodeId>,
+    changes_at: Option<Instant>,
+    timer: Option<Task<()>>,
+}
+
+impl LitCard {
+    fn update(
+        &mut self,
+        target: Option<&NodeId>,
+        suppressed: bool,
+        now: Instant,
+        delay: Duration,
+    ) -> bool {
+        let target = target.filter(|_| !suppressed);
+        let waits = !suppressed && self.shown.is_some() != target.is_some();
+        if waits {
+            match self.changes_at {
+                None => {
+                    self.changes_at = Some(now + delay);
+                    return true;
+                }
+                Some(changes_at) if now < changes_at => return false,
+                Some(_) => {}
+            }
+        }
+        if self.shown.as_ref() != target {
+            self.shown = target.cloned();
+        }
+        self.changes_at = None;
+        self.timer = None;
+        false
+    }
 }
 
 struct PaintedEdgeLabel {
@@ -446,13 +616,15 @@ struct InactiveEdgeCacheKey {
     width: u32,
     height: u32,
     graph_version: u64,
-    edge_width: u32,
+    stroke_tokens: [u32; 4],
     color: Hsla,
+    background: Hsla,
+    focus_active: bool,
     active_edges: Vec<EdgeId>,
 }
 
 impl InactiveEdgeCacheKey {
-    fn from_frame(frame: &CanvasFrame, width: Pixels) -> Self {
+    fn from_frame(frame: &CanvasFrame) -> Self {
         let viewport = frame.inputs.viewport;
         let active_edges = frame
             .edges
@@ -469,16 +641,28 @@ impl InactiveEdgeCacheKey {
             width: f32::from(frame.bounds.size.width).to_bits(),
             height: f32::from(frame.bounds.size.height).to_bits(),
             graph_version: frame.graph_version,
-            edge_width: f32::from(width).to_bits(),
-            color: frame.inactive_edge_color,
+            stroke_tokens: resting_stroke_bits(&frame.theme.style.canvas),
+            color: frame.theme.colors.canvas.edge,
+            background: frame.theme.colors.surface.canvas,
+            focus_active: frame.focus_active,
             active_edges,
         }
     }
 }
 
-struct CachedInactiveEdgePath {
+fn resting_stroke_bits(tokens: &CanvasStyleTokens) -> [u32; 4] {
+    [
+        f32::from(tokens.edge_width),
+        f32::from(tokens.edge_quiet_width),
+        tokens.edge_quiet_strength,
+        tokens.edge_dimmed_strength,
+    ]
+    .map(f32::to_bits)
+}
+
+struct CachedInactiveEdgePaths {
     key: InactiveEdgeCacheKey,
-    path: Option<Path>,
+    paths: Vec<(Path, Hsla)>,
 }
 
 const EDGE_LABEL_CACHE_CAPACITY: usize = 512;
@@ -569,12 +753,13 @@ struct CanvasState {
     edge_skip_warned: Rc<Cell<bool>>,
     edge_batch_warned: Rc<Cell<bool>>,
     node_batch_warned: Rc<Cell<bool>>,
-    inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePath>>>,
+    inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePaths>>>,
     edge_label_cache: Rc<RefCell<EdgeLabelShapeCache>>,
     perf_counters: Rc<RefCell<GraphPerfCounters>>,
     key_inputs: KeyInputs,
     key_subscription: Option<Subscription>,
     last_viewport: Option<Viewport>,
+    lit_card: LitCard,
     consumed_run_starts: HashSet<EdgeId>,
     window_active: bool,
     backend_initialized: bool,
@@ -617,6 +802,7 @@ impl Default for CanvasState {
             key_inputs: Rc::new(RefCell::new(None)),
             key_subscription: None,
             last_viewport: None,
+            lit_card: LitCard::default(),
             consumed_run_starts: HashSet::new(),
             window_active: true,
             backend_initialized: false,
@@ -728,8 +914,6 @@ impl Element for GraphCanvas {
         };
         window.set_cursor_style(cursor, &frame.hitbox);
         let zoom = inputs.viewport.zoom;
-        let edge_width = px(f32::from(frame.theme.style.canvas.edge_width));
-        let active_width = px(f32::from(frame.theme.style.canvas.edge_active_width));
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.bounds,
@@ -764,15 +948,19 @@ impl Element for GraphCanvas {
                         frame.overscan_world,
                         frame.bounds.origin,
                         inputs.viewport,
-                        &inputs.selection,
-                        &frame.preview,
+                        EdgeActivity {
+                            selection: &inputs.selection,
+                            preview: &frame.preview,
+                            presentation: &inputs.edge_presentation,
+                            hovered_edge: frame.hovered_edge.as_ref(),
+                            lit_node: frame.lit_node.as_ref(),
+                        },
                         frame.hovered_node.as_ref(),
-                        frame.hovered_edge.as_ref(),
                         frame.port_hovered_node.as_ref(),
                         frame.preview.connection.as_ref(),
                         frame.source_direction,
                         far_zoom_color,
-                        &inputs.edge_presentation,
+                        &frame.theme.style.canvas,
                         &mut frame.nodes,
                         &mut frame.batched_frames,
                         &mut frame.batched_ports,
@@ -794,7 +982,7 @@ impl Element for GraphCanvas {
                     {
                         warn!(count = 1, "grid path skipped, painted dots individually");
                     }
-                    paint_inactive_edges(frame, edge_width, window);
+                    paint_inactive_edges(frame, window);
                     for edge in frame.edges.iter().filter(|edge| edge.running) {
                         if !render::paint_edge_glow(
                             &edge.geometry,
@@ -812,13 +1000,24 @@ impl Element for GraphCanvas {
                             &edge.geometry,
                             inputs.viewport,
                             frame.bounds.origin,
-                            active_width,
+                            px(edge.stroke.width),
                             frame.active_edge_color,
                             window,
                         ) && !frame.edge_skip_warned.replace(true)
                         {
                             warn!(count = 1, "edge path skipped");
                         }
+                    }
+                    if let Some(path) = render::build_arrowheads(
+                        frame
+                            .edges
+                            .iter()
+                            .filter(|edge| edge.active)
+                            .map(|edge| edge.geometry.as_ref()),
+                        inputs.viewport,
+                        frame.bounds.origin,
+                    ) {
+                        window.paint_path(path, frame.active_edge_color);
                     }
                     for edge in frame.edges.iter().filter(|edge| edge.active) {
                         let Some(progress) = edge.progress else {
@@ -849,29 +1048,27 @@ impl Element for GraphCanvas {
                                         .find(|port| port.id == connection.from.port)
                                 })
                                 .map(|port| port.direction);
-                            let from_rect = graph.node_rect(&connection.from.node);
-                            let target = connection.target.as_ref().and_then(|target| {
-                                graph
-                                    .port(target)
-                                    .map(|hit| (hit, graph.node_rect(&target.node)))
-                            });
-                            (from, direction, from_rect, target)
+                            let target = connection
+                                .target
+                                .as_ref()
+                                .and_then(|target| graph.port(target));
+                            (from, direction, target)
                         })
                     };
-                    if let Some((from, direction, from_rect, target)) = resolved {
+                    if let Some((from, direction, target)) = resolved {
                         let target = target.filter(|_| connection.valid);
                         let (start, end) = if matches!(direction, Some(PortDirection::Input)) {
                             let start = match &target {
-                                Some((hit, rect)) => (hit.position, hit.side, *rect),
-                                None => (connection.end, crate::contracts::PortSide::Right, None),
+                                Some(hit) => (hit.position, hit.side),
+                                None => (connection.end, crate::contracts::PortSide::Right),
                             };
-                            (start, (from.position, from.side, from_rect))
+                            (start, (from.position, from.side))
                         } else {
                             let end = match &target {
-                                Some((hit, rect)) => (hit.position, hit.side, *rect),
-                                None => (connection.end, render::opposite_side(from.side), None),
+                                Some(hit) => (hit.position, hit.side),
+                                None => (connection.end, render::opposite_side(from.side)),
                             };
-                            ((from.position, from.side, from_rect), end)
+                            ((from.position, from.side), end)
                         };
                         if !render::paint_connection_preview(
                             start,
@@ -1023,78 +1220,100 @@ impl Element for GraphCanvas {
     }
 }
 
-fn paint_inactive_edges(frame: &CanvasFrame, width: Pixels, window: &mut Window) {
+fn inactive_edge_batches(
+    edges: &[PaintedEdge],
+    zoom: f32,
+    focus_active: bool,
+) -> BTreeMap<(u8, u32), Vec<&EdgeGeometry>> {
+    let focus_dim = render::focus_dim(focus_active);
+    let weak_fade = render::weak_edge_fade(zoom);
+    let mut batches: BTreeMap<(u8, u32), Vec<&EdgeGeometry>> = BTreeMap::new();
+    for edge in edges.iter().filter(|edge| !edge.active) {
+        let strength = render::visible_edge_strength(edge.stroke.strength, focus_dim, weak_fade);
+        let extent = edge.geometry.bounds.size;
+        if strength < render::MIN_EDGE_STRENGTH || extent.width.max(extent.height) * zoom < 1.0 {
+            continue;
+        }
+        let step = (strength * EDGE_STRENGTH_STEPS).round() as u8;
+        batches
+            .entry((step, edge.stroke.width.to_bits()))
+            .or_default()
+            .push(edge.geometry.as_ref());
+    }
+    batches
+}
+
+fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
     if !frame.edge_visible {
         return;
     }
-    let key = InactiveEdgeCacheKey::from_frame(frame, width);
+    let key = InactiveEdgeCacheKey::from_frame(frame);
     if let Some(cached) = frame
         .inactive_edge_cache
         .borrow()
         .as_ref()
         .filter(|cached| cached.key == key)
     {
-        if let Some(path) = &cached.path {
-            window.paint_path(path.clone(), frame.inactive_edge_color);
+        for (path, color) in &cached.paths {
+            window.paint_path(path.clone(), *color);
         }
         return;
     }
     let viewport = frame.inputs.viewport;
+    let origin = frame.bounds.origin;
     let inactive_count = frame.edges.iter().filter(|edge| !edge.active).count();
-    if viewport.zoom < render::FAR_ZOOM_SHADOW_THRESHOLD
-        || (frame.software_mode && inactive_count > render::FAST_EDGE_COUNT_THRESHOLD)
-    {
-        render::paint_edge_batch_fast(
-            frame
-                .edges
-                .iter()
-                .filter(|edge| !edge.active)
-                .map(|edge| edge.geometry.as_ref()),
-            viewport,
-            frame.bounds.origin,
-            width,
-            frame.inactive_edge_color,
-            window,
-        );
-        return;
-    }
+    let fast = viewport.zoom < render::FAR_ZOOM_SHADOW_THRESHOLD
+        || (frame.software_mode && inactive_count > render::FAST_EDGE_COUNT_THRESHOLD);
     let simplify_beziers = viewport.zoom < render::SIMPLIFY_BEZIER_MAX_ZOOM;
-    match render::build_edge_batch(
-        frame
-            .edges
-            .iter()
-            .filter(|edge| !edge.active)
-            .map(|edge| edge.geometry.as_ref()),
-        viewport,
-        frame.bounds.origin,
-        width,
-        simplify_beziers,
-    ) {
-        Ok(path) => {
-            if let Some(built) = &path {
-                window.paint_path(built.clone(), frame.inactive_edge_color);
-            }
-            *frame.inactive_edge_cache.borrow_mut() = Some(CachedInactiveEdgePath { key, path });
-            return;
-        }
-        Err(()) => {
-            *frame.inactive_edge_cache.borrow_mut() = None;
-        }
-    }
+    let mut paths = Vec::new();
+    let mut batch_failed = false;
     let mut skipped = 0;
-    for edge in frame.edges.iter().filter(|edge| !edge.active) {
-        if !render::paint_edge(
-            &edge.geometry,
+    for ((step, width), geometries) in
+        inactive_edge_batches(&frame.edges, viewport.zoom, frame.focus_active)
+    {
+        let width = px(f32::from_bits(width));
+        let color = frame.theme.colors.surface.canvas.blend(
+            frame
+                .theme
+                .colors
+                .canvas
+                .edge
+                .opacity(f32::from(step) / EDGE_STRENGTH_STEPS),
+        );
+        if let Some(path) = render::build_arrowheads(geometries.iter().copied(), viewport, origin) {
+            window.paint_path(path.clone(), color);
+            paths.push((path, color));
+        }
+        if fast {
+            render::paint_edge_batch_fast(geometries, viewport, origin, width, color, window);
+            continue;
+        }
+        match render::build_edge_batch(
+            geometries.iter().copied(),
             viewport,
-            frame.bounds.origin,
+            origin,
             width,
-            frame.inactive_edge_color,
-            window,
+            simplify_beziers,
         ) {
-            skipped += 1;
+            Ok(path) => {
+                if let Some(path) = path {
+                    window.paint_path(path.clone(), color);
+                    paths.push((path, color));
+                }
+            }
+            Err(()) => {
+                batch_failed = true;
+                for geometry in geometries {
+                    if !render::paint_edge(geometry, viewport, origin, width, color, window) {
+                        skipped += 1;
+                    }
+                }
+            }
         }
     }
-    if !frame.edge_batch_warned.replace(true) {
+    *frame.inactive_edge_cache.borrow_mut() =
+        (!fast && !batch_failed).then_some(CachedInactiveEdgePaths { key, paths });
+    if batch_failed && !frame.edge_batch_warned.replace(true) {
         warn!(
             skipped,
             "edge batch path failed, painted inactive edges individually"
@@ -1105,13 +1324,9 @@ fn paint_inactive_edges(frame: &CanvasFrame, width: Pixels, window: &mut Window)
 fn collect_edge_labels(
     data: &GraphData,
     visible: Rect,
-    preview: &Preview,
-    selection: &Selection,
-    edge_presentation: &EdgePresentation,
-    hovered_edge: Option<&EdgeId>,
+    activity: EdgeActivity<'_>,
 ) -> Vec<PaintedEdgeLabel> {
-    let running = edge_presentation.running_edges();
-    let highlighted = edge_presentation.highlighted_edges();
+    let preview = activity.preview;
     let mut edge_ids = data.edges_in(visible);
     for id in preview.moved.keys() {
         for edge_id in data.edges_of_node(id) {
@@ -1135,16 +1350,7 @@ fn collect_edge_labels(
             if raw_label.is_empty() {
                 return None;
             }
-            let active = selection.contains_edge(&edge.id)
-                || selection.contains_node(&edge.from.node)
-                || selection.contains_node(&edge.to.node)
-                || preview.moved.contains_key(&edge.from.node)
-                || preview.moved.contains_key(&edge.to.node)
-                || running.contains(&edge.id)
-                || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
-                || highlighted.contains(&edge.id)
-                || hovered_edge == Some(&edge.id);
-            if !edge_presentation.visible() && !active {
+            if !activity.presentation.visible() && !activity.contains(edge) {
                 return None;
             }
             let geometry = preview_edge_geometry(data, edge, preview)
@@ -1436,6 +1642,49 @@ impl GraphCanvas {
         let preview = state.interaction.borrow().preview().clone();
         let hovered_node = state.interaction.borrow().hovered_node().cloned();
         let hovered_edge = state.interaction.borrow().hovered_edge().cloned();
+        let now = cx.background_executor().now();
+        let viewport_moving = state
+            .last_viewport
+            .is_some_and(|previous| previous != viewport);
+        state.last_viewport = Some(viewport);
+        let gesture_active = state.interaction.borrow().is_gesture_active();
+        let light_delay = theme.style.motion.fast;
+        let light_target = self
+            .edge_presentation
+            .focused_node()
+            .or(hovered_node.as_ref())
+            .filter(|id| {
+                self.edge_presentation.visible()
+                    && !self.graph.read(cx).edges_of_node(id).is_empty()
+            });
+        let light_returns = viewport_moving && !gesture_active && light_target.is_some();
+        if state.lit_card.update(
+            light_target,
+            gesture_active || viewport_moving,
+            now,
+            light_delay,
+        ) || light_returns
+        {
+            let window_handle = window.window_handle();
+            let timer = cx.background_executor().timer(light_delay);
+            state.lit_card.changes_at = Some(now + light_delay);
+            state.lit_card.timer = Some(cx.spawn(async move |cx| {
+                timer.await;
+                cx.update(|cx| {
+                    if let Err(error) = window_handle.update(cx, |_, window, _| window.refresh()) {
+                        debug!(reason = ?error, "canvas edge highlight refresh skipped");
+                    }
+                });
+            }));
+        }
+        let lit_node = state.lit_card.shown.clone();
+        let edge_activity = EdgeActivity {
+            selection: &self.selection,
+            preview: &preview,
+            presentation: &self.edge_presentation,
+            hovered_edge: hovered_edge.as_ref(),
+            lit_node: lit_node.as_ref(),
+        };
         let connecting = preview.connection.clone();
         let source_direction = connecting.as_ref().and_then(|connection| {
             let data = self.graph.read(cx);
@@ -1654,39 +1903,18 @@ impl GraphCanvas {
                     .iter()
                     .filter_map(|id| {
                         let edge = data.edge(id)?;
-                        let geometry = preview_edge_geometry(data, edge, &preview)
-                            .or_else(|| data.edge_geometry(id))?;
-                        if !geometry.bounds.intersects(&visible) {
-                            return None;
-                        }
-                        Some(PaintedEdge {
-                            id: id.clone(),
-                            geometry,
-                            active: true,
-                            running: true,
-                            progress: None,
-                        })
+                        edge_activity
+                            .painted_edge(data, edge, &theme.style.canvas, 0)
+                            .filter(|painted| painted.geometry.bounds.intersects(&visible))
                     })
                     .collect();
                 let count = if tracing::enabled!(tracing::Level::TRACE) {
                     data.edges_in(visible)
                         .iter()
                         .filter(|id| {
-                            let Some(edge) = data.edge(id) else {
-                                return false;
-                            };
-                            if self.edge_presentation.visible() {
-                                return true;
-                            }
-                            self.selection.contains_edge(&edge.id)
-                                || self.selection.contains_node(&edge.from.node)
-                                || self.selection.contains_node(&edge.to.node)
-                                || preview.moved.contains_key(&edge.from.node)
-                                || preview.moved.contains_key(&edge.to.node)
-                                || running.contains(&edge.id)
-                                || matches!(&preview.resized, Some((rid, _)) if rid == &edge.from.node || rid == &edge.to.node)
-                                || self.edge_presentation.highlighted_edges().contains(&edge.id)
-                                || hovered_edge.as_ref() == Some(&edge.id)
+                            data.edge(id).is_some_and(|edge| {
+                                self.edge_presentation.visible() || edge_activity.contains(edge)
+                            })
                         })
                         .count()
                 } else {
@@ -1712,45 +1940,23 @@ impl GraphCanvas {
                         }
                     }
                 }
+                let card_edge_count = edge_activity.card_edge_count(data);
                 let edges: Vec<PaintedEdge> = edge_ids
                     .iter()
                     .filter_map(|id| {
-                        let edge = data.edge(id)?;
-                        let active = self.selection.contains_edge(&edge.id)
-                            || self.selection.contains_node(&edge.from.node)
-                            || self.selection.contains_node(&edge.to.node)
-                            || preview.moved.contains_key(&edge.from.node)
-                            || preview.moved.contains_key(&edge.to.node)
-                            || running.contains(&edge.id)
-                            || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
-                            || self.edge_presentation.highlighted_edges().contains(&edge.id)
-                            || hovered_edge.as_ref() == Some(&edge.id);
-                        if !self.edge_presentation.visible() && !active {
-                            return None;
-                        }
-                        let geometry = preview_edge_geometry(data, edge, &preview)
-                            .or_else(|| data.edge_geometry(id))?;
-                        Some(PaintedEdge {
-                            id: id.clone(),
-                            geometry,
-                            active,
-                            running: running.contains(id),
-                            progress: None,
-                        })
+                        edge_activity.painted_edge(
+                            data,
+                            data.edge(id)?,
+                            &theme.style.canvas,
+                            card_edge_count,
+                        )
                     })
                     .collect();
                 let count = edges.len();
                 (edges, count)
             };
             let edge_labels = if edge_label_visible(viewport.zoom) {
-                collect_edge_labels(
-                    data,
-                    visible,
-                    &preview,
-                    &self.selection,
-                    &self.edge_presentation,
-                    hovered_edge.as_ref(),
-                )
+                collect_edge_labels(data, visible, edge_activity)
             } else {
                 Vec::new()
             };
@@ -1769,12 +1975,6 @@ impl GraphCanvas {
             )
         };
 
-        let now = cx.background_executor().now();
-        let viewport_moving = state
-            .last_viewport
-            .is_some_and(|previous| previous != viewport);
-        state.last_viewport = Some(viewport);
-        let gesture_active = state.interaction.borrow().is_gesture_active();
         let paused = run_motion_paused(
             self.edge_presentation.animated(),
             self.edge_presentation.reduced_motion(),
@@ -1829,9 +2029,8 @@ impl GraphCanvas {
                 "run dot frame requested"
             );
         }
-        let focus_active = edge_focus_active(&self.selection, &preview, &self.edge_presentation);
-        let (inactive_edge_color, active_edge_color) =
-            resolve_edge_colors(&self.edge_presentation, focus_active, &theme);
+        let focus_active = edge_activity.lowers_other_edges();
+        let active_edge_color = resolve_active_edge_color(&self.edge_presentation, &theme);
 
         let rem_size = window.rem_size();
         let effective_zoom = if gesture_active || viewport_moving {
@@ -2022,6 +2221,7 @@ impl GraphCanvas {
             visible_nodes = visible_nodes,
             visible_edges = visible_edges_count,
             zoom = viewport.zoom,
+            lit_card = lit_node.is_some(),
             "node graph frame"
         );
         let focus_glow = self.controller.as_ref().and_then(|controller| {
@@ -2057,6 +2257,7 @@ impl GraphCanvas {
                 &self.selection,
                 &preview,
                 hovered_node.as_ref(),
+                lit_node.as_ref(),
                 hovered_edge.as_ref(),
                 port_hovered_node.as_ref(),
                 connecting.as_ref(),
@@ -2093,15 +2294,13 @@ impl GraphCanvas {
                 overscan,
                 bounds.origin,
                 viewport,
-                &self.selection,
-                &preview,
+                edge_activity,
                 hovered_node.as_ref(),
-                hovered_edge.as_ref(),
                 port_hovered_node.as_ref(),
                 connecting.as_ref(),
                 source_direction,
                 far_zoom_color,
-                &self.edge_presentation,
+                &theme.style.canvas,
                 &mut painted_nodes,
                 &mut batched_frames,
                 &mut batched_ports,
@@ -2133,7 +2332,7 @@ impl GraphCanvas {
             edge_batch_warned: state.edge_batch_warned.clone(),
             node_batch_warned: state.node_batch_warned.clone(),
             edge_visible: self.edge_presentation.visible(),
-            inactive_edge_color,
+            focus_active,
             active_edge_color,
             run_glow_color,
             run_dot_color,
@@ -2166,6 +2365,7 @@ impl GraphCanvas {
             expected_offscreen: uses_offscreen_canvas,
             fallback_reconstructed,
             hovered_node,
+            lit_node,
             hovered_edge,
             port_hovered_node,
             source_direction,
@@ -2187,34 +2387,10 @@ pub(crate) fn run_motion_paused(
     !animated || reduced_motion || gesture_active || viewport_moving || !window_active
 }
 
-pub(crate) fn resolve_edge_colors(
-    presentation: &EdgePresentation,
-    focus_active: bool,
-    theme: &AppTheme,
-) -> (Hsla, Hsla) {
-    let active_color = presentation
+fn resolve_active_edge_color(presentation: &EdgePresentation, theme: &AppTheme) -> Hsla {
+    presentation
         .active_color()
-        .unwrap_or(theme.colors.canvas.edge_active);
-    let mut inactive_color = theme
-        .colors
-        .canvas
-        .edge
-        .opacity(render::INACTIVE_EDGE_OPACITY);
-    if focus_active {
-        inactive_color.a *= render::DIMMED_EDGE_OPACITY;
-    }
-    (inactive_color, active_color)
-}
-
-fn edge_focus_active(
-    selection: &Selection,
-    preview: &Preview,
-    presentation: &EdgePresentation,
-) -> bool {
-    !selection.is_empty()
-        || !preview.moved.is_empty()
-        || preview.resized.is_some()
-        || !presentation.highlighted_edges().is_empty()
+        .unwrap_or(theme.colors.canvas.edge_active)
 }
 
 fn issue_reason(issue: ConfigIssue) -> &'static str {
@@ -2357,7 +2533,11 @@ fn preview_edge_geometry(
     let to_size = to_resized.or(to_node.size)?;
     let from_position = from_moved.copied().unwrap_or(from_node.position);
     let to_position = to_moved.copied().unwrap_or(to_node.position);
-    data.preview_edge_geometry(edge, from_position, from_size, to_position, to_size)
+    data.edge_geometry_between(
+        edge,
+        Rect::new(from_position, from_size),
+        Rect::new(to_position, to_size),
+    )
 }
 
 fn port_screen(
@@ -2490,21 +2670,22 @@ fn reconstruct_fallback_batches(
     overscan: Rect,
     bounds_origin: PixelPoint,
     viewport: Viewport,
-    selection: &Selection,
-    preview: &Preview,
+    activity: EdgeActivity<'_>,
     hovered_node: Option<&NodeId>,
-    hovered_edge: Option<&EdgeId>,
     port_hovered_node: Option<&NodeId>,
     connecting: Option<&crate::interaction::ConnectionPreview>,
     source_direction: Option<PortDirection>,
     far_zoom_color: Option<&NodeColorResolver>,
-    edge_presentation: &EdgePresentation,
+    tokens: &CanvasStyleTokens,
     painted_nodes: &mut [PaintedNode],
     batched_frames: &mut render::FrameBatches,
     batched_ports: &mut Vec<PortPaint>,
     painted_edges: &mut Vec<PaintedEdge>,
     cx: &App,
 ) {
+    let EdgeActivity {
+        selection, preview, ..
+    } = activity;
     if let Some(color_of) = far_zoom_color {
         let visible_node_ids = data.nodes_in_unordered(overscan);
         let (_, mut batched) =
@@ -2558,8 +2739,7 @@ fn reconstruct_fallback_batches(
         .iter()
         .filter_map(|edge| edge.progress.map(|progress| (edge.id.clone(), progress)))
         .collect();
-    let running = edge_presentation.running_edges();
-    let highlighted = edge_presentation.highlighted_edges();
+    let card_edge_count = activity.card_edge_count(data);
     let mut edge_ids = data.edges_in(visible);
     for id in preview.moved.keys() {
         for edge_id in data.edges_of_node(id) {
@@ -2578,28 +2758,10 @@ fn reconstruct_fallback_batches(
     *painted_edges = edge_ids
         .iter()
         .filter_map(|id| {
-            let edge = data.edge(id)?;
-            let active = selection.contains_edge(&edge.id)
-                || selection.contains_node(&edge.from.node)
-                || selection.contains_node(&edge.to.node)
-                || preview.moved.contains_key(&edge.from.node)
-                || preview.moved.contains_key(&edge.to.node)
-                || running.contains(&edge.id)
-                || matches!(&preview.resized, Some((resized_id, _)) if resized_id == &edge.from.node || resized_id == &edge.to.node)
-                || highlighted.contains(&edge.id)
-                || hovered_edge == Some(&edge.id);
-            if !edge_presentation.visible() && !active {
-                return None;
-            }
-            let geometry = preview_edge_geometry(data, edge, preview)
-                .or_else(|| data.edge_geometry(id))?;
-            Some(PaintedEdge {
-                id: id.clone(),
-                geometry,
-                active,
-                running: running.contains(id),
-                progress: progress_by_edge.get(id).copied(),
-            })
+            let mut painted =
+                activity.painted_edge(data, data.edge(id)?, tokens, card_edge_count)?;
+            painted.progress = progress_by_edge.get(id).copied();
+            Some(painted)
         })
         .collect();
 }
@@ -2615,6 +2777,7 @@ fn render_wgpu_canvas_layer(
     selection: &Selection,
     preview: &Preview,
     hovered_node: Option<&NodeId>,
+    lit_node: Option<&NodeId>,
     hovered_edge: Option<&EdgeId>,
     port_hovered_node: Option<&NodeId>,
     connecting: Option<&crate::interaction::ConnectionPreview>,
@@ -2701,6 +2864,7 @@ fn render_wgpu_canvas_layer(
         selection,
         preview,
         hovered_node,
+        lit_node,
         hovered_edge,
         port_hovered_node,
         connecting,
@@ -2712,24 +2876,14 @@ fn render_wgpu_canvas_layer(
         run_glow_color,
         run_dot_color,
     );
-    let edge_dim_alpha = if focus_active {
-        render::DIMMED_EDGE_OPACITY
-    } else {
-        1.0
-    };
-    let high_fanout_dim_alpha = if focus_active {
-        edge_dim_alpha
-    } else {
-        edge_dim_alpha * HIGH_FANOUT_EDGE_OPACITY
-    };
+    let focus_dim = render::focus_dim(focus_active);
 
     let logical_grid_spacing =
         render::grid_spacing(f32::from(theme.style.canvas.grid_size), viewport.zoom);
     let mut frame_hasher = DefaultHasher::new();
     static_scene_key.hash(&mut frame_hasher);
     dynamic_overlay_key.hash(&mut frame_hasher);
-    edge_dim_alpha.to_bits().hash(&mut frame_hasher);
-    high_fanout_dim_alpha.to_bits().hash(&mut frame_hasher);
+    focus_dim.to_bits().hash(&mut frame_hasher);
     pixel_width.hash(&mut frame_hasher);
     pixel_height.hash(&mut frame_hasher);
     scale.to_bits().hash(&mut frame_hasher);
@@ -2802,6 +2956,7 @@ fn render_wgpu_canvas_layer(
             selection,
             preview,
             hovered_node,
+            lit_node,
             hovered_edge,
             port_hovered_node,
             connecting,
@@ -2842,7 +2997,12 @@ fn render_wgpu_canvas_layer(
                 0.0
             },
         ],
-        edge_dim_params: [edge_dim_alpha, high_fanout_dim_alpha, 0.0, 0.0],
+        edge_dim_params: [
+            focus_dim,
+            render::weak_edge_fade(viewport.zoom),
+            render::arrow_length(viewport.zoom) * scale,
+            0.0,
+        ],
     };
 
     let frame_input = WgpuCanvasFrameInput {
@@ -3007,9 +3167,7 @@ fn compute_static_scene_key(
     hash_hsla(theme.colors.border.default, &mut hasher);
     hash_hsla(theme.colors.canvas.port, &mut hasher);
     hash_hsla(theme.colors.canvas.edge, &mut hasher);
-    f32::from(theme.style.canvas.edge_width)
-        .to_bits()
-        .hash(&mut hasher);
+    resting_stroke_bits(&theme.style.canvas).hash(&mut hasher);
     f32::from(theme.style.radius.md).to_bits().hash(&mut hasher);
     f32::from(theme.style.border.width)
         .to_bits()
@@ -3028,6 +3186,7 @@ fn compute_dynamic_overlay_key(
     selection: &Selection,
     preview: &Preview,
     hovered_node: Option<&NodeId>,
+    lit_node: Option<&NodeId>,
     hovered_edge: Option<&EdgeId>,
     port_hovered_node: Option<&NodeId>,
     connecting: Option<&crate::interaction::ConnectionPreview>,
@@ -3052,6 +3211,7 @@ fn compute_dynamic_overlay_key(
     selection.nodes().hash(&mut hasher);
     selection.edges().hash(&mut hasher);
     hovered_node.hash(&mut hasher);
+    lit_node.hash(&mut hasher);
     hovered_edge.hash(&mut hasher);
     port_hovered_node.hash(&mut hasher);
 
@@ -3142,32 +3302,28 @@ fn rebuild_static_scene(
     circle_instances.clear();
     static_index.clear();
 
-    let base_edge_width = f32::from(theme.style.canvas.edge_width);
-    let base_inactive_rgba = hsla_to_rgba_array(
-        theme
-            .colors
-            .canvas
-            .edge
-            .opacity(render::INACTIVE_EDGE_OPACITY),
-    );
     if edge_visible {
-        for (edge, cached_geometry) in data.edges() {
-            let Some(geometry) = cached_geometry else {
-                continue;
-            };
+        let edge_rgba = hsla_to_rgba_array(theme.colors.canvas.edge);
+        let mut resting_edges: Vec<(EdgeStroke, &GraphEdge, &EdgeGeometry)> = data
+            .edges()
+            .filter_map(|(edge, geometry)| {
+                let geometry = geometry?.as_ref();
+                let stroke = render::resting_edge_stroke(edge, geometry, &theme.style.canvas);
+                Some((stroke, edge, geometry))
+            })
+            .collect();
+        resting_edges.sort_by(|(left, ..), (right, ..)| left.strength.total_cmp(&right.strength));
+        for (stroke, edge, geometry) in resting_edges {
             let start_index = edge_instances.len();
-            let dim_mode = if edge.dim_when_inactive {
-                EdgeDimMode::StaticHighFanout
-            } else {
-                EdgeDimMode::StaticNormal
-            };
+            let [red, green, blue, alpha] = edge_rgba;
             push_world_edge_instances(
                 edge_instances,
                 geometry,
-                base_inactive_rgba,
-                base_edge_width,
-                dim_mode,
+                [red, green, blue, alpha * stroke.strength],
+                stroke.width,
+                EdgeLayer::Static,
             );
+            point_at_target(edge_instances.get_mut(start_index..), geometry);
             let end_index = edge_instances.len();
             if end_index > start_index {
                 static_index
@@ -3359,6 +3515,7 @@ fn rebuild_dynamic_overlay(
     selection: &Selection,
     preview: &Preview,
     hovered_node: Option<&NodeId>,
+    lit_node: Option<&NodeId>,
     hovered_edge: Option<&EdgeId>,
     port_hovered_node: Option<&NodeId>,
     connecting: Option<&crate::interaction::ConnectionPreview>,
@@ -3403,6 +3560,13 @@ fn rebuild_dynamic_overlay(
 
     let running_edges = edge_presentation.running_edges();
     let highlighted_edges = edge_presentation.highlighted_edges();
+    let activity = EdgeActivity {
+        selection,
+        preview,
+        presentation: edge_presentation,
+        hovered_edge,
+        lit_node,
+    };
     let mut dynamic_edge_set: HashSet<EdgeId> = HashSet::new();
     for id in selection.edges() {
         dynamic_edge_set.insert(id.clone());
@@ -3416,17 +3580,7 @@ fn rebuild_dynamic_overlay(
     if let Some(id) = hovered_edge {
         dynamic_edge_set.insert(id.clone());
     }
-    for id in selection.nodes() {
-        for edge_id in data.edges_of_node(id) {
-            dynamic_edge_set.insert(edge_id.clone());
-        }
-    }
-    for id in preview.moved.keys() {
-        for edge_id in data.edges_of_node(id) {
-            dynamic_edge_set.insert(edge_id.clone());
-        }
-    }
-    if let Some((id, _)) = &preview.resized {
+    for id in activity.cards() {
         for edge_id in data.edges_of_node(id) {
             dynamic_edge_set.insert(edge_id.clone());
         }
@@ -3488,13 +3642,13 @@ fn rebuild_dynamic_overlay(
         .iter()
         .filter_map(|edge| edge.progress.map(|progress| (&edge.id, progress)))
         .collect();
-    let active_edge_width = f32::from(theme.style.canvas.edge_active_width);
+    let card_edge_count = activity.card_edge_count(data);
     let active_rgba = hsla_to_rgba_array(active_edge_color);
     let glow_rgba = hsla_to_rgba_array(run_glow_color);
     let dot_rgba = hsla_to_rgba_array(run_dot_color);
 
     let mut running_geometries: Vec<Arc<EdgeGeometry>> = Vec::new();
-    let mut active_geometries: Vec<(Arc<EdgeGeometry>, Option<f32>)> = Vec::new();
+    let mut active_geometries: Vec<(Arc<EdgeGeometry>, f32, Option<f32>)> = Vec::new();
     for edge_id in &dynamic_edge_set {
         let Some(edge) = data.edge(edge_id) else {
             continue;
@@ -3508,7 +3662,10 @@ fn rebuild_dynamic_overlay(
             running_geometries.push(geometry.clone());
         }
         let progress = progress_by_edge.get(edge_id).copied();
-        active_geometries.push((geometry, progress));
+        let tokens = &theme.style.canvas;
+        let resting = render::resting_edge_stroke(edge, &geometry, tokens);
+        let stroke = activity.active_stroke(edge, resting, tokens, card_edge_count);
+        active_geometries.push((geometry, stroke.width, progress));
     }
 
     for geometry in &running_geometries {
@@ -3517,17 +3674,19 @@ fn rebuild_dynamic_overlay(
             geometry,
             glow_rgba,
             render::RUN_GLOW_WIDTH_PX,
-            EdgeDimMode::Dynamic,
+            EdgeLayer::Dynamic,
         );
     }
-    for (geometry, progress) in &active_geometries {
+    for (geometry, width, progress) in &active_geometries {
+        let start_index = dynamic_edges.len();
         push_world_edge_instances(
             dynamic_edges,
             geometry,
             active_rgba,
-            active_edge_width,
-            EdgeDimMode::Dynamic,
+            *width,
+            EdgeLayer::Dynamic,
         );
+        point_at_target(dynamic_edges.get_mut(start_index..), geometry);
         if let Some(progress) = *progress
             && let Some(sample) = render::arc_sample(&geometry.samples, progress)
         {
@@ -3722,10 +3881,16 @@ fn push_world_node_ports(
     }
 }
 
+fn point_at_target(instances: Option<&mut [EdgeInstance]>, geometry: &EdgeGeometry) {
+    if let Some(last) = instances.and_then(<[_]>::last_mut) {
+        last.point3 = [geometry.to.x, geometry.to.y];
+        last.width_and_style[1] += EDGE_ARROW;
+    }
+}
+
 #[derive(Clone, Copy)]
-enum EdgeDimMode {
-    StaticNormal,
-    StaticHighFanout,
+enum EdgeLayer {
+    Static,
     Dynamic,
 }
 
@@ -3734,36 +3899,42 @@ fn push_world_edge_instances(
     geometry: &EdgeGeometry,
     color: [f32; 4],
     width: f32,
-    dim_mode: EdgeDimMode,
+    layer: EdgeLayer,
 ) {
-    let dynamic_offset = match dim_mode {
-        EdgeDimMode::StaticNormal => 0.0,
-        EdgeDimMode::Dynamic => 2.0,
-        EdgeDimMode::StaticHighFanout => 4.0,
+    let dynamic_offset = match layer {
+        EdgeLayer::Static => 0.0,
+        EdgeLayer::Dynamic => 2.0,
     };
     match geometry.style {
-        crate::contracts::EdgeStyle::Bezier => {
-            let Some(mut start) = geometry.points.first().copied() else {
-                return;
-            };
-            let mut index = 1;
-            while geometry.points.len() >= index + 3 {
-                if let (Some(&control_a), Some(&control_b), Some(&end)) = (
-                    geometry.points.get(index),
-                    geometry.points.get(index + 1),
-                    geometry.points.get(index + 2),
-                ) {
-                    out.push(EdgeInstance {
-                        point0: [start.x, start.y],
-                        point1: [control_a.x, control_a.y],
-                        point2: [control_b.x, control_b.y],
-                        point3: [end.x, end.y],
-                        color,
-                        width_and_style: [width, 1.0 + dynamic_offset],
-                    });
-                    start = end;
+        crate::contracts::EdgeStyle::Bezier | crate::contracts::EdgeStyle::Dashed => {
+            let is_dashed = geometry.style == crate::contracts::EdgeStyle::Dashed;
+            let mut arc_length = 0.0;
+            let first = out.len();
+            for piece in cubics(&geometry.points).flat_map(cubic_pieces) {
+                let [start, control_a, control_b, end] = piece;
+                let dash = if is_dashed {
+                    let start = arc_length;
+                    arc_length += piece_arc_length(piece);
+                    edge_dash_style(start)
+                } else {
+                    0.0
+                };
+                let joins_start = if out.len() > first {
+                    EDGE_JOINS_START
+                } else {
+                    0.0
+                };
+                if let Some(previous) = out.get_mut(first..).and_then(<[_]>::last_mut) {
+                    previous.width_and_style[1] += EDGE_JOINS_END;
                 }
-                index += 3;
+                out.push(EdgeInstance {
+                    point0: [start.x, start.y],
+                    point1: [control_a.x, control_a.y],
+                    point2: [control_b.x, control_b.y],
+                    point3: [end.x, end.y],
+                    color,
+                    width_and_style: [width, 1.0 + dynamic_offset + joins_start + dash],
+                });
             }
         }
         crate::contracts::EdgeStyle::Polyline => {
@@ -3782,74 +3953,6 @@ fn push_world_edge_instances(
                 }
             }
         }
-        crate::contracts::EdgeStyle::Dashed => {
-            push_dashed_edge_instances(out, geometry, color, width, dynamic_offset);
-        }
-    }
-}
-
-fn push_dashed_edge_instances(
-    out: &mut Vec<EdgeInstance>,
-    geometry: &EdgeGeometry,
-    color: [f32; 4],
-    width: f32,
-    dynamic_offset: f32,
-) {
-    const DASH_LENGTH: f32 = 8.0;
-    const GAP_LENGTH: f32 = 6.0;
-    const MAX_DASH_INSTANCES: usize = 4096;
-    let Some(first) = geometry.samples.first() else {
-        return;
-    };
-    let mut cursor = *first;
-    let mut pen_down = true;
-    let mut remaining = DASH_LENGTH;
-    let mut emitted = 0usize;
-    for sample in geometry.samples.iter().skip(1) {
-        if emitted >= MAX_DASH_INSTANCES {
-            break;
-        }
-        let target = *sample;
-        let dx = target.x - cursor.x;
-        let dy = target.y - cursor.y;
-        let length = dx.hypot(dy);
-        if !length.is_finite() || length <= 0.0001 {
-            cursor = target;
-            continue;
-        }
-        let mut consumed = 0.0_f32;
-        while consumed < length && emitted < MAX_DASH_INSTANCES {
-            let step = remaining.min(length - consumed);
-            if !step.is_finite() || step <= 0.0001 {
-                break;
-            }
-            let next_consumed = consumed + step;
-            if next_consumed <= consumed {
-                break;
-            }
-            if pen_down {
-                let start_ratio = consumed / length;
-                let end_ratio = (next_consumed / length).min(1.0);
-                let start = [cursor.x + dx * start_ratio, cursor.y + dy * start_ratio];
-                let end = [cursor.x + dx * end_ratio, cursor.y + dy * end_ratio];
-                out.push(EdgeInstance {
-                    point0: start,
-                    point1: start,
-                    point2: end,
-                    point3: end,
-                    color,
-                    width_and_style: [width, dynamic_offset],
-                });
-                emitted += 1;
-            }
-            consumed = next_consumed;
-            remaining -= step;
-            if remaining <= 0.0001 {
-                pen_down = !pen_down;
-                remaining = if pen_down { DASH_LENGTH } else { GAP_LENGTH };
-            }
-        }
-        cursor = target;
     }
 }
 
@@ -4193,7 +4296,7 @@ mod tests {
     }
 
     #[test]
-    fn edge_stroke_colors_apply_active_override_and_focus_dimming() {
+    fn active_edge_color_follows_the_theme_until_overridden() {
         let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
         let custom = Hsla {
             h: 0.5,
@@ -4201,30 +4304,17 @@ mod tests {
             l: 0.3,
             a: 0.8,
         };
-        let (inactive, active) = resolve_edge_colors(&EdgePresentation::new(), false, &theme);
-        assert_eq!(active, theme.colors.canvas.edge_active);
-        assert!(
-            (inactive.a - theme.colors.canvas.edge.a * render::INACTIVE_EDGE_OPACITY).abs() < 1e-6
+        assert_eq!(
+            resolve_active_edge_color(&EdgePresentation::new(), &theme),
+            theme.colors.canvas.edge_active
         );
-        assert!(inactive.a >= 0.9);
-        let (_, overridden) = resolve_edge_colors(
-            &EdgePresentation::new().with_active_color(Some(custom)),
-            false,
-            &theme,
+        assert_eq!(
+            resolve_active_edge_color(
+                &EdgePresentation::new().with_active_color(Some(custom)),
+                &theme
+            ),
+            custom
         );
-        assert_eq!(overridden, custom);
-        let (dimmed, _) = resolve_edge_colors(&EdgePresentation::new(), true, &theme);
-        assert!(
-            (dimmed.a
-                - theme.colors.canvas.edge.a
-                    * render::INACTIVE_EDGE_OPACITY
-                    * render::DIMMED_EDGE_OPACITY)
-                .abs()
-                < 1e-6
-        );
-        assert_eq!(dimmed.h, theme.colors.canvas.edge.h);
-        assert_eq!(dimmed.s, theme.colors.canvas.edge.s);
-        assert_eq!(dimmed.l, theme.colors.canvas.edge.l);
     }
     #[test]
     fn logical_grid_spacing_is_invariant_across_render_scale() {
@@ -4334,25 +4424,28 @@ mod tests {
         edges[0].label = Some("  first\nsecond  ".to_owned());
         let data = GraphData::new(nodes, edges);
         let visible = Rect::new(Point::new(-10.0, -10.0), Size::new(500.0, 100.0));
-        let preview = Preview::default();
-        let selection = Selection::default();
-        let labels = collect_edge_labels(
-            &data,
-            visible,
-            &preview,
-            &selection,
-            &EdgePresentation::new(),
-            None,
-        );
+        let activity = EdgeActivity {
+            selection: &Selection::default(),
+            preview: &Preview::default(),
+            presentation: &EdgePresentation::new(),
+            hovered_edge: None,
+            lit_node: None,
+        };
+        let labels = collect_edge_labels(&data, visible, activity);
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].text.as_str(), "first second");
 
-        let hidden = EdgePresentation::new().with_visible(false);
-        let labels = collect_edge_labels(&data, visible, &preview, &selection, &hidden, None);
-        assert!(labels.is_empty());
+        let hidden = EdgeActivity {
+            presentation: &EdgePresentation::new().with_visible(false),
+            ..activity
+        };
+        assert!(collect_edge_labels(&data, visible, hidden).is_empty());
 
-        let selected_edge = Selection::new(Vec::<NodeId>::new(), [EdgeId::new("e")]);
-        let labels = collect_edge_labels(&data, visible, &preview, &selected_edge, &hidden, None);
+        let selected_edge = EdgeActivity {
+            selection: &Selection::new(Vec::<NodeId>::new(), [EdgeId::new("e")]),
+            ..hidden
+        };
+        let labels = collect_edge_labels(&data, visible, selected_edge);
         assert_eq!(labels.len(), 1);
     }
 
@@ -4386,6 +4479,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             &presentation,
             &[],
             &theme,
@@ -4403,6 +4497,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             &presentation,
             &[],
             &theme,
@@ -4411,6 +4506,23 @@ mod tests {
             dot_color,
         );
         assert_ne!(base_dynamic_key, hovered_dynamic_key);
+        let lit_dynamic_key = compute_dynamic_overlay_key(
+            &empty_selection,
+            &empty_preview,
+            Some(&hovered_node),
+            Some(&hovered_node),
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            active_color,
+            glow_color,
+            dot_color,
+        );
+        assert_ne!(hovered_dynamic_key, lit_dynamic_key);
 
         let drag_preview = Preview {
             moved: HashMap::from([(NodeId::new("a"), Point::new(50.0, 60.0))]),
@@ -4420,6 +4532,7 @@ mod tests {
             &Selection::new([NodeId::new("a")], []),
             &drag_preview,
             Some(&hovered_node),
+            None,
             None,
             None,
             None,
@@ -4434,8 +4547,13 @@ mod tests {
         assert_ne!(hovered_dynamic_key, dragged_dynamic_key);
 
         let geometry = data.edge_geometry(&EdgeId::new("e")).unwrap();
+        let stroke = EdgeStroke {
+            width: 2.0,
+            strength: 1.0,
+        };
         let tick_a = [PaintedEdge {
             id: EdgeId::new("e"),
+            stroke,
             geometry: geometry.clone(),
             active: true,
             running: true,
@@ -4443,6 +4561,7 @@ mod tests {
         }];
         let tick_b = [PaintedEdge {
             id: EdgeId::new("e"),
+            stroke,
             geometry,
             active: true,
             running: true,
@@ -4451,6 +4570,7 @@ mod tests {
         let tick_a_key = compute_dynamic_overlay_key(
             &empty_selection,
             &empty_preview,
+            None,
             None,
             None,
             None,
@@ -4466,6 +4586,7 @@ mod tests {
         let tick_b_key = compute_dynamic_overlay_key(
             &empty_selection,
             &empty_preview,
+            None,
             None,
             None,
             None,
@@ -4559,60 +4680,140 @@ mod tests {
     }
 
     #[test]
-    fn push_dashed_edge_instances_terminates_and_caps_huge_or_overflowing_segments() {
-        let huge = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(0.0, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(1.0e8, 0.0),
-            to_side: PortSide::Left,
-            points: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
-            samples: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
-            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0e8, 1.0)),
-        };
-        let mut out = Vec::new();
-        push_dashed_edge_instances(&mut out, &huge, [1.0, 1.0, 1.0, 1.0], 2.0, 0.0);
-        assert_eq!(out.len(), 4096);
+    fn only_the_last_instance_of_an_edge_carries_the_arrowhead() {
+        for style in [crate::EdgeStyle::Bezier, crate::EdgeStyle::Dashed] {
+            let geometry = EdgeGeometry::compute(
+                style,
+                Point::new(0.0, 0.0),
+                PortSide::Right,
+                Point::new(900.0, 300.0),
+                PortSide::Left,
+            );
+            let mut instances = Vec::new();
+            push_world_edge_instances(
+                &mut instances,
+                &geometry,
+                [1.0; 4],
+                2.0,
+                EdgeLayer::Dynamic,
+            );
+            let count = instances.len();
+            point_at_target(instances.get_mut(0..), &geometry);
+            assert_eq!(instances.len(), count);
+            let arrows: Vec<bool> = instances
+                .iter()
+                .map(|instance| instance.width_and_style[1] % EDGE_JOINS_START >= EDGE_ARROW)
+                .collect();
+            assert_eq!(arrows.iter().filter(|arrow| **arrow).count(), 1);
+            assert_eq!(arrows.last(), Some(&true));
+            assert_eq!(
+                instances.last().map(|instance| instance.point3),
+                Some([900.0, 300.0])
+            );
+        }
+    }
 
-        let overflowing = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(-1.0e20, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(1.0e20, 0.0),
-            to_side: PortSide::Left,
-            points: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
-            samples: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
-            bounds: Rect::new(Point::new(-1.0e20, 0.0), Size::new(2.0e20, 1.0)),
-        };
-        let mut out_overflow = Vec::new();
-        push_dashed_edge_instances(
-            &mut out_overflow,
-            &overflowing,
-            [1.0, 1.0, 1.0, 1.0],
-            2.0,
-            0.0,
+    #[test]
+    fn long_edge_pieces_share_flagged_joins_and_hide_as_one_range() {
+        let geometry = EdgeGeometry::compute(
+            crate::EdgeStyle::Bezier,
+            Point::new(0.0, 0.0),
+            PortSide::Right,
+            Point::new(900.0, 300.0),
+            PortSide::Left,
         );
-        assert!(out_overflow.len() <= 4096);
+        let mut retained = vec![hidden_edge_instance()];
+        push_world_edge_instances(
+            &mut retained,
+            &geometry,
+            [1.0, 1.0, 1.0, 0.5],
+            2.0,
+            EdgeLayer::Static,
+        );
+        let range = 1..retained.len();
+        assert!((2..=8).contains(&range.len()));
+        let pieces = &retained[range.clone()];
+        for pair in pieces.windows(2) {
+            assert_eq!(pair[0].point3, pair[1].point0);
+        }
+        let styles: Vec<f32> = pieces.iter().map(|piece| piece.width_and_style[1]).collect();
+        let last = styles.len() - 1;
+        assert_eq!(styles[0], 1.0 + EDGE_JOINS_END);
+        assert_eq!(styles[last], 1.0 + EDGE_JOINS_START);
+        assert!(
+            styles[1..last]
+                .iter()
+                .all(|style| *style == 1.0 + EDGE_JOINS_START + EDGE_JOINS_END)
+        );
 
-        let non_finite = EdgeGeometry {
-            style: crate::EdgeStyle::Dashed,
-            from: Point::new(0.0, 0.0),
-            from_side: PortSide::Right,
-            to: Point::new(f32::INFINITY, 0.0),
-            to_side: PortSide::Left,
-            points: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
-            samples: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
-            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
-        };
-        let mut out_non_finite = Vec::new();
-        push_dashed_edge_instances(
-            &mut out_non_finite,
-            &non_finite,
-            [1.0, 1.0, 1.0, 1.0],
-            2.0,
-            0.0,
+        let mut saved = HashMap::new();
+        let mut patches = Vec::new();
+        let hidden: HashSet<usize> = range.clone().collect();
+        sync_hidden_indices(
+            &mut retained,
+            &mut saved,
+            &hidden,
+            hidden_edge_instance(),
+            &mut patches,
         );
-        assert!(out_non_finite.is_empty());
+        assert_eq!(patches.len(), range.len());
+        assert!(retained.iter().all(|piece| piece.color[3] == 0.0));
+        patches.clear();
+        sync_hidden_indices(
+            &mut retained,
+            &mut saved,
+            &HashSet::new(),
+            hidden_edge_instance(),
+            &mut patches,
+        );
+        assert_eq!(patches.len(), range.len());
+        assert!(retained[range].iter().all(|piece| piece.color[3] == 0.5));
+    }
+
+    #[test]
+    fn dashed_edges_use_one_instance_per_piece_with_its_start_arc_length() {
+        let instances_of = |style: crate::EdgeStyle, to: Point| {
+            let geometry = EdgeGeometry::compute(
+                style,
+                Point::new(0.0, 0.0),
+                PortSide::Right,
+                to,
+                PortSide::Left,
+            );
+            let mut instances = Vec::new();
+            push_world_edge_instances(
+                &mut instances,
+                &geometry,
+                [1.0; 4],
+                2.0,
+                EdgeLayer::Static,
+            );
+            (geometry, instances)
+        };
+        let target = Point::new(900.0, 300.0);
+        let (geometry, dashed) = instances_of(crate::EdgeStyle::Dashed, target);
+        let (_, solid) = instances_of(crate::EdgeStyle::Bezier, target);
+        assert!(solid.len() > 1);
+        assert_eq!(dashed.len(), solid.len());
+        let mut arc_length = 0.0;
+        for ((dash, solid), piece) in dashed
+            .iter()
+            .zip(&solid)
+            .zip(cubics(&geometry.points).flat_map(cubic_pieces))
+        {
+            assert_eq!(dash.point0, solid.point0);
+            assert_eq!(dash.point3, solid.point3);
+            assert_eq!(
+                dash.width_and_style[1],
+                solid.width_and_style[1] + edge_dash_style(arc_length)
+            );
+            arc_length += piece_arc_length(piece);
+        }
+
+        for far in [1.0e8, 1.0e20, f32::INFINITY] {
+            let (_, instances) = instances_of(crate::EdgeStyle::Dashed, Point::new(far, 0.0));
+            assert!(instances.len() <= 8);
+        }
     }
 
     #[expect(
@@ -4653,35 +4854,201 @@ mod tests {
                 hovered,
             );
         }
-        let running = edge_presentation.running_edges();
-        let highlighted = edge_presentation.highlighted_edges();
+        let tokens = ThemeRegistry::with_builtins()
+            .resolve(&ThemePreference::default(), None)
+            .style
+            .canvas;
+        let activity = EdgeActivity {
+            selection,
+            preview,
+            presentation: edge_presentation,
+            hovered_edge,
+            lit_node: None,
+        };
         let edge_ids = data.edges_in(visible);
         *painted_edges = edge_ids
             .iter()
-            .filter_map(|id| {
-                let edge = data.edge(id)?;
-                let active = selection.contains_edge(&edge.id)
-                    || selection.contains_node(&edge.from.node)
-                    || selection.contains_node(&edge.to.node)
-                    || preview.moved.contains_key(&edge.from.node)
-                    || preview.moved.contains_key(&edge.to.node)
-                    || running.contains(&edge.id)
-                    || matches!(&preview.resized, Some((resized_id, _)) if resized_id == &edge.from.node || resized_id == &edge.to.node)
-                    || highlighted.contains(&edge.id)
-                    || hovered_edge == Some(&edge.id);
-                if !edge_presentation.visible() && !active {
-                    return None;
-                }
-                let geometry = preview_edge_geometry(data, edge, preview)
-                    .or_else(|| data.edge_geometry(id))?;
-                Some(PaintedEdge {
-                    id: id.clone(),
-                    geometry,
-                    active,
-                    running: running.contains(id),
-                    progress: None,
-                })
+            .filter_map(|id| activity.painted_edge(data, data.edge(id)?, &tokens, 0))
+            .collect();
+    }
+
+    fn hub_with_spokes(count: usize) -> GraphData {
+        let mut hub = GraphNode::default();
+        hub.id = NodeId::new("hub");
+        hub.size = Some(Size::new(120.0, 60.0));
+        hub.ports = vec![port("out", PortSide::Right, 25.0)];
+        let mut nodes = vec![hub];
+        let mut edges = Vec::new();
+        for index in 0..count {
+            let id = NodeId::new(format!("spoke-{index}"));
+            let mut spoke = GraphNode::default();
+            spoke.id = id.clone();
+            spoke.position = Point::new(400.0, index as f32 * 100.0);
+            spoke.size = Some(Size::new(120.0, 60.0));
+            spoke.ports = vec![port("in", PortSide::Left, 25.0)];
+            nodes.push(spoke);
+            edges.push(GraphEdge {
+                id: EdgeId::new(format!("edge-{index}")),
+                from: PortRef {
+                    node: NodeId::new("hub"),
+                    port: PortId::new("out"),
+                },
+                to: PortRef {
+                    node: id,
+                    port: PortId::new("in"),
+                },
+                ..GraphEdge::default()
+            });
+        }
+        GraphData::new(nodes, edges)
+    }
+
+    #[test]
+    fn hovering_a_card_lights_its_edges_and_lowers_the_others() {
+        let data = hub_with_spokes(3);
+        let selection = Selection::default();
+        let preview = Preview::default();
+        let presentation = EdgePresentation::new();
+        let resting = EdgeActivity {
+            selection: &selection,
+            preview: &preview,
+            presentation: &presentation,
+            hovered_edge: None,
+            lit_node: None,
+        };
+        let spoke = NodeId::new("spoke-1");
+        let lit = EdgeActivity {
+            lit_node: Some(&spoke),
+            ..resting
+        };
+        let lit_ids: Vec<bool> = (0..3)
+            .map(|index| {
+                let edge = data
+                    .edge(&EdgeId::new(format!("edge-{index}")))
+                    .expect("edge");
+                assert!(!resting.contains(edge));
+                lit.contains(edge)
             })
             .collect();
+        assert_eq!(lit_ids, vec![false, true, false]);
+        assert!(!resting.lowers_other_edges());
+        assert!(lit.lowers_other_edges());
+    }
+
+    #[test]
+    fn selecting_a_card_with_many_edges_does_not_thicken_all_of_them() {
+        let tokens = ThemeRegistry::with_builtins()
+            .resolve(&ThemePreference::default(), None)
+            .style
+            .canvas;
+        let preview = Preview::default();
+        let presentation = EdgePresentation::new();
+        let width_of = |count: usize, selection: &Selection| {
+            let data = hub_with_spokes(count);
+            let activity = EdgeActivity {
+                selection,
+                preview: &preview,
+                presentation: &presentation,
+                hovered_edge: None,
+                lit_node: None,
+            };
+            let edge = data.edge(&EdgeId::new("edge-0")).expect("edge");
+            activity
+                .painted_edge(&data, edge, &tokens, activity.card_edge_count(&data))
+                .expect("painted edge")
+                .stroke
+                .width
+        };
+        let resting = f32::from(tokens.edge_width);
+        let active = f32::from(tokens.edge_active_width);
+        let hub = Selection::new([NodeId::new("hub")], []);
+        let edge = Selection::new([], [EdgeId::new("edge-0")]);
+        assert_eq!(width_of(3, &hub), active);
+        let crowded = width_of(100, &hub);
+        assert!(crowded > resting && crowded < resting + (active - resting) * 0.1);
+        assert_eq!(width_of(100, &edge), active);
+    }
+
+    #[test]
+    fn a_card_that_is_active_for_several_reasons_counts_once() {
+        let data = hub_with_spokes(3);
+        let hub = NodeId::new("hub");
+        let spoke = NodeId::new("spoke-1");
+        let mut preview = Preview::default();
+        preview.moved.insert(hub.clone(), Point::default());
+        preview.moved.insert(spoke.clone(), Point::default());
+        preview.resized = Some((spoke.clone(), Size::new(10.0, 10.0)));
+        let activity = EdgeActivity {
+            selection: &Selection::new([hub], []),
+            preview: &preview,
+            presentation: &EdgePresentation::new(),
+            hovered_edge: None,
+            lit_node: Some(&spoke),
+        };
+        assert_eq!(activity.cards().count(), 2);
+        assert_eq!(activity.card_edge_count(&data), 4);
+    }
+
+    #[test]
+    fn lit_card_waits_between_cards_and_switches_at_once() {
+        let start = Instant::now();
+        let delay = Duration::from_millis(100);
+        let after = |milliseconds: u64| start + Duration::from_millis(milliseconds);
+        let (first, second) = (NodeId::new("a"), NodeId::new("b"));
+        let mut lit = LitCard::default();
+
+        assert!(lit.update(Some(&first), false, start, delay));
+        assert_eq!(lit.shown, None);
+        assert!(!lit.update(Some(&first), false, after(50), delay));
+        assert_eq!(lit.shown, None);
+        assert!(!lit.update(Some(&first), false, after(100), delay));
+        assert_eq!(lit.shown, Some(first.clone()));
+
+        assert!(lit.update(None, false, after(200), delay));
+        assert_eq!(lit.shown, Some(first.clone()));
+        assert!(!lit.update(Some(&second), false, after(250), delay));
+        assert_eq!(lit.shown, Some(second.clone()));
+
+        assert!(lit.update(None, false, after(300), delay));
+        assert!(!lit.update(None, false, after(400), delay));
+        assert_eq!(lit.shown, None);
+
+        lit.shown = Some(second.clone());
+        assert!(!lit.update(Some(&second), true, after(500), delay));
+        assert_eq!(lit.shown, None);
+    }
+
+    #[test]
+    fn gpui_batches_paint_weak_edges_first_and_skip_them_at_far_zoom() {
+        let geometry = Arc::new(EdgeGeometry::compute(
+            crate::EdgeStyle::Bezier,
+            Point::new(0.0, 0.0),
+            PortSide::Right,
+            Point::new(300.0, 0.0),
+            PortSide::Left,
+        ));
+        let edges: Vec<PaintedEdge> = [1.0, 0.2, 0.5]
+            .into_iter()
+            .map(|strength| PaintedEdge {
+                id: EdgeId::new(format!("edge-{strength}")),
+                geometry: geometry.clone(),
+                stroke: EdgeStroke {
+                    width: 1.5,
+                    strength,
+                },
+                active: false,
+                running: false,
+                progress: None,
+            })
+            .collect();
+        let steps = |zoom: f32| -> Vec<u8> {
+            inactive_edge_batches(&edges, zoom, false)
+                .into_keys()
+                .map(|(step, _)| step)
+                .collect()
+        };
+        assert_eq!(steps(1.0), vec![2, 4, 8]);
+        assert_eq!(steps(0.2), vec![2, 8]);
+        assert!(steps(0.001).is_empty());
     }
 }

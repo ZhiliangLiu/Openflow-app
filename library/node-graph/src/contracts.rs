@@ -275,13 +275,18 @@ pub struct GraphEdge {
     pub to: PortRef,
     pub style: EdgeStyle,
     pub label: Option<String>,
-    pub dim_when_inactive: bool,
+    pub quiet: bool,
+    pub dimming: f32,
 }
 
 impl GraphEdge {
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    pub(crate) fn emphasis_differs(&self, other: &Self) -> bool {
+        self.quiet != other.quiet || self.dimming.to_bits() != other.dimming.to_bits()
     }
 }
 
@@ -419,6 +424,7 @@ pub struct EdgePresentation {
     highlighted_edges: Arc<HashSet<EdgeId>>,
     running_edges: Arc<HashSet<EdgeId>>,
     run_starts: Arc<HashMap<EdgeId, Instant>>,
+    focused_node: Option<NodeId>,
     animated: bool,
     reduced_motion: bool,
 }
@@ -431,6 +437,7 @@ impl Default for EdgePresentation {
             highlighted_edges: Arc::new(HashSet::new()),
             running_edges: Arc::new(HashSet::new()),
             run_starts: Arc::new(HashMap::new()),
+            focused_node: None,
             animated: false,
             reduced_motion: false,
         }
@@ -467,6 +474,11 @@ impl EdgePresentation {
         self
     }
 
+    pub fn with_focused_node(mut self, node: Option<NodeId>) -> Self {
+        self.focused_node = node;
+        self
+    }
+
     pub fn with_animated(mut self, animated: bool) -> Self {
         self.animated = animated;
         self
@@ -495,6 +507,10 @@ impl EdgePresentation {
 
     pub fn run_starts(&self) -> &Arc<HashMap<EdgeId, Instant>> {
         &self.run_starts
+    }
+
+    pub fn focused_node(&self) -> Option<&NodeId> {
+        self.focused_node.as_ref()
     }
 
     pub fn animated(&self) -> bool {

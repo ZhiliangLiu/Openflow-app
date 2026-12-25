@@ -53,7 +53,9 @@ Cards without any link, notes included, go below the zones. Each type starts a n
 
 The videos keep their current top-left corner; without videos, the arranged cards keep theirs. The size of the window does not matter, and `Snap to grid` applies when it is on. Arranging a selection uses the same zones for the selected cards only.
 
-On the canvas, long forward edges route around intervening cards instead of crossing their bodies, parallel edges from the same source take separate lanes, and non-`Sequence` edges from high-fan-out sources are softly dimmed while inactive and return to full emphasis when you select a related node or hover the edge.
+On the canvas, long forward edges route around intervening cards instead of crossing their bodies, and parallel edges from the same source take separate lanes. `Input` connections are the clearest; `Prompt` connections are thinner and quieter, and `Sequence` connections are quiet and dashed. Connections from reference cards, connections from a card with many of them, and long connections are dimmed. Hover a card, or move the keyboard focus to it, to highlight its connections and lower all others; selecting a card does the same. The hover highlight pauses while you pan, zoom, or drag. When you zoom far out, the weaker connections fade. A small arrowhead at the end of each connection shows its direction; it is hidden when you zoom far out.
+
+The more cards a card feeds, the more its connections are dimmed, and reference cards reach the quietest level sooner. An `Input` connection from a card that feeds only one other card is never dimmed this way, however long it is.
 
 Smart arrangement never changes the finished film: the [shot order](07-creative-studio-workflows.md#shots-and-order) is the same before and after. If arranging only the selected shots would change it, for example because a shot between them is not selected, nothing moves and the canvas shows `Arranging only these shots would change the film order, so nothing moved. Arrange the whole canvas instead.` with an `Arrange canvas` button.
 

@@ -14,6 +14,14 @@ struct CanvasUniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: CanvasUniforms;
 
+const EDGE_DASHED: f32 = 32.0;
+const DASH_LENGTH: f32 = 8.0;
+const DASH_PERIOD: f32 = 14.0;
+const DASH_STEPS_PER_UNIT: f32 = 256.0;
+
+const MIN_EDGE_STRENGTH: f32 = 0.08;
+const ARROW_SPREAD: f32 = 0.45;
+
 fn world_to_screen_px(world_pos: vec2<f32>) -> vec2<f32> {
     return world_pos * uniforms.zoom + uniforms.camera_origin;
 }
@@ -74,12 +82,14 @@ struct EdgeInstance {
 struct EdgeVertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) screen_position: vec2<f32>,
-    @location(1) point0: vec2<f32>,
-    @location(2) point1: vec2<f32>,
-    @location(3) point2: vec2<f32>,
-    @location(4) point3: vec2<f32>,
-    @location(5) color: vec4<f32>,
-    @location(6) width_and_style: vec2<f32>,
+    @location(8) @interpolate(flat, either) dash_start: f32,
+    @location(1) @interpolate(flat, either) point0: vec2<f32>,
+    @location(2) @interpolate(flat, either) point1: vec2<f32>,
+    @location(3) @interpolate(flat, either) point2: vec2<f32>,
+    @location(4) @interpolate(flat, either) point3: vec2<f32>,
+    @location(5) @interpolate(flat, either) color: vec4<f32>,
+    @location(6) @interpolate(flat, either) stroke: vec4<f32>,
+    @location(7) @interpolate(flat, either) arrow_length: f32,
 }
 
 @vertex
@@ -97,28 +107,51 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     let p2 = world_to_screen_px(instance.point2);
     let p3 = world_to_screen_px(instance.point3);
     let stroke_width = instance.width_and_style.x * uniforms.scale_params.x;
-    let raw_style = instance.width_and_style.y;
-    let is_high_fanout = raw_style >= 3.5;
-    let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
-    let style = select(select(raw_style, raw_style - 2.0, is_dynamic), raw_style - 4.0, is_high_fanout);
-    let static_alpha_scale = select(uniforms.edge_dim_params.x, uniforms.edge_dim_params.y, is_high_fanout);
-    let alpha_scale = select(static_alpha_scale, 1.0, is_dynamic);
-    let effective_color = vec4<f32>(instance.color.rgb, instance.color.a * alpha_scale);
-    let pad = stroke_width * 0.5 + 2.5;
+    let dash_steps = floor(instance.width_and_style.y / EDGE_DASHED);
+    let packed_style = instance.width_and_style.y - dash_steps * EDGE_DASHED;
+    let joins_end = packed_style >= 15.5;
+    let start_and_style = select(packed_style, packed_style - 16.0, joins_end);
+    let joins_start = start_and_style >= 7.5;
+    let arrow_and_style = select(start_and_style, start_and_style - 8.0, joins_start);
+    let has_arrow = arrow_and_style >= 3.5;
+    let raw_style = select(arrow_and_style, arrow_and_style - 4.0, has_arrow);
+    let arrow_length = select(0.0, uniforms.edge_dim_params.z, has_arrow);
+    let is_dynamic = raw_style >= 1.5;
+    let style = select(raw_style, raw_style - 2.0, is_dynamic);
+    let strength = instance.color.a;
+    let resting_strength = strength * mix(uniforms.edge_dim_params.y, 1.0, strength) * uniforms.edge_dim_params.x;
+    let resting_color = vec4<f32>(
+        mix(uniforms.background_color.rgb, instance.color.rgb, resting_strength),
+        select(0.0, 1.0, resting_strength >= MIN_EDGE_STRENGTH),
+    );
+    let effective_color = select(resting_color, instance.color, is_dynamic);
+    let pad = max(stroke_width * 0.5, arrow_length) + 2.5;
 
-    let min_xy = min(min(p0, p1), min(p2, p3)) - vec2<f32>(pad, pad);
-    let max_xy = max(max(p0, p1), max(p2, p3)) + vec2<f32>(pad, pad);
+    let first_xy = min(min(p0, p1), min(p2, p3));
+    let last_xy = max(max(p0, p1), max(p2, p3));
+    let extent = last_xy - first_xy;
+    let below_a_pixel = !joins_start && !joins_end && max(extent.x, extent.y) < 1.0;
+    let min_xy = first_xy - vec2<f32>(pad, pad);
+    let max_xy = last_xy + vec2<f32>(pad, pad);
 
     var out: EdgeVertexOut;
+    out.dash_start = (dash_steps - 1.0) / DASH_STEPS_PER_UNIT;
     out.point0 = p0;
     out.point1 = p1;
     out.point2 = p2;
     out.point3 = p3;
     out.color = effective_color;
-    out.width_and_style = vec2<f32>(stroke_width, style);
+    out.stroke = vec4<f32>(
+        stroke_width,
+        style,
+        select(0.0, 1.0, joins_start),
+        select(0.0, 1.0, joins_end),
+    );
+    out.arrow_length = arrow_length;
 
     if stroke_width <= 0.0
         || effective_color.a <= 0.001
+        || below_a_pixel
         || max_xy.x < 0.0
         || max_xy.y < 0.0
         || min_xy.x > uniforms.viewport_size.x
@@ -172,6 +205,25 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     return out;
 }
 
+fn distance_to_arrow(input: EdgeVertexOut) -> f32 {
+    if input.arrow_length <= 0.0 {
+        return 100000.0;
+    }
+    var heading = input.point3 - input.point2;
+    if length(heading) <= 0.001 {
+        heading = input.point3 - input.point0;
+    }
+    if length(heading) <= 0.001 {
+        return 100000.0;
+    }
+    let forward = normalize(heading);
+    let from_tip = input.screen_position - input.point3;
+    let behind = -dot(from_tip, forward);
+    let aside = abs(dot(from_tip, vec2<f32>(-forward.y, forward.x)));
+    let flank = (aside - behind * ARROW_SPREAD) / sqrt(1.0 + ARROW_SPREAD * ARROW_SPREAD);
+    return max(flank, behind - input.arrow_length);
+}
+
 fn distance_to_segment(point: vec2<f32>, start: vec2<f32>, end: vec2<f32>) -> f32 {
     let ab = end - start;
     let denom = dot(ab, ab);
@@ -189,11 +241,39 @@ fn eval_cubic(p0: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p3: vec2<f32>, t: f32
     return p0 * (uu * u) + p1 * (3.0 * uu * t) + p2 * (3.0 * u * tt) + p3 * (tt * t);
 }
 
+fn distance_to_dashes(input: EdgeVertexOut) -> f32 {
+    var nearest = 100000.0;
+    var arc_length = 0.0;
+    var travelled = 0.0;
+    var previous = input.point0;
+    for (var step: u32 = 1u; step <= 12u; step = step + 1u) {
+        let t = f32(step) / 12.0;
+        let current = eval_cubic(input.point0, input.point1, input.point2, input.point3, t);
+        let segment = current - previous;
+        let segment_length = length(segment);
+        let direction = segment / max(segment_length, 0.0001);
+        let from_previous = input.screen_position - previous;
+        let along = clamp(dot(from_previous, direction), 0.0, segment_length);
+        let distance = length(from_previous - direction * along);
+        if distance < nearest {
+            nearest = distance;
+            arc_length = travelled + along;
+        }
+        travelled = travelled + segment_length;
+        previous = current;
+    }
+    let position = (input.dash_start + arc_length / uniforms.zoom) % DASH_PERIOD;
+    let gap = max(0.0, min(position - DASH_LENGTH, DASH_PERIOD - position)) * uniforms.zoom;
+    return length(vec2<f32>(nearest, gap));
+}
+
 @fragment
 fn fs_edge(input: EdgeVertexOut) -> @location(0) vec4<f32> {
     var min_distance = 100000.0;
-    if input.width_and_style.y < 0.5 {
+    if input.stroke.y < 0.5 {
         min_distance = distance_to_segment(input.screen_position, input.point0, input.point3);
+    } else if input.dash_start >= 0.0 {
+        min_distance = distance_to_dashes(input);
     } else {
         var previous = input.point0;
         for (var step: u32 = 1u; step <= 12u; step = step + 1u) {
@@ -203,11 +283,22 @@ fn fs_edge(input: EdgeVertexOut) -> @location(0) vec4<f32> {
             previous = current;
         }
     }
-    let half_width = input.width_and_style.x * 0.5;
+    let half_width = input.stroke.x * 0.5;
     let aa = max(fwidth(min_distance), 0.75);
-    let coverage = 1.0 - smoothstep(half_width - aa * 0.5, half_width + aa * 0.5, min_distance);
+    let outside = min(min_distance - half_width, distance_to_arrow(input));
+    let coverage = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, outside);
     let alpha = coverage * input.color.a;
-    if alpha <= 0.001 {
+    let pixel = input.clip_position.xy;
+    let from_start = pixel - input.point0;
+    let from_end = pixel - input.point3;
+    let cap_radius = half_width + aa;
+    let before_start = input.stroke.z > 0.5
+        && length(from_start) <= cap_radius
+        && dot(from_start, input.point1 - input.point0) < 0.0;
+    let after_end = input.stroke.w > 0.5
+        && length(from_end) <= cap_radius
+        && dot(from_end, input.point3 - input.point2) >= 0.0;
+    if alpha <= 0.001 || before_start || after_end {
         discard;
     }
     return vec4<f32>(input.color.rgb * alpha, alpha);

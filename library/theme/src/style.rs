@@ -100,6 +100,9 @@ static PRECISION: StyleTokens = StyleTokens {
         grid_dot: px(2.),
         edge_width: px(1.5),
         edge_active_width: px(2.),
+        edge_quiet_width: px(1.),
+        edge_quiet_strength: 0.75,
+        edge_dimmed_strength: 0.70,
     },
 };
 
@@ -188,6 +191,9 @@ static TACTILE: StyleTokens = StyleTokens {
         grid_dot: px(2.),
         edge_width: px(2.),
         edge_active_width: px(2.5),
+        edge_quiet_width: px(1.5),
+        edge_quiet_strength: 0.75,
+        edge_dimmed_strength: 0.70,
     },
 };
 
@@ -565,6 +571,9 @@ pub struct CanvasStyleTokens {
     pub grid_dot: Pixels,
     pub edge_width: Pixels,
     pub edge_active_width: Pixels,
+    pub edge_quiet_width: Pixels,
+    pub edge_quiet_strength: f32,
+    pub edge_dimmed_strength: f32,
 }
 
 #[non_exhaustive]

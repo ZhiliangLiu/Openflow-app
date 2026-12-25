@@ -16,11 +16,13 @@ use gpui_kit::px;
 use gpui_kit::quad;
 use gpui_kit::transparent_black;
 use theme::AppTheme;
+use theme::CanvasStyleTokens;
 use theme::Category;
 use theme::Elevation;
 use tracing::trace;
 
 use crate::contracts::EdgeStyle;
+use crate::contracts::GraphEdge;
 use crate::contracts::GridStyle;
 use crate::contracts::Point;
 use crate::contracts::PortRef;
@@ -41,7 +43,14 @@ pub(crate) type FrameBatches = Vec<(Hsla, Vec<Bounds<Pixels>>)>;
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
 pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.50;
-pub(crate) const INACTIVE_EDGE_OPACITY: f32 = 1.0;
+pub(crate) const MIN_EDGE_STRENGTH: f32 = 0.08;
+const WEAK_EDGE_FADED_ZOOM: f32 = 0.20;
+const LONG_EDGE_START: f32 = 900.0;
+const LONG_EDGE_END: f32 = 2700.0;
+const FULL_STRETCH_DIMMING: f32 = 0.25;
+const FULL_WIDTH_CARD_EDGES: f32 = 8.0;
+const ARROW_LENGTH_PX: f32 = 10.0;
+pub(crate) const ARROW_SPREAD: f32 = 0.45;
 pub(crate) const RUN_GLOW_WIDTH_PX: f32 = 8.0;
 pub(crate) const RUN_DOT_DIAMETER_PX: f32 = 4.0;
 pub(crate) const NODE_STRIP_HEIGHT_PX: f32 = 2.0;
@@ -200,6 +209,100 @@ fn add_dot(builder: &mut PathBuilder, center: PixelPoint, outline: &[(f32, f32);
         builder.line_to(point(center.x + px(x), center.y + px(y)));
     }
     builder.close();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EdgeStroke {
+    pub(crate) width: f32,
+    pub(crate) strength: f32,
+}
+
+pub(crate) fn resting_edge_stroke(
+    edge: &GraphEdge,
+    geometry: &EdgeGeometry,
+    tokens: &CanvasStyleTokens,
+) -> EdgeStroke {
+    let (width, strength) = if edge.quiet {
+        (tokens.edge_quiet_width, tokens.edge_quiet_strength)
+    } else {
+        (tokens.edge_width, 1.0)
+    };
+    let length = (geometry.to.x - geometry.from.x).hypot(geometry.to.y - geometry.from.y);
+    let stretch = ((length - LONG_EDGE_START) / (LONG_EDGE_END - LONG_EDGE_START)).clamp(0.0, 1.0);
+    let base_dimming = edge.dimming.clamp(0.0, 1.0);
+    let stretch_share = if edge.quiet {
+        1.0
+    } else {
+        (base_dimming / FULL_STRETCH_DIMMING).min(1.0)
+    };
+    let dimming = base_dimming.max(stretch * stretch_share);
+    EdgeStroke {
+        width: f32::from(width),
+        strength: strength * (1.0 - dimming * (1.0 - tokens.edge_dimmed_strength)),
+    }
+}
+
+pub(crate) fn card_edge_width(resting: f32, active: f32, card_edges: usize) -> f32 {
+    let share = (FULL_WIDTH_CARD_EDGES / card_edges.max(1) as f32).min(1.0);
+    resting + (active - resting) * share
+}
+
+pub(crate) fn focus_dim(focus_active: bool) -> f32 {
+    if focus_active {
+        DIMMED_EDGE_OPACITY
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn weak_edge_fade(zoom: f32) -> f32 {
+    ((zoom - WEAK_EDGE_FADED_ZOOM) / (FAR_ZOOM_SHADOW_THRESHOLD - WEAK_EDGE_FADED_ZOOM))
+        .clamp(0.0, 1.0)
+}
+
+pub(crate) fn visible_edge_strength(strength: f32, focus_dim: f32, weak_fade: f32) -> f32 {
+    strength * (weak_fade + (1.0 - weak_fade) * strength) * focus_dim
+}
+
+pub(crate) fn arrow_length(zoom: f32) -> f32 {
+    if zoom >= FAR_ZOOM_SHADOW_THRESHOLD {
+        ARROW_LENGTH_PX
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn build_arrowheads<'a>(
+    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
+    viewport: Viewport,
+    origin: PixelPoint,
+) -> Option<Path> {
+    let length = arrow_length(viewport.zoom);
+    let mut geometries = geometries.into_iter().peekable();
+    if length <= 0.0 || geometries.peek().is_none() {
+        return None;
+    }
+    let mut builder = batch_fill();
+    for geometry in geometries {
+        let tip = screen_point(geometry.to, viewport, origin);
+        let [left, right] = arrow_base(geometry.to_side, length);
+        builder.move_to(tip);
+        builder.line_to(tip + left);
+        builder.line_to(tip + right);
+        builder.close();
+    }
+    builder.build().ok()
+}
+
+fn arrow_base(to_side: PortSide, length: f32) -> [PixelPoint; 2] {
+    let spread = length * ARROW_SPREAD;
+    let [left, right] = match to_side {
+        PortSide::Left => [(-length, -spread), (-length, spread)],
+        PortSide::Right => [(length, spread), (length, -spread)],
+        PortSide::Top => [(spread, -length), (-spread, -length)],
+        PortSide::Bottom => [(-spread, length), (spread, length)],
+    };
+    [point(px(left.0), px(left.1)), point(px(right.0), px(right.1))]
 }
 
 pub(crate) fn paint_edge(
@@ -642,34 +745,29 @@ pub(crate) fn paint_edge_batch_fast<'a>(
     let half = thickness * 0.5;
     let mut rects = Vec::new();
     for geometry in geometries {
-        let (Some(start), Some(end)) = (geometry.samples.first(), geometry.samples.last()) else {
-            continue;
-        };
-        let p0 = screen_point(*start, viewport, origin);
-        let p1 = screen_point(*end, viewport, origin);
-        let mid_x = (f32::from(p0.x) + f32::from(p1.x)) * 0.5;
-        let x0 = f32::from(p0.x);
-        let y0 = f32::from(p0.y);
-        let x1 = f32::from(p1.x);
-        let y1 = f32::from(p1.y);
-        let h1_left = x0.min(mid_x);
-        let h1_width = (x0 - mid_x).abs().max(thickness);
-        rects.push(Bounds::new(
-            point(px(h1_left), px(y0 - half)),
-            PixelSize::new(px(h1_width), px(thickness)),
-        ));
-        let v_top = y0.min(y1);
-        let v_height = (y0 - y1).abs().max(thickness);
-        rects.push(Bounds::new(
-            point(px(mid_x - half), px(v_top)),
-            PixelSize::new(px(thickness), px(v_height)),
-        ));
-        let h2_left = mid_x.min(x1);
-        let h2_width = (mid_x - x1).abs().max(thickness);
-        rects.push(Bounds::new(
-            point(px(h2_left), px(y1 - half)),
-            PixelSize::new(px(h2_width), px(thickness)),
-        ));
+        for pair in geometry.elbow().windows(2) {
+            let [start, end] = pair else {
+                continue;
+            };
+            let start = screen_point(*start, viewport, origin);
+            let end = screen_point(*end, viewport, origin);
+            let (start_x, start_y) = (f32::from(start.x), f32::from(start.y));
+            let (end_x, end_y) = (f32::from(end.x), f32::from(end.y));
+            let (left, right) = (start_x.min(end_x), start_x.max(end_x));
+            let (top, bottom) = (start_y.min(end_y), start_y.max(end_y));
+            let corner = if right - left >= bottom - top {
+                point(px(left), px(top - half))
+            } else {
+                point(px(left - half), px(top))
+            };
+            rects.push(Bounds::new(
+                corner,
+                PixelSize::new(
+                    px((right - left).max(thickness)),
+                    px((bottom - top).max(thickness)),
+                ),
+            ));
+        }
     }
     if rects.is_empty() {
         return;
@@ -806,22 +904,14 @@ pub(crate) fn paint_node_batches(
 }
 
 pub(crate) fn paint_connection_preview(
-    start: (Point, PortSide, Option<Rect>),
-    end: (Point, PortSide, Option<Rect>),
+    start: (Point, PortSide),
+    end: (Point, PortSide),
     viewport: Viewport,
     origin: PixelPoint,
     theme: &AppTheme,
     window: &mut Window,
 ) -> bool {
-    let geometry = EdgeGeometry::compute_between(
-        EdgeStyle::Bezier,
-        start.0,
-        start.1,
-        end.0,
-        end.1,
-        start.2,
-        end.2,
-    );
+    let geometry = EdgeGeometry::compute(EdgeStyle::Bezier, start.0, start.1, end.0, end.1);
     paint_edge(
         &geometry,
         viewport,
@@ -956,6 +1046,99 @@ mod tests {
             batches,
             vec![(muted, vec![first, third]), (success, vec![second])]
         );
+    }
+
+    fn stroke_of(quiet: bool, dimming: f32, length: f32) -> EdgeStroke {
+        let tokens = theme::ThemeRegistry::with_builtins()
+            .resolve(&theme::ThemePreference::default(), None)
+            .style
+            .canvas;
+        let mut edge = GraphEdge::default();
+        edge.quiet = quiet;
+        edge.dimming = dimming;
+        let geometry = EdgeGeometry::compute(
+            EdgeStyle::Bezier,
+            Point::default(),
+            PortSide::Right,
+            Point::new(length, 0.0),
+            PortSide::Left,
+        );
+        resting_edge_stroke(&edge, &geometry, &tokens)
+    }
+
+    #[test]
+    fn resting_edge_stroke_ranks_edges_and_dims_gradually() {
+        let input = stroke_of(false, 0.0, 200.0);
+        let quiet = stroke_of(true, 0.0, 200.0);
+        assert_eq!(input.strength, 1.0);
+        assert!(quiet.width < input.width);
+        assert!(quiet.strength < input.strength);
+        for quiet in [false, true] {
+            let by_dimming = [0.0, 0.25, 0.5, 0.75, 1.0]
+                .map(|dimming| stroke_of(quiet, dimming, 200.0).strength);
+            assert!(by_dimming.is_sorted_by(|left, right| left > right));
+        }
+        for (quiet, dimming) in [(true, 0.0), (false, 0.1)] {
+            let by_length = [900.0, 1600.0, 2100.0, 2700.0]
+                .map(|length| stroke_of(quiet, dimming, length).strength);
+            assert!(by_length.is_sorted_by(|left, right| left > right));
+        }
+        assert_eq!(
+            stroke_of(false, 1.0, 9000.0).strength,
+            stroke_of(false, 0.25, 2700.0).strength
+        );
+    }
+
+    #[test]
+    fn long_input_edge_of_a_single_consumer_keeps_full_strength() {
+        assert_eq!(stroke_of(false, 0.0, 9000.0).strength, 1.0);
+    }
+
+    #[test]
+    fn card_edges_get_thinner_as_their_number_grows() {
+        assert_eq!(card_edge_width(1.5, 2.0, 1), 2.0);
+        assert_eq!(card_edge_width(1.5, 2.0, 8), 2.0);
+        assert!(card_edge_width(1.5, 2.0, 100) < 1.6);
+        assert!(card_edge_width(1.5, 2.0, 100) > 1.5);
+    }
+
+    #[test]
+    fn arrowheads_open_away_from_the_target_and_hide_at_far_zoom() {
+        for base in arrow_base(PortSide::Left, 10.0) {
+            assert_eq!(base.x, px(-10.0));
+        }
+        for base in arrow_base(PortSide::Right, 10.0) {
+            assert_eq!(base.x, px(10.0));
+        }
+        for base in arrow_base(PortSide::Top, 10.0) {
+            assert_eq!(base.y, px(-10.0));
+        }
+        for base in arrow_base(PortSide::Bottom, 10.0) {
+            assert_eq!(base.y, px(10.0));
+        }
+
+        let geometry = EdgeGeometry::compute(
+            EdgeStyle::Bezier,
+            Point::default(),
+            PortSide::Right,
+            Point::new(300.0, 200.0),
+            PortSide::Left,
+        );
+        let near = Viewport::default();
+        let far = Viewport { zoom: 0.3, ..near };
+        assert!(build_arrowheads([&geometry], near, PixelPoint::default()).is_some());
+        assert!(build_arrowheads([&geometry], far, PixelPoint::default()).is_none());
+    }
+
+    #[test]
+    fn far_zoom_fades_weak_edges_only() {
+        assert_eq!(weak_edge_fade(1.0), 1.0);
+        assert_eq!(weak_edge_fade(0.2), 0.0);
+        assert_eq!(visible_edge_strength(1.0, 1.0, 0.0), 1.0);
+        assert_eq!(visible_edge_strength(0.4, 1.0, 1.0), 0.4);
+        assert!(visible_edge_strength(0.4, 1.0, 0.0) < 0.2);
+        assert_eq!(focus_dim(false), 1.0);
+        assert_eq!(focus_dim(true), DIMMED_EDGE_OPACITY);
     }
 
     #[test]
