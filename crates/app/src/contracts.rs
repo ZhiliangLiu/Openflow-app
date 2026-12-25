@@ -54,8 +54,8 @@ pub use project_model::{
     EntityMediaPlacement, FileTextEdits, GenerationKind, InputBinding, ManifestEdit,
     ManifestField, ManifestValue, MediaFactError, ModelDefaults, ModelSchema, ModelTask,
     NodeKey, NodeState, ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget,
-    RunLayers, SkipReason, SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow,
-    SymbolScope, Target, TextEdit, Usage,
+    RunLayers, STYLE_DEFAULT_MAX_CHARS, SkipReason, SkippedNode, SlotSource, SymbolCategory,
+    SymbolId, SymbolRow, SymbolScope, Target, TextEdit, Usage,
     code_actions, complete, compile_prompt_for_preview, definition, escape_xml_attribute,
     escape_xml_text, hover, rename_entity_variant_media,
 };

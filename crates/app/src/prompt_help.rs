@@ -9,10 +9,11 @@ use agent::{
     ToolStatus, UserMessage, WorkspaceId,
 };
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, EntityKind, GenerationKind, GenerationParams,
-    InputRole, MAX_PROMPT_CHARACTERS, MediaType, ModelTask, NodeKey, PromptPart, ResolvedMedia,
-    SelectorValue, SlotSource, StoryboardRow, SymbolCategory, SymbolId, SymbolRow, Target,
-    escape_xml_attribute, escape_xml_text, parse_generation_node, parse_target, resolve,
+    CompilePlan, CompileResult, CreativeLintFinding, Diagnostic, DiagnosticCode, EntityKind,
+    GenerationKind, GenerationParams, InputRole, MAX_PROMPT_CHARACTERS, MediaType, ModelTask,
+    NodeKey, PromptLintOptions, PromptPart, ResolvedMedia, STYLE_DEFAULT_MAX_CHARS, SelectorValue,
+    SlotSource, StoryboardRow, SymbolCategory, SymbolId, SymbolRow, Target, escape_xml_attribute,
+    escape_xml_text, lint_prompt_with_scripts, parse_generation_node, parse_target, resolve,
     resolve_in_scope, scan_references, selector_text, storyboard_clip_rows,
 };
 use providers::{ModelParameterSchema, PromptSlotSyntax};
@@ -21,6 +22,7 @@ use types::CancellationToken;
 use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
 
 use crate::adapters::attachment_store::WorkspaceAttachmentStore;
+use crate::adapters::creative_lint_tool::project_scripts;
 use crate::adapters::run_admission::AgentManager;
 use crate::agent_queries::{
     CHEAT_SHEET, agent_cards, annotate_media_cards, diagnostic_message, project_overview_value,
@@ -113,6 +115,17 @@ pub(crate) struct PromptHelpRunContext {
 pub(crate) struct PromptValidation {
     pub(crate) blocking: Vec<PromptProposalDiagnostic>,
     pub(crate) warnings: Vec<PromptProposalDiagnostic>,
+}
+
+impl PromptValidation {
+    fn push(&mut self, diagnostic: PromptProposalDiagnostic) {
+        let diagnostics = if diagnostic.severity() == "error" {
+            &mut self.blocking
+        } else {
+            &mut self.warnings
+        };
+        push_unique_diagnostic(diagnostics, diagnostic);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -725,11 +738,20 @@ fn render_storyboard_item(row: &StoryboardRow) -> String {
 }
 
 fn render_style_item(style: &StyleSection) -> String {
+    let has_style_image = style.media.as_deref().and_then(image_mime_type).is_some();
+    let long_default = style
+        .description
+        .as_deref()
+        .is_some_and(|description| description.chars().count() > STYLE_DEFAULT_MAX_CHARS);
     let mut item = format!(
-        "<style_description address=\"{}\" name=\"{}\">",
+        "<style_description address=\"{}\" name=\"{}\" has_style_image=\"{has_style_image}\"",
         escape_attr(&style.address),
         escape_attr(&style.name)
     );
+    if long_default {
+        item.push_str(" long_default=\"true\"");
+    }
+    item.push('>');
     if !style.aliases.is_empty() {
         item.push_str(&format!(
             "<aliases>{}</aliases>",
@@ -737,9 +759,16 @@ fn render_style_item(style: &StyleSection) -> String {
         ));
     }
     if let Some(description) = &style.description {
+        let mut preview = description
+            .chars()
+            .take(STYLE_DEFAULT_MAX_CHARS)
+            .collect::<String>();
+        if long_default {
+            preview.push_str("...");
+        }
         item.push_str(&format!(
             "<description>{}</description>",
-            escape_text(description)
+            escape_text(&preview)
         ));
     }
     if let Some(media) = &style.media {
@@ -3540,6 +3569,159 @@ fn check_prompt_rules(
     diagnostics
 }
 
+fn direct_character_name_diagnostic(
+    written: &str,
+    range: Option<Range<usize>>,
+) -> PromptProposalDiagnostic {
+    prompt_rule_diagnostic(
+        DiagnosticCode::PROMPT_CHARACTER_NAME.as_str(),
+        "error",
+        format!(
+            "`{written}` puts a character name in the prompt outside dialogue. Replace it with the character's @{{id#image}} reference and a visual role, such as \"the man in the grey coat\"; if the character has no entity, write only the visual role."
+        ),
+        "an @{id#image} reference with a visual role",
+        range,
+    )
+}
+
+fn compile_diagnostic(
+    diagnostic: &Diagnostic,
+    prompt: &str,
+    blocks_character_names: bool,
+) -> PromptProposalDiagnostic {
+    if diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME {
+        return proposal_diagnostic_from(diagnostic);
+    }
+    let range = (!diagnostic.range().is_empty()).then(|| diagnostic.range().clone());
+    let name = diagnostic.value().unwrap_or_default();
+    match diagnostic.field() {
+        Some(address) => {
+            let file = diagnostic
+                .related()
+                .first()
+                .and_then(|location| location.path())
+                .map(|path| format!(" in `{path}`"))
+                .unwrap_or_default();
+            PromptProposalDiagnostic::new(
+                diagnostic.code().as_str(),
+                "warning",
+                format!(
+                    "The character name `{name}` comes from entity `{address}`{file}, not from the proposed prompt. Do not rewrite the prompt for it; tell the user to replace the name in that entity file with a visual description."
+                ),
+                Some(address.to_owned()),
+                diagnostic.expected().map(str::to_owned),
+                range,
+            )
+        }
+        None if blocks_character_names => {
+            let written = range
+                .clone()
+                .and_then(|range| prompt.get(range))
+                .unwrap_or(name);
+            direct_character_name_diagnostic(written, range)
+        }
+        None => proposal_diagnostic_from(diagnostic),
+    }
+}
+
+fn lint_finding_range(prompt: &str, finding: &CreativeLintFinding) -> Option<Range<usize>> {
+    let subject = finding.subject.as_deref()?;
+    let prose = unquoted_prose(prompt);
+    let is_word = |character: Option<char>| {
+        character.is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+    };
+    let is_whole = |range: &Range<usize>| {
+        let before = prose.get(..range.start).unwrap_or_default();
+        let after = prose.get(range.end..).unwrap_or_default();
+        !(is_word(subject.chars().next()) && is_word(before.chars().next_back()))
+            && !(is_word(subject.chars().next_back()) && is_word(after.chars().next()))
+    };
+    let whole = 0..prompt.len();
+    let name_references = scan_references(prompt, std::slice::from_ref(&whole))
+        .filter(|reference| {
+            reference.text() == subject
+                && parse_target(reference.text())
+                    .is_ok_and(|target| target.selector() == Some(SelectorValue::Name))
+        })
+        .map(|reference| reference.span());
+    prose
+        .match_indices(subject)
+        .map(|(start, found)| start..start + found.len())
+        .filter(is_whole)
+        .chain(name_references)
+        .find(|range| {
+            let before = prompt.get(..range.start).unwrap_or_default();
+            before.matches('\n').count() + 1 == finding.line
+        })
+}
+
+fn push_lint_finding(
+    validation: &mut PromptValidation,
+    prompt: &str,
+    finding: &CreativeLintFinding,
+) {
+    let range = lint_finding_range(prompt, finding);
+    if finding.code != DiagnosticCode::PROMPT_CHARACTER_NAME.as_str() {
+        validation.push(PromptProposalDiagnostic::new(
+            finding.code.as_str(),
+            finding.severity.as_str(),
+            finding.message.as_str(),
+            Some("prompt".to_owned()),
+            None,
+            range,
+        ));
+        return;
+    }
+    let subject = finding.subject.as_deref().unwrap_or_default();
+    let (reported, diagnostic) = match range {
+        Some(range) => (
+            &validation.blocking,
+            direct_character_name_diagnostic(subject, Some(range)),
+        ),
+        None => (
+            &validation.warnings,
+            PromptProposalDiagnostic::new(
+                finding.code.as_str(),
+                "warning",
+                finding.message.as_str(),
+                None,
+                None,
+                None,
+            ),
+        ),
+    };
+    let quoted = format!("`{subject}`");
+    let is_reported = reported.iter().any(|existing| {
+        existing.code() == finding.code && existing.message().contains(&quoted)
+    });
+    if !is_reported {
+        validation.push(diagnostic);
+    }
+}
+
+fn lint_proposed_prompt(
+    validation: &mut PromptValidation,
+    prompt: &str,
+    kind: GenerationKind,
+    snapshot: &project_model::SemanticSnapshot,
+) {
+    let scripts = project_scripts(snapshot)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>();
+    let tag = kind.tag_name();
+    let source = format!("<{tag}><prompt>{}</prompt></{tag}>", escape_text(prompt));
+    let report = lint_prompt_with_scripts(
+        &source,
+        Some(snapshot),
+        &scripts,
+        &PromptLintOptions::default(),
+    );
+    for finding in &report.findings {
+        push_lint_finding(validation, prompt, finding);
+    }
+}
+
 pub(crate) async fn validate_proposed_prompt(
     handle: &AppHandle,
     session: &SessionHandle,
@@ -3629,24 +3811,24 @@ pub(crate) async fn validate_proposed_prompt(
         }
     }
     let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
+    let row = prompt_help_row(snapshot.core(), node);
+    let rules = row.and_then(|row| collect_prompt_rules(&snapshot, row, schema.as_ref()));
     let compile_result = handle
         .preview_compilation_for_prompt_inner(node_key, prompt.to_owned(), CancellationToken::new())
         .await;
-    let mut warnings = Vec::new();
+    let mut validation = PromptValidation {
+        blocking,
+        warnings: Vec::new(),
+    };
     let mut compiled = None;
     match compile_result {
         Ok(CompileResult::Invalid(diagnostics)) => {
-            for diagnostic in diagnostics {
-                let converted = proposal_diagnostic_from(&diagnostic);
-                if diagnostic.severity() == project_model::Severity::Error {
-                    push_unique_diagnostic(&mut blocking, converted);
-                } else {
-                    push_unique_diagnostic(&mut warnings, converted);
-                }
+            for diagnostic in &diagnostics {
+                validation.push(compile_diagnostic(diagnostic, prompt, rules.is_some()));
             }
         }
         Ok(CompileResult::Pending(requests)) => {
-            warnings.push(PromptProposalDiagnostic::new(
+            validation.push(PromptProposalDiagnostic::new(
                 "project_model.media_facts_pending",
                 "warning",
                 format!("media facts are pending for {} input(s)", requests.len()),
@@ -3657,12 +3839,7 @@ pub(crate) async fn validate_proposed_prompt(
         }
         Ok(CompileResult::Ready(plan)) => {
             for diagnostic in plan.diagnostics() {
-                let converted = proposal_diagnostic_from(diagnostic);
-                if diagnostic.severity() == project_model::Severity::Error {
-                    push_unique_diagnostic(&mut blocking, converted);
-                } else {
-                    push_unique_diagnostic(&mut warnings, converted);
-                }
+                validation.push(compile_diagnostic(diagnostic, prompt, rules.is_some()));
             }
             if schema.is_some() {
                 compiled = Some(CompiledPromptFacts::from_plan(&plan));
@@ -3670,7 +3847,7 @@ pub(crate) async fn validate_proposed_prompt(
         }
         Ok(_) => {}
         Err(error) if error.code().as_str() == "app.cancelled" => return Err(error),
-        Err(error) => warnings.push(PromptProposalDiagnostic::new(
+        Err(error) => validation.push(PromptProposalDiagnostic::new(
             error.code().as_str(),
             "warning",
             "prompt compilation preview is unavailable",
@@ -3679,18 +3856,15 @@ pub(crate) async fn validate_proposed_prompt(
             None,
         )),
     }
-    if let Some(rules) = prompt_help_row(snapshot.core(), node)
-        .and_then(|row| collect_prompt_rules(&snapshot, row, schema.as_ref()))
-    {
-        for diagnostic in check_prompt_rules(prompt, &rules, compiled.as_ref()) {
-            if diagnostic.severity() == "error" {
-                push_unique_diagnostic(&mut blocking, diagnostic);
-            } else {
-                push_unique_diagnostic(&mut warnings, diagnostic);
-            }
+    if let Some(rules) = &rules {
+        for diagnostic in check_prompt_rules(prompt, rules, compiled.as_ref()) {
+            validation.push(diagnostic);
+        }
+        if let Some(kind) = row.and_then(SymbolRow::generation_kind) {
+            lint_proposed_prompt(&mut validation, prompt, kind, snapshot.core());
         }
     }
-    Ok(PromptValidation { blocking, warnings })
+    Ok(validation)
 }
 
 fn ensure_prompt_help_node(
@@ -4458,7 +4632,9 @@ mod tests {
         assert!(!text.contains("TEMPLATE_BODY"));
         assert!(text.contains("<creative_defaults aspect_ratio=\"16:9\" resolution=\"1080p\" fps=\"24\" language=\"zh-CN\"/>"));
         assert!(text.contains("<style_entity address=\"ink\" name=\"水墨\"/>"));
-        assert!(text.contains("<style_description address=\"ink\" name=\"水墨\">"));
+        assert!(text.contains(
+            "<style_description address=\"ink\" name=\"水墨\" has_style_image=\"true\">"
+        ));
         assert!(text.contains("<description>淡墨渲染，留白</description>"));
         assert!(text.contains("<parameter key=\"aspect-ratio\" type=\"text\"/>"));
         assert!(text.contains("<mention type=\"canvas\" label=\"frame\" data_type=\"IMAGE\"/>"));
@@ -4473,6 +4649,23 @@ mod tests {
     }
 
     #[test]
+    fn long_style_defaults_are_previewed_and_missing_style_images_are_marked() {
+        let mut style = pack_input().style_entities.remove(0);
+        style.media = None;
+        style.image_id = None;
+        let limit = "墨".repeat(STYLE_DEFAULT_MAX_CHARS);
+        style.description = Some(limit.clone());
+        let item = render_style_item(&style);
+        assert!(item.contains("has_style_image=\"false\">"));
+        assert!(item.contains(&format!("<description>{limit}</description>")));
+
+        style.description = Some(format!("{limit}渲染"));
+        let item = render_style_item(&style);
+        assert!(item.contains("has_style_image=\"false\" long_default=\"true\">"));
+        assert!(item.contains(&format!("<description>{limit}...</description>")));
+    }
+
+    #[test]
     fn overflow_drops_low_priority_sections_before_descriptions_and_preview() {
         let mut input = pack_input();
         input.current_prompt = "PROTECTED_PROMPT".to_owned();
@@ -4482,7 +4675,7 @@ mod tests {
         input.references[0].description = Some("r".repeat(15_000));
         input.references[0].default_description = Some("d".repeat(15_000));
         input.templates[0].body = "t".repeat(15_000);
-        input.style_entities[0].description = Some("s".repeat(15_000));
+        input.style_entities[0].aliases = vec!["s".repeat(15_000)];
         input.schema_details = vec![format!("<parameter key=\"{}\"/>", "x".repeat(15_000))];
         input.mentions = vec![format!("<mention label=\"{}\"/>", "m".repeat(15_000))];
         input.decision_excerpts = vec![format!(
@@ -4520,7 +4713,7 @@ mod tests {
         input.references[0].description = Some("r".repeat(25_000));
         input.references[0].default_description = Some("d".repeat(25_000));
         input.templates[0].body = "t".repeat(25_000);
-        input.style_entities[0].description = Some("s".repeat(25_000));
+        input.style_entities[0].aliases = vec!["s".repeat(25_000)];
         input.schema_details = vec![format!("<parameter key=\"{}\"/>", "x".repeat(25_000))];
         input.mentions = vec![format!("<mention label=\"{}\"/>", "m".repeat(25_000))];
         input.decision_excerpts = vec![format!(
@@ -5472,6 +5665,110 @@ mod tests {
                 "{task}: {prompt}"
             );
         }
+    }
+
+    fn empty_validation() -> PromptValidation {
+        PromptValidation {
+            blocking: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn name_diagnostic(range: Range<usize>) -> Diagnostic {
+        Diagnostic::new(
+            DiagnosticCode::PROMPT_CHARACTER_NAME,
+            project_model::Severity::Warning,
+            range,
+            "rev-1",
+        )
+        .with_value("林霄")
+    }
+
+    fn lint_finding(code: &str, line: usize, subject: &str, message: &str) -> CreativeLintFinding {
+        let mut finding = CreativeLintFinding::default();
+        finding.code = code.to_owned();
+        finding.line = line;
+        finding.subject = Some(subject.to_owned());
+        finding.message = message.to_owned();
+        finding
+    }
+
+    #[test]
+    fn character_names_written_in_the_prompt_block_the_proposal() {
+        let code = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
+        let prompt = "雨夜，林霄推门。\n林霄回头。";
+        let start = prompt.find("林霄").expect("name");
+        let range = start..start + "林霄".len();
+        let mut validation = empty_validation();
+        validation.push(compile_diagnostic(&name_diagnostic(range.clone()), prompt, true));
+        push_lint_finding(&mut validation, prompt, &lint_finding(code, 1, "林霄", "name"));
+        push_lint_finding(&mut validation, prompt, &lint_finding(code, 2, "林霄", "name"));
+        assert!(validation.warnings.is_empty());
+        assert_eq!(validation.blocking.len(), 1);
+        let diagnostic = &validation.blocking[0];
+        assert_eq!(diagnostic.code(), code);
+        assert_eq!(diagnostic.severity(), "error");
+        assert_eq!(diagnostic.range(), Some(&range));
+        assert!(diagnostic.message().contains("`林霄`"));
+        assert!(diagnostic.message().contains("@{id#image}"));
+
+        let reference = "@{linxiao#name} opens the door.";
+        let mut validation = empty_validation();
+        push_lint_finding(
+            &mut validation,
+            reference,
+            &lint_finding(code, 1, "@{linxiao#name}", "name"),
+        );
+        assert_eq!(validation.blocking.len(), 1);
+        assert_eq!(validation.blocking[0].range(), Some(&(0..15)));
+
+        let title_card = compile_diagnostic(&name_diagnostic(range), prompt, false);
+        assert_eq!(title_card.severity(), "warning");
+    }
+
+    #[test]
+    fn character_names_from_an_entity_only_warn_and_name_the_source_file() {
+        let code = DiagnosticCode::PROMPT_CHARACTER_NAME.as_str();
+        let prompt = "@{pier}，她说：“林霄。”";
+        let mut validation = empty_validation();
+        let diagnostic = name_diagnostic(0..7).with_field("pier/default").with_related(
+            project_model::RelatedLocation::in_file("entities/pier.xml", 0..6, "rev-1"),
+        );
+        validation.push(compile_diagnostic(&diagnostic, prompt, true));
+        push_lint_finding(&mut validation, prompt, &lint_finding(code, 1, "林霄", "name"));
+        push_lint_finding(
+            &mut validation,
+            prompt,
+            &lint_finding(code, 1, "老吴", "`老吴` in entities/pier.xml"),
+        );
+        assert!(validation.blocking.is_empty());
+        assert_eq!(validation.warnings.len(), 2);
+        assert_eq!(validation.warnings[0].field(), Some("pier/default"));
+        assert!(validation.warnings[0].message().contains("`pier/default`"));
+        assert!(validation.warnings[0].message().contains("`entities/pier.xml`"));
+        assert_eq!(validation.warnings[1].message(), "`老吴` in entities/pier.xml");
+        assert_eq!(validation.warnings[1].severity(), "warning");
+    }
+
+    #[test]
+    fn linted_proposals_block_errors_and_keep_trigger_words_as_warnings() {
+        let snapshot = project_model::update_snapshot(None, project_model::SemanticUpdate::new());
+        let mut validation = empty_validation();
+        lint_proposed_prompt(
+            &mut validation,
+            "雨夜，灯光 & 光晕。\n同上，她抬头。",
+            GenerationKind::Video,
+            &snapshot,
+        );
+        let codes = |diagnostics: &[PromptProposalDiagnostic]| {
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(&validation.blocking), ["prompt.cross_clip_reference"]);
+        assert_eq!(codes(&validation.warnings), ["prompt.trigger_word"]);
+        assert!(validation.blocking[0].range().is_some());
     }
 
     #[test]

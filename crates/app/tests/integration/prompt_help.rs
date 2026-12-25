@@ -1715,3 +1715,64 @@ async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
     }
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn propose_prompt_blocks_written_character_names_and_only_warns_about_entity_names() {
+    let temp = tempfile::tempdir().expect("temp");
+    let cases = [
+        ("call-written", "林霄 stands in the rain.", "invalid"),
+        ("call-entity", "@{pier} in rain", "valid"),
+        ("call-dialogue", "A man says, “林霄。”", "valid"),
+    ];
+    let mut responses = cases
+        .iter()
+        .map(|(id, prompt, _)| {
+            sse_tool_call_response(id, "propose_prompt", json!({"prompt": prompt}))
+        })
+        .collect::<Vec<_>>();
+    responses.push(sse_text_response("done"));
+    let server = FakeProviderServer::start(responses);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    prepare_project(&handle, &temp).await;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/pier.xml").expect("entity path"),
+            "<entity id=\"pier\" kind=\"location\" name=\"码头\">\n  <variant id=\"default\" name=\"默认\">\n    <desc>林霄常来的旧木板栈桥。</desc>\n  </variant>\n</entity>\n",
+            None,
+        )
+        .await
+        .expect("write location");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let session = run_refine_turn(&handle, &selection, "shot").await;
+    let results = proposal_results(&handle, &session).await;
+    for (id, _, expected) in cases {
+        let (status, codes) = results.get(id).expect("proposal result");
+        assert_eq!(status, expected, "{id}: {codes:?}");
+    }
+    assert_eq!(
+        results["call-written"].1,
+        ["project_model.prompt.character_name"]
+    );
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("session snapshot");
+    let entity_result = snapshot
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            app::MessagePart::Tool { call, .. } if call.id == "call-entity" => {
+                call.result.clone()
+            }
+            _ => None,
+        })
+        .expect("entity proposal result");
+    assert!(entity_result.contains("project_model.prompt.character_name"));
+    assert!(entity_result.contains("entities/pier.xml"));
+    app.shutdown().await.expect("shutdown");
+}
