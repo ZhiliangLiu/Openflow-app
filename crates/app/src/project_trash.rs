@@ -467,6 +467,12 @@ impl TrashEntry {
         entry
     }
 
+    pub(crate) fn with_symbol(&self, symbol: impl Into<String>) -> Self {
+        let mut entry = self.clone();
+        entry.symbol = Some(symbol.into());
+        entry
+    }
+
     pub(crate) fn with_removed_at(&self, removed_at: DateTime<Utc>) -> Self {
         let mut entry = self.clone();
         entry.removed_at = removed_at;

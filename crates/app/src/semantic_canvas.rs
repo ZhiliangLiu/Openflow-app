@@ -15,6 +15,7 @@ use providers::{ExclusiveRolePair, InputRoleSpec, ReferenceRole};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
+use crate::adoption_binding::{AdoptedNodeBinding, read_adoption_binding_revision};
 use crate::perf::micros;
 use crate::project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
@@ -1818,6 +1819,23 @@ impl AppHandle {
             let (_, revision) = content.into_parts();
             let mut patches = vec![ProjectPatch::delete(file_path, revision)];
             if generation_node {
+                let result_path = result_path_for_key(&symbol)?;
+                match workspace.read(&result_path, &cancel).await {
+                    Ok(content) => {
+                        let (_, result_revision) = content.into_parts();
+                        patches.push(ProjectPatch::delete(result_path, result_revision));
+                    }
+                    Err(WorkspaceError::NotFound) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                if let Some(binding_revision) =
+                    read_adoption_binding_revision(&workspace, &symbol, &cancel).await?
+                {
+                    patches.push(ProjectPatch::delete(
+                        AdoptedNodeBinding::path_for_key(&symbol)?,
+                        binding_revision,
+                    ));
+                }
                 let card_id = NodeId::parse(symbol.id().as_str()).map_err(AppError::from)?;
                 let canvases = scan_project_canvases(&workspace, &cancel).await?;
                 for (canvas_path, canvas_revision, document) in canvases {
@@ -1958,9 +1976,23 @@ impl AppHandle {
                 }
                 removals.push(ViewPatch::RemoveNode { node: id.clone() });
             }
+            let mut binding_deletions = Vec::new();
+            for key in &keys {
+                if let Some(binding_revision) =
+                    read_adoption_binding_revision(&workspace, key, &cancel).await?
+                {
+                    binding_deletions.push((
+                        AdoptedNodeBinding::path_for_key(key)?,
+                        binding_revision,
+                    ));
+                }
+            }
             let staging =
                 stage_paths_trash(&workspace, &paths, TrashReason::Manual, &cancel).await?;
             let mut patches = staging.patches.clone();
+            for (binding_path, binding_revision) in binding_deletions {
+                patches.push(ProjectPatch::delete(binding_path, binding_revision));
+            }
             if !removals.is_empty() {
                 let (canvas_bytes, _) =
                     encode_canvas_patches(&document, &removals, &snapshot, &scope)?;
