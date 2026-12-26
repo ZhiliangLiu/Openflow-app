@@ -371,8 +371,15 @@ struct TestProvider {
     cancel_result: Mutex<Result<MediaCancel, ProviderError>>,
     price_calls: AtomicUsize,
     price_switch_after: AtomicUsize,
+    price_gate: Mutex<Option<PriceGate>>,
     submits: Mutex<Vec<Vec<String>>>,
     project_directory: Mutex<Option<PathBuf>>,
+}
+
+#[derive(Clone)]
+struct PriceGate {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
 }
 
 enum GenerateAction {
@@ -386,7 +393,11 @@ enum GenerateAction {
 
 impl TestProvider {
     fn new() -> Self {
-        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1");
+        Self::with_id("studio")
+    }
+
+    fn with_id(provider_id: &str) -> Self {
+        let mut descriptor = ProviderDescriptor::new(provider_id, "Studio", "1");
         descriptor.models.push(ProviderModel::new(
             "image-preview",
             "Image",
@@ -402,6 +413,11 @@ impl TestProvider {
             "Night Shift",
             ProviderModelType::Video,
         ));
+        descriptor.models.push(ProviderModel::new(
+            "gemini-omni",
+            "Omni",
+            ProviderModelType::Video,
+        ));
         Self {
             descriptor,
             actions: Mutex::new(Vec::new()),
@@ -415,6 +431,7 @@ impl TestProvider {
             cancel_result: Mutex::new(Ok(MediaCancel::NotCancellable)),
             price_calls: AtomicUsize::new(0),
             price_switch_after: AtomicUsize::new(usize::MAX),
+            price_gate: Mutex::new(None),
             submits: Mutex::new(Vec::new()),
             project_directory: Mutex::new(None),
         }
@@ -443,6 +460,18 @@ impl TestProvider {
 
     fn switch_price_after(&self, calls: usize) {
         self.price_switch_after.store(calls, Ordering::SeqCst);
+    }
+
+    fn hold_price(&self) -> PriceGate {
+        let gate = PriceGate {
+            entered: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        };
+        *self
+            .price_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(gate.clone());
+        gate
     }
 
     fn push_accepted(&self, marker: &str, remote_id: &str) {
@@ -563,9 +592,10 @@ impl MediaProviderPlugin for TestProvider {
     }
 
     fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        let provider_id = self.descriptor.id.as_str();
         match model_id {
             "image-preview" => Some(
-                ModelParameterSchema::new("studio", "image-preview", "fake", MediaType::Image)
+                ModelParameterSchema::new(provider_id, "image-preview", "fake", MediaType::Image)
                     .with_parameter(
                         ParameterSpec::new(
                             "aspect-ratio",
@@ -594,17 +624,22 @@ impl MediaProviderPlugin for TestProvider {
                     .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
             ),
             "video-preview" => Some(
-                ModelParameterSchema::new("studio", "video-preview", "fake", MediaType::Video)
+                ModelParameterSchema::new(provider_id, "video-preview", "fake", MediaType::Video)
                     .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
             ),
             "night-shift" => Some(
-                ModelParameterSchema::new("studio", "night-shift", "fake", MediaType::Video)
+                ModelParameterSchema::new(provider_id, "night-shift", "fake", MediaType::Video)
+                    .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4))
                     .with_prompt_policy(PromptPolicy::new(
                         VideoPromptFormat::MinimaxH3,
                         PromptLanguage::English,
                         ReferenceExpansion::EnglishAnchor,
                         ServerRewrite::None,
                     )),
+            ),
+            "gemini-omni" => Some(
+                ModelParameterSchema::new(provider_id, "gemini-omni", "fake", MediaType::Video)
+                    .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
             ),
             _ => None,
         }
@@ -664,10 +699,16 @@ impl MediaProviderPlugin for TestProvider {
                 std::future::pending::<Result<MediaPoll, ProviderError>>().await
             });
         }
-        Box::pin(async {
+        let media_type = self
+            .requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .last()
+            .map_or(MediaType::Image, |request| request.media_type());
+        Box::pin(async move {
             Ok(MediaPoll::Complete(generated(
-                MediaType::Image,
-                vec![b"resumed-image".to_vec()],
+                media_type,
+                vec![b"resumed-media".to_vec()],
             )))
         })
     }
@@ -700,7 +741,18 @@ impl MediaProviderPlugin for TestProvider {
         let mut price = ProviderPrice::default();
         price.total_amount = Some(total);
         price.price = format!("{total} credits");
-        Box::pin(async move { Ok(Some(price)) })
+        let gate = self
+            .price_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+            Ok(Some(price))
+        })
     }
 
     fn balance(
@@ -1502,6 +1554,7 @@ fn night_node(id: &str, attributes: &str, prompt: &str) -> String {
 }
 
 struct TranslationProject {
+    translator: Value,
     app: App,
     handle: AppHandle,
     provider: Arc<TestProvider>,
@@ -1512,16 +1565,21 @@ async fn start_translation_project(
     temp: &tempfile::TempDir,
     server: &FakeProviderServer,
 ) -> TranslationProject {
-    let provider = Arc::new(TestProvider::new());
+    start_translation_project_on(temp, server, "studio").await
+}
+
+async fn start_translation_project_on(
+    temp: &tempfile::TempDir,
+    server: &FakeProviderServer,
+    provider_id: &str,
+) -> TranslationProject {
+    let provider = Arc::new(TestProvider::with_id(provider_id));
     let ports = semantic_ports(Arc::new(TestFacts::new()), provider.clone());
     let (app, handle) = start_with_ports(temp, ports).await;
     let selection = configure_test_provider(&handle, &server.base_url).await;
-    set_prompt_translation(
-        &handle,
-        serde_json::to_value(app::PromptTranslator::from_selection(&selection))
-            .expect("translator setting"),
-    )
-    .await;
+    let translator = serde_json::to_value(app::PromptTranslator::from_selection(&selection))
+        .expect("translator setting");
+    set_prompt_translation(&handle, translator.clone()).await;
     let (_, directory) = create_semantic_project(&handle, temp, "translated").await;
     write_text(
         &handle,
@@ -1532,7 +1590,8 @@ async fn start_translation_project(
     write_text(
         &handle,
         "canvases/main/nodes/night.xml",
-        &night_node("night", " checks=\"1\"", NIGHT_PROMPT),
+        &night_node("night", " checks=\"1\"", NIGHT_PROMPT)
+            .replace("provider=\"studio\"", &format!("provider=\"{provider_id}\"")),
     )
     .await;
     handle
@@ -1542,6 +1601,7 @@ async fn start_translation_project(
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_NIGHT", b"night-bytes");
     TranslationProject {
+        translator,
         app,
         handle,
         provider,
@@ -1885,6 +1945,361 @@ async fn cancelling_during_translation_submits_no_video() {
     drop(release);
     assert_eq!(project.provider.generate_calls(), 0);
     assert!(semantic_task_records(&project.directory).is_empty());
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn editing_the_node_during_translation_submits_no_video() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (release, held) = std::sync::mpsc::channel();
+    let server =
+        FakeProviderServer::start(vec![translation_reply(NIGHT_REPLY).held_until(held)]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let edit = async {
+        wait_for_text_request(&server).await;
+        edit_file(
+            &handle,
+            "canvases/main/nodes/night.xml",
+            &night_node("night", " checks=\"1\"", &NIGHT_PROMPT.replace("雨声", "风声")),
+        )
+        .await;
+        release.send(()).expect("release reply");
+    };
+    let (summary, ()) = tokio::join!(run_nodes(&handle, &["night"]), edit);
+    let outcome = outcome_of(&summary, "night");
+    assert_eq!(outcome.disposition(), RunDisposition::Failed);
+    assert_eq!(outcome.diagnostics()[0].code().as_str(), "stale_plan");
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn turning_translation_on_after_the_quote_stops_the_run() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(Vec::new());
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    set_prompt_translation(&handle, Value::Null).await;
+    let quote = plan(&handle, vec![node_key("night")]).await.expect("plan");
+    set_prompt_translation(&handle, project.translator.clone()).await;
+    let error = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect_err("translation was turned on");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert!(server.recorded_requests().is_empty());
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn changing_the_translator_while_a_quote_is_built_returns_no_quote() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(Vec::new());
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let gate = project.provider.hold_price();
+    let toggle = async {
+        gate.entered.notified().await;
+        set_prompt_translation(&handle, Value::Null).await;
+        gate.release.notify_one();
+    };
+    let (quote, ()) = tokio::join!(plan(&handle, vec![node_key("night")]), toggle);
+    let error = quote.expect_err("the translator changed");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_malformed_translator_setting_still_reports_the_language_in_preview() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(Vec::new());
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    for (setting, is_reported) in [
+        (project.translator.clone(), false),
+        (serde_json::json!("local-test"), true),
+        (Value::Null, true),
+    ] {
+        set_prompt_translation(&handle, setting.clone()).await;
+        let preview = handle
+            .preview_compilation(node_key("night"))
+            .expect("preview handle")
+            .result()
+            .await
+            .expect("preview");
+        let app::CompileResult::Ready(preview) = preview else {
+            panic!("the preview should be ready");
+        };
+        assert_eq!(
+            preview
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code().as_str() == "project_model.prompt.language"),
+            is_reported,
+            "{setting}"
+        );
+    }
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_pending_layer_translates_only_after_its_upstream_image_is_adopted() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![translation_reply("⟦1⟧ A rainy night.⟦2⟧")]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let prompt = "subject_definitions: NODE_CHASE @{still}\n\nsummary: 雨夜。\n\nretention_analysis: N/A\n\ndetailed_description: N/A\n\noverall_soundscape: N/A\n\nnon_diegetic_music: N/A";
+    write_text(
+        &handle,
+        "canvases/main/nodes/still.xml",
+        "<image-gen id=\"still\" name=\"still\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>NODE_STILL</prompt>\n</image-gen>\n",
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/chase.xml",
+        &night_node("chase", " checks=\"1\"", prompt),
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    project.provider.push_complete("NODE_STILL", b"still-bytes");
+    project.provider.push_complete("NODE_CHASE", b"chase-bytes");
+    let quote = plan(&handle, vec![node_key("chase")]).await.expect("plan");
+    assert_eq!(
+        quote.layers(),
+        &[vec![node_key("still")], vec![node_key("chase")]]
+    );
+    let entry = quote
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &node_key("chase"))
+        .expect("downstream entry");
+    assert!(matches!(entry.quote(), RunQuoteState::PendingUpstream));
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    for node in ["still", "chase"] {
+        assert_eq!(
+            outcome_of(&summary, node).disposition(),
+            RunDisposition::Adopted,
+            "{node}: {summary:?}"
+        );
+    }
+    let requests = server.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(request_text(&requests[0]).contains("⟦1⟧ 雨夜。⟦2⟧"));
+    assert_eq!(
+        project.provider.prompts(),
+        [
+            "NODE_STILL".to_owned(),
+            prompt
+                .replace("@{still}", "{{ref 1}}")
+                .replace("雨夜。", "A rainy night."),
+        ]
+    );
+    assert!(project.provider.submits()[1].contains(&"still.json".to_owned()));
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_translation_over_the_colab_limit_submits_no_video() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![translation_reply(
+        &NIGHT_REPLY.replace("Rain.", &"Rain. ".repeat(700)),
+    )]);
+    let mut project = start_translation_project_on(&temp, &server, "colab").await;
+    let summary = run_nodes(&project.handle, &["night"]).await;
+    let outcome = outcome_of(&summary, "night");
+    assert_eq!(outcome.disposition(), RunDisposition::Failed);
+    assert_eq!(
+        outcome.diagnostics()[0].error().map(|error| error.code()),
+        Some("app.prompt_translation_too_long")
+    );
+    assert_eq!(server.recorded_requests().len(), 1);
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn text_model_failures_keep_the_provider_message_and_submit_no_video() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        ScriptedResponse::failure(422, "the text model is overloaded"),
+        ScriptedResponse::failure(500, "internal"),
+    ]);
+    let mut project = start_translation_project(&temp, &server).await;
+    for message in [Some("the text model is overloaded"), None] {
+        let summary = run_nodes(&project.handle, &["night"]).await;
+        let outcome = outcome_of(&summary, "night");
+        assert_eq!(outcome.disposition(), RunDisposition::Failed);
+        let failure = outcome.diagnostics()[0].error().expect("run failure");
+        assert_eq!(failure.code(), "app.prompt_translator_unavailable");
+        assert_eq!(failure.external_message(), message);
+    }
+    assert_eq!(server.recorded_requests().len(), 2);
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn an_omni_anchor_with_loose_punctuation_is_sent_as_fixed_text() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![translation_reply(
+        "⟦1⟧ On a rainy night, ⟦2⟧ walks over.",
+    )]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    for (path, content) in [
+        ("media/imports/lin.png", "lin-bytes".to_owned()),
+        (
+            "entities/lin.xml",
+            "<entity id=\"lin\" kind=\"character\" name=\"Lin\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>黑发。</desc>\n    <anchor lang=\"en\">a woman ( tall ) , grey coat</anchor>\n    <media id=\"front\" src=\"media/imports/lin.png\" />\n  </variant>\n</entity>\n".to_owned(),
+        ),
+        (
+            "canvases/main/nodes/omni.xml",
+            night_node("omni", " checks=\"1\"", "NODE_OMNI 雨夜，@{lin} 走来。")
+                .replace("night-shift", "gemini-omni"),
+        ),
+    ] {
+        write_text(&handle, path, &content).await;
+    }
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    project.provider.push_complete("NODE_OMNI", b"omni-bytes");
+    let summary = run_nodes(&handle, &["omni"]).await;
+    assert_eq!(
+        outcome_of(&summary, "omni").disposition(),
+        RunDisposition::Adopted,
+        "{summary:?}"
+    );
+    let requests = server.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(!request_text(&requests[0]).contains("tall"));
+    assert_eq!(
+        project.provider.prompts(),
+        ["NODE_OMNI On a rainy night, a woman (tall), grey coat walks over."]
+    );
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn resuming_a_translated_video_and_running_its_dependent_never_translate_again() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![translation_reply(NIGHT_REPLY)]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let provider = Arc::clone(&project.provider);
+    write_text(
+        &handle,
+        "canvases/main/nodes/dusk.xml",
+        &night_node(
+            "dusk",
+            " checks=\"1\"",
+            &NIGHT_PROMPT.replace("NODE_NIGHT", "NODE_DUSK"),
+        )
+        .replace(
+            "</video-gen>",
+            "  <markers>\n    <marker id=\"end\" name=\"End\" t=\"1s\" />\n  </markers>\n</video-gen>",
+        ),
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/follow.xml",
+        &night_node("follow", "", "NODE_FOLLOW @{dusk/end}")
+            .replace("night-shift", "video-preview"),
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.block_resume();
+    provider.push_accepted("NODE_DUSK", "remote-dusk");
+    provider.push_complete("NODE_FOLLOW", b"follow-bytes");
+    let quote = handle
+        .plan_semantic_node(node_key("dusk"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let task = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        provider.resume_entered.notified(),
+    )
+    .await
+    .expect("accepted video task should start polling");
+    handle.cancel(task.id()).expect("cancel run task");
+    let summary = task.result().await.expect("run summary");
+    assert_eq!(
+        outcome_of(&summary, "dusk").disposition(),
+        RunDisposition::ResultUnknown
+    );
+    assert_eq!(server.recorded_requests().len(), 1);
+
+    provider.resume_blocks.store(false, Ordering::SeqCst);
+    let (record_task, _) = record_for_node(&project.directory, "dusk");
+    let takes = handle
+        .resume_semantic_generation(record_task)
+        .expect("resume handle")
+        .result()
+        .await
+        .expect("resumed takes");
+    assert_eq!(takes.len(), 1);
+    assert_eq!(provider.generate_calls(), 1);
+    assert_eq!(server.recorded_requests().len(), 1);
+
+    adopt_candidate(&handle, node_key("dusk"), takes[0].id().clone())
+        .await
+        .expect("adopt resumed take");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    assert_eq!(
+        handle
+            .semantic_snapshot()
+            .expect("snapshot")
+            .core()
+            .node_state_in(&node_key("dusk")),
+        Some(app::NodeState::Ready)
+    );
+    let quote = handle
+        .plan_semantic_node(node_key("follow"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan dependent");
+    assert_eq!(quote.layers(), &[vec![node_key("follow")]]);
+    assert!(quote.entries()[0].diagnostics().is_empty());
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("dependent run summary");
+    assert_eq!(
+        outcome_of(&summary, "follow").disposition(),
+        RunDisposition::Adopted,
+        "{summary:?}"
+    );
+    assert_eq!(server.recorded_requests().len(), 1);
+    assert_eq!(provider.generate_calls(), 2);
     project.app.shutdown().await.expect("shutdown");
 }
 

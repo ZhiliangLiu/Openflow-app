@@ -1917,6 +1917,14 @@ fn omits_visual_markers(schema: &ModelParameterSchema) -> bool {
     ) && schema.effective_prompt_slot_syntax() == PromptSlotSyntax::semantic_omit()
 }
 
+fn cleans_omitted_markers(schema: &ModelParameterSchema, plan: &CompilePlan) -> bool {
+    omits_visual_markers(schema)
+        && plan
+            .prompt()
+            .iter()
+            .any(|part| matches!(part, PromptPart::Slot(_)))
+}
+
 fn clean_omitted_markers(prompt: &str) -> String {
     prompt
         .split('\n')
@@ -3124,7 +3132,10 @@ impl AppHandle {
                             &plan,
                             provider_schema,
                             &resolved,
-                            translation.is_some(),
+                            translation.as_ref().is_some_and(|translation| {
+                                mode == CompileMode::Execution
+                                    || translation.translator.is_valid()
+                            }),
                             prompt_override,
                             rendered,
                         ));
@@ -3228,6 +3239,7 @@ impl AppHandle {
             Some(effective),
             metadata.keeps_language_for(&provider_schema.provider_id, &provider_schema.model),
         )?;
+        let cleans_markers = cleans_omitted_markers(provider_schema, plan);
         Some(PromptTranslation {
             translator,
             effective,
@@ -3237,7 +3249,14 @@ impl AppHandle {
                 .reference_texts()
                 .iter()
                 .filter(|reference| reference.is_english_anchor())
-                .map(|reference| reference.text().to_owned())
+                .map(|reference| {
+                    if cleans_markers {
+                        clean_omitted_markers(reference.text())
+                    } else {
+                        reference.text().to_owned()
+                    }
+                })
+                .filter(|anchor| !anchor.trim().is_empty())
                 .collect(),
         })
     }
@@ -3884,12 +3903,7 @@ impl AppHandle {
                     .map(schema_failure)
                     .unwrap_or_else(|| app_error("model_unavailable"))
             })?;
-        if omits_visual_markers(&provider_schema)
-            && plan
-                .prompt()
-                .iter()
-                .any(|part| matches!(part, PromptPart::Slot(_)))
-        {
+        if cleans_omitted_markers(&provider_schema, plan) {
             match &mut rendered.request {
                 providers::MediaRequest::Image(request) => {
                     request.prompt = clean_omitted_markers(&request.prompt);

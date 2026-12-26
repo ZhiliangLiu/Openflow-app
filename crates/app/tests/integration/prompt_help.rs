@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use types::CancellationToken;
 
 pub(crate) struct ScriptedResponse {
+    failure_status: Option<u16>,
     chunks: Vec<String>,
     hold_until: Option<std::sync::mpsc::Receiver<()>>,
 }
@@ -35,13 +36,23 @@ pub(crate) struct ScriptedResponse {
 impl ScriptedResponse {
     fn sse(chunks: Vec<String>) -> Self {
         Self {
+            failure_status: None,
             chunks,
+            hold_until: None,
+        }
+    }
+
+    pub(crate) fn failure(status: u16, message: &str) -> Self {
+        Self {
+            failure_status: Some(status),
+            chunks: vec![json!({ "error": { "message": message } }).to_string()],
             hold_until: None,
         }
     }
 
     pub(crate) fn held_sse(chunks: Vec<String>, release: std::sync::mpsc::Receiver<()>) -> Self {
         Self {
+            failure_status: None,
             chunks,
             hold_until: Some(release),
         }
@@ -92,6 +103,18 @@ impl FakeProviderServer {
                     ));
                     continue;
                 };
+                if let Some(status) = response.failure_status {
+                    let body = response.chunks.concat();
+                    drop(stream.write_all(
+                        format!(
+                            "HTTP/1.1 {status} Scripted Failure\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    ));
+                    drop(stream.flush());
+                    continue;
+                }
                 std::thread::spawn(move || {
                     let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
                     if stream.write_all(header.as_bytes()).is_err() {
@@ -1707,7 +1730,7 @@ async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
 async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
     let temp = tempfile::tempdir().expect("temp");
     let chinese = "integrated_multimodal_description: [Shot 1] 雨夜。\n\noverall_soundscape: 雨声。\n\nnon_diegetic_music: N/A";
-    let cases: [(&str, String, &[&str]); 4] = [
+    let cases: [(&str, String, &[&str]); 5] = [
         ("call-chinese", chinese.to_owned(), &[]),
         (
             "call-draft",
@@ -1721,6 +1744,11 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
         ),
         (
             "call-kept",
+            chinese.to_owned(),
+            &["project_model.prompt.language"],
+        ),
+        (
+            "call-malformed-setting",
             chinese.to_owned(),
             &["project_model.prompt.language"],
         ),
@@ -1762,6 +1790,7 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
             .with_dimensions(PixelSize(64, 64)),
     );
     write_video_node(&handle, "clip", "fake", "minimax-h3").await;
+    write_video_node(&handle, "unconfigured", "fake", "minimax-h3").await;
     handle
         .write_project_file(
             &WorkspacePath::parse("canvases/main/nodes/kept.xml").expect("node path"),
@@ -1778,21 +1807,31 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
     let mut results = proposal_results(&handle, &session).await;
     let session = run_refine_turn(&handle, &selection, "kept").await;
     results.extend(proposal_results(&handle, &session).await);
+    set_prompt_translation(&handle, json!("local-test")).await;
+    let session = run_refine_turn(&handle, &selection, "unconfigured").await;
+    results.extend(proposal_results(&handle, &session).await);
     for (id, _, expected) in &cases {
         let (status, codes) = results.get(*id).expect("proposal result");
         assert_eq!(codes, expected, "{id}");
         assert_eq!(
             status,
-            if *id == "call-bare" { "invalid" } else { "valid" },
+            if ["call-bare", "call-malformed-setting"].contains(id) {
+                "invalid"
+            } else {
+                "valid"
+            },
             "{id}: {codes:?}"
         );
     }
     let requests = server.recorded_requests();
-    assert!(request_text(&requests[0]).contains("translate_before_send=\"true\""));
-    assert!(
-        request_text(requests.last().expect("kept request"))
-            .contains("translate_before_send=\"false\"")
-    );
+    assert_eq!(requests.len(), 8);
+    for (index, translates) in [(0, true), (4, false), (6, false)] {
+        assert!(
+            request_text(&requests[index])
+                .contains(&format!("translate_before_send=\"{translates}\"")),
+            "{index}"
+        );
+    }
     app.shutdown().await.expect("shutdown");
 }
 

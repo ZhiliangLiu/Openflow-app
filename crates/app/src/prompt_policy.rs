@@ -48,8 +48,9 @@ const DIALOGUE_LANGUAGES: [&str; 11] = [
     "Chinese", "English", "French", "German", "Italian", "Japanese", "Korean", "Portuguese",
     "Russian", "Spanish", "Arabic",
 ];
-const VISIBLE_TEXT_CUES: [&str; 7] = [
-    "read", "sign", "text", "caption", "title", "label", "written",
+const VISIBLE_TEXT_CUES: [&str; 16] = [
+    "read", "sign", "text", "caption", "title", "label", "written", "写着", "字样", "灯牌", "招牌",
+    "牌子", "标语", "字幕", "标题", "文字",
 ];
 const FINAL_SHOT_PLACEHOLDER: &str = "Shot N";
 const DURATION_PLACEHOLDER: &str = "S.SS";
@@ -1043,6 +1044,35 @@ mod tests {
                 !shot.contains("<d>"),
                 "{shot}"
             );
+        }
+    }
+
+    #[test]
+    fn chinese_visible_text_after_a_speaker_is_not_reported_as_speech() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        let mut cases = vec![
+            (
+                "女人 (S1) 低声说完后看向霓虹灯牌，写着：“营业中”。".to_owned(),
+                false,
+            ),
+            ("女人 (S1) 低声说：“走吧。”".to_owned(), true),
+        ];
+        cases.extend(
+            [
+                "写着", "字样", "灯牌", "招牌", "牌子", "标语", "字幕", "标题", "文字",
+            ]
+            .map(|cue| (format!("女人 (S1) 说完话，{cue}：“营业中”。"), false)),
+        );
+        for (shot, is_reported) in cases {
+            let prompt = PLAIN.replace("[Shot 1] Rain.", &format!("[Shot 1] {shot}"));
+            let mut translated = input(h3, PromptOrigin::CheckedDraft, &prompt);
+            translated.translates_before_send = true;
+            let expected = if is_reported {
+                vec![(MARKUP, Severity::Error)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(found(&translated), expected, "{shot}");
         }
     }
 

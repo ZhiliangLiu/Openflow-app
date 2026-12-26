@@ -61,6 +61,7 @@ Reply with one JSON object and nothing else: {"prompt": "<the English text with 
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct PromptTranslator {
     pub provider_id: String,
     pub model_id: String,
@@ -74,6 +75,15 @@ impl PromptTranslator {
             model_id: selection.model_id.clone(),
             connection_revision: selection.connection_revision.clone(),
         }
+    }
+
+    pub fn from_setting_value(value: Option<&Value>) -> Option<Self> {
+        let setting = value.filter(|setting| !setting.is_null())?;
+        Some(serde_json::from_value(setting.clone()).unwrap_or_default())
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.provider_id.is_empty() && !self.model_id.is_empty()
     }
 }
 
@@ -221,14 +231,21 @@ struct TranslationReply {
 }
 
 fn parse_reply(reply: &str) -> Option<String> {
-    let reply = reply.trim();
-    let reply = ["```json", "```"]
-        .iter()
-        .find_map(|fence| reply.strip_prefix(fence)?.strip_suffix("```"))
-        .unwrap_or(reply);
-    serde_json::from_str::<TranslationReply>(reply)
+    serde_json::from_str::<TranslationReply>(without_code_fence(reply.trim()))
         .ok()
         .map(|reply| reply.prompt)
+}
+
+fn without_code_fence(reply: &str) -> &str {
+    let Some(body) = reply
+        .strip_prefix("```")
+        .and_then(|body| body.strip_suffix("```"))
+    else {
+        return reply;
+    };
+    body.split_at_checked("json".len())
+        .filter(|(info, _)| info.eq_ignore_ascii_case("json"))
+        .map_or(body, |(_, content)| content)
 }
 
 fn token(number: usize) -> String {
@@ -264,11 +281,27 @@ fn push_spaced(output: &mut String, text: &str) {
         character.is_alphanumeric()
             || matches!(
                 character,
-                ',' | '.' | ';' | ':' | '!' | '?' | '>' | ']' | ')' | '"' | '”'
+                ',' | '.'
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | '>'
+                    | ']'
+                    | ')'
+                    | '}'
+                    | '"'
+                    | '”'
+                    | '」'
+                    | '』'
             )
     });
     let starts_word = text.chars().next().is_some_and(|character| {
-        character.is_alphanumeric() || matches!(character, '<' | '[' | '(' | '"' | '“')
+        character.is_alphanumeric()
+            || matches!(
+                character,
+                '<' | '[' | '(' | '{' | '"' | '“' | '「' | '『' | '@'
+            )
     });
     if ends_word && starts_word {
         output.push(' ');
@@ -308,7 +341,11 @@ fn protected_ranges(
         ranges.extend(template_ranges(prompt, template));
     }
     for label in NUMBERED_LABELS {
-        ranges.extend(template_ranges(prompt, &format!("{label}{{n}}")));
+        ranges.extend(
+            template_ranges(prompt, &format!("{label}{{n}}"))
+                .into_iter()
+                .filter(|range| !prompt.get(..range.start).is_some_and(ends_with_word)),
+        );
     }
     ranges.extend(tag_ranges(prompt, '<', '>', is_angle_tag));
     ranges.extend(tag_ranges(prompt, '[', ']', is_square_tag));
@@ -361,6 +398,10 @@ fn merged_ranges(prompt: &str, mut ranges: Vec<Range<usize>>) -> Vec<Range<usize
     merged
 }
 
+fn ends_with_word(text: &str) -> bool {
+    text.ends_with(|character: char| character.is_ascii_alphanumeric())
+}
+
 fn phrase_ranges(lowered: &str, phrase: &str) -> Vec<Range<usize>> {
     let phrase = phrase.to_ascii_lowercase();
     let mut words = phrase.split_whitespace();
@@ -380,8 +421,8 @@ fn phrase_ranges(lowered: &str, phrase: &str) -> Vec<Range<usize>> {
                 }
                 end += rest.len() - trimmed.len() + word.len();
             }
-            let splits_word_before = phrase.starts_with(is_word)
-                && lowered.get(..start)?.ends_with(is_word);
+            let splits_word_before =
+                first.starts_with(is_word) && ends_with_word(lowered.get(..start)?);
             let splits_word_after =
                 phrase.trim_end().ends_with(is_word) && lowered.get(end..)?.starts_with(is_word);
             (!splits_word_before && !splits_word_after).then_some(start..end)
@@ -483,7 +524,10 @@ fn timestamp_ranges(prompt: &str) -> Vec<Range<usize>> {
             return None;
         }
         let before = prompt.get(..range.start)?;
-        let start = before.strip_suffix("At ").map_or(range.start, str::len);
+        let start = before
+            .strip_suffix("At ")
+            .filter(|before| !ends_with_word(before))
+            .map_or(range.start, str::len);
         let end = range.start + trimmed.len();
         let has_comma = prompt.get(end..)?.starts_with(',');
         Some(start..end + usize::from(has_comma))
@@ -529,9 +573,9 @@ impl AppHandle {
             .get("settings")
             .and_then(Value::as_object)
             .unwrap_or(&snapshot);
-        let setting = root.get("ui")?.get("promptTranslation")?;
-        (!setting.is_null())
-            .then(|| serde_json::from_value(setting.clone()).unwrap_or_default())
+        PromptTranslator::from_setting_value(
+            root.get("ui").and_then(|ui| ui.get("promptTranslation")),
+        )
     }
 
     pub(crate) fn prompt_translator_for(
@@ -606,7 +650,9 @@ fn translation_request(masked: &MaskedPrompt, selection: &ModelSelection) -> Tex
 #[cfg(test)]
 mod tests {
     use super::*;
-    use providers::{PromptPolicy, ReferenceExpansion, ServerRewrite, VideoPromptFormat};
+    use providers::{
+        PromptPolicy, ProviderError, ReferenceExpansion, ServerRewrite, VideoPromptFormat,
+    };
 
     const SOURCE: &str = "integrated_multimodal_description: [Shot 1] 雨夜，<Picture 1>里的女人 (S1) 低声说，<d>[Chinese] 末班车走了。</d> [Shot 2] At 00:03.500, the camera cuts to 5\"高的红色霓虹灯牌，写着“营业中”。\n\noverall_soundscape: 雨声。\n\nnon_diegetic_music: N/A";
 
@@ -717,6 +763,122 @@ mod tests {
     }
 
     #[test]
+    fn a_padded_anchor_never_matches_inside_a_longer_word() {
+        assert!(phrase_ranges("a woman waits", " man").is_empty());
+        assert_eq!(
+            phrase_ranges("a woman and a man wait", " man ").first(),
+            Some(&(14..17))
+        );
+        assert_eq!(
+            MaskedPrompt::new(
+                "a woman 走来。",
+                &PromptSlotSyntax::semantic_omit(),
+                &[" man".to_owned()]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn restored_markers_and_corner_quotes_never_touch_the_words_around_them() {
+        let restore = |prompt: &str, reply: &str| {
+            MaskedPrompt::new(prompt, &PromptSlotSyntax::ref_brace(), &[])
+                .expect("masked prompt")
+                .restore(reply)
+        };
+        assert_eq!(
+            restore("看着{{ref 1}}走", "She looks at⟦1⟧and walks").as_deref(),
+            Some("She looks at {{ref 1}} and walks")
+        );
+        for quoted in ["「营业中」", "『营业中』"] {
+            assert_eq!(
+                restore(&format!("灯牌写着{quoted}亮起"), "A sign reads⟦1⟧and glows"),
+                Some(format!("A sign reads {quoted} and glows"))
+            );
+        }
+        let mut output = "She looks at".to_owned();
+        push_spaced(&mut output, "@{linxiao}");
+        push_spaced(&mut output, "and walks");
+        assert_eq!(output, "She looks at @{linxiao} and walks");
+    }
+
+    #[test]
+    fn labels_and_times_are_fixed_text_only_at_a_word_start() {
+        assert_eq!(mask("OneShot 1 走").text(), "OneShot 1 走");
+        assert_eq!(mask("cAt 00:03 走").text(), "cAt ⟦1⟧ 走");
+        assert_eq!(mask("镜头Shot 1 At 00:03 走").text(), "镜头⟦1⟧ 走");
+        let masked = MaskedPrompt::new("see{{ref 1}} 走", &PromptSlotSyntax::ref_brace(), &[])
+            .expect("masked prompt");
+        assert_eq!(masked.text(), "see⟦1⟧ 走");
+    }
+
+    #[test]
+    fn stored_settings_distinguish_off_from_malformed() {
+        assert_eq!(PromptTranslator::from_setting_value(None), None);
+        assert_eq!(
+            PromptTranslator::from_setting_value(Some(&Value::Null)),
+            None
+        );
+        let stored = serde_json::json!({
+            "providerId": "local",
+            "modelId": "text",
+            "connectionRevision": "one"
+        });
+        let translator =
+            PromptTranslator::from_setting_value(Some(&stored)).expect("stored translator");
+        assert!(translator.is_valid());
+        assert_eq!(
+            serde_json::to_value(&translator).expect("setting value"),
+            stored
+        );
+        for malformed in [
+            serde_json::json!(true),
+            serde_json::json!("local"),
+            serde_json::json!({ "providerId": "local" }),
+            serde_json::json!({
+                "providerId": "local",
+                "modelId": "",
+                "connectionRevision": "one"
+            }),
+        ] {
+            assert!(
+                PromptTranslator::from_setting_value(Some(&malformed))
+                    .is_some_and(|translator| !translator.is_valid()),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_model_errors_keep_their_retry_flag_and_message() {
+        for (error, retryable, message) in [
+            (
+                ProviderError::Network {
+                    message: "connection reset".to_owned(),
+                },
+                true,
+                Some("connection reset"),
+            ),
+            (
+                ProviderError::bad_response("model is overloaded"),
+                false,
+                Some("model is overloaded"),
+            ),
+            (ProviderError::Server { status: 500 }, true, None),
+        ] {
+            let code = error.code();
+            let wrapped = translation_error(error.into());
+            assert_eq!(wrapped.code().as_str(), TRANSLATOR_UNAVAILABLE);
+            assert_eq!(wrapped.retryable(), retryable, "{code}");
+            assert_eq!(
+                wrapped.external_message().map(|message| message.as_str()),
+                message
+            );
+            assert_eq!(wrapped.causes()[0].as_str(), code);
+        }
+    }
+
+    #[test]
     fn frame_lines_and_slot_markers_of_every_syntax_are_fixed_text() {
         let line = crate::prompt_policy::FIRST_FRAME_SENTENCE;
         let masked = mask(&format!("{line}\n\n雨夜。"));
@@ -733,11 +895,16 @@ mod tests {
 
     #[test]
     fn replies_are_one_json_object_without_commentary() {
-        assert_eq!(
-            parse_reply("```json\n{\"prompt\": \"Rain.\"}\n```").as_deref(),
-            Some("Rain.")
-        );
+        for fence in ["```json", "```JSON", "```Json", "```"] {
+            assert_eq!(
+                parse_reply(&format!("{fence}\n{{\"prompt\": \"Rain.\"}}\n```")).as_deref(),
+                Some("Rain."),
+                "{fence}"
+            );
+        }
         for reply in [
+            "```",
+            "```yaml\n{\"prompt\": \"Rain.\"}\n```",
             "Rain.",
             "Here it is: {\"prompt\": \"Rain.\"}",
             "{\"prompt\": \"Rain.\", \"note\": \"done\"}",

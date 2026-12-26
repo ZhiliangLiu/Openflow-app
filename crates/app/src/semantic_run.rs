@@ -1347,6 +1347,7 @@ impl AppHandle {
             plan_layered_nodes(&scope, &target_scope, &targets)?
         };
         let client = self.semantic_quote_media_client().await?;
+        let translator = self.configured_prompt_translator();
         let scheduled = plan.scheduled();
         let scheduled_set = scheduled.iter().cloned().collect::<BTreeSet<_>>();
         let mut recipe_fingerprints = BTreeMap::new();
@@ -1435,6 +1436,9 @@ impl AppHandle {
         let output_baselines = self
             .capture_output_baselines(&scope, &closure, &cancel)
             .await?;
+        if self.configured_prompt_translator() != translator {
+            return Err(app_error("project_model.stale_plan"));
+        }
         let authorization = price_authorization();
         let binding = RunQuoteBinding::new(
             targets.clone(),

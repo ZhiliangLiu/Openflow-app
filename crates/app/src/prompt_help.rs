@@ -2489,7 +2489,7 @@ pub(crate) async fn build_turn_context(
                 effective_prompt_policy(schema.as_ref(), &provider, &model),
                 keeps_prompt_language,
             )
-            .is_some();
+            .is_some_and(|translator| translator.is_valid());
     let family = schema
         .as_ref()
         .map(|schema| schema.family().to_owned())
@@ -3193,7 +3193,7 @@ fn collect_prompt_rules(
         keeps_language,
         translates_before_send: handle
             .prompt_translator_for(policy, keeps_language)
-            .is_some(),
+            .is_some_and(|translator| translator.is_valid()),
         duration_seconds: known_duration(
             row.generation_params()
                 .and_then(|params| params.get("duration")),
