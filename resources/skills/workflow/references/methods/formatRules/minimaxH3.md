@@ -124,7 +124,7 @@ Current limits; when the active model schema or Inspector UI gives different num
 | Dialogue languages | Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian, Spanish, and Arabic |
 | Aspect ratio | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16, adaptive; text-only video needs a concrete ratio, and a frame input sets the ratio itself |
 | Reference limit | 9 images / 3 videos / 3 audio, 12 files in total; videos and audio 2–15 s each and 15 s in total per kind; audio cannot be the only reference |
-| Prompt limit | 7,000 characters on MiniMax's API; another host may reject anything over 4,000. Use 350–500 words only when the host is known to take 7,000 |
+| Prompt limit | 7,000 characters on MiniMax's API; another host may reject anything over 4,000. Use 350–500 English words or 560–800 Chinese characters only when the host is known to take 7,000 |
 | Parameter surface | MiniMax's own API takes no seed or guidance. A self-hosted endpoint, such as one on Colab, may list `seed` in its schema; set it as a node parameter only when the schema has it. Node parameters do not go into the body |
 
 For shots over 15 seconds, multi-segment chaining, handover wiring, and the quality tier, follow skill `long-video-chaining`; a cut, reverse angle, or intended time skip needs no same-camera handover wiring.

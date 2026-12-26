@@ -275,11 +275,11 @@ For a video model whose effective prompt policy is English, the `<node>` attribu
 
 | `keeps_prompt_language` | `translate_before_send` | Sent to the video model | Proposal |
 | --- | --- | --- | --- |
-| `true` | either | the prompt as written | the user's language; the summary says once that the model expects English |
+| `true` | `false` | the prompt as written | the user's or project language; the summary says once that the model expects English |
 | `false` | `true` | prose translated to English by `app` for that run | editable prose in the user's or project language, with no English copy |
 | `false` | `false` | the prompt as written | a new prompt in English; an existing prompt in another language is not translated, and the user chooses between the translation switch, the keep switch and an English version |
 
-`app` writes both attributes. The Agent never changes either choice, and prompt help itself sends no translation request.
+`app` writes both attributes and never sets both to `true`: a kept prompt is not translated, so its `translate_before_send` is `false`. The Agent never changes either choice, and prompt help itself sends no translation request.
 
 Proposals come only from the host-provided `propose_prompt` tool (`ToolAccess::ReadOnly`, sequential execution) with parameters `prompt` (required string) and `summary` (optional string). Its handler looks up the `RunRegistry` binding for the run, requires the prompt-help binding whose node matches the session file and returns `app.prompt_help_tool_context_missing` otherwise, and validates the proposed prompt through `app::prompt_help::validate_proposed_prompt` without writing:
 
