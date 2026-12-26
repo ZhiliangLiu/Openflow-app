@@ -52,13 +52,14 @@ Read the format file that matches the node's model before writing (load `workflo
 
 Each node follows its own model's format, so one film may mix them. A new prompt uses the full format even when the neighboring prompts are shorter or in another language: take the state from their actual frames, not their style. Take each person's, prop's and place's look from the image or English anchor of the variant this shot references, never from a neighbor's wording; when both are missing, say so instead of using another variant.
 
-**Language**, first match wins:
+**Language.** Write one prompt. Its descriptive prose is in the language the user asks for, otherwise in the one the format file sets for that model (English for Veo), otherwise in the project content language. MiniMax H3 and Gemini Omni read English, and still get prose in the user's or project language: with the app setting `Translate video prompts to English before sending` (`发送前将视频提示词翻译成英文`) on, Openflow translates the prose each time the video is generated, and the saved prompt stays the text the user can read and edit. Never add an English copy or a field for one.
 
-1. The language the user asks for, or has deliberately kept in this prompt.
-2. The language the format file sets (English for MiniMax H3 and Gemini Omni).
-3. The project content language.
+- **English in every language**: the fixed syntax the format file lists. `@{...}` references and a Library variant's `<anchor lang="en">` stay as they are too; the fixed anchor phrase you write in the prompt is prose.
+- **Original wording always**: dialogue, lyrics and on-screen text, inside the marks the format file gives them, because translation leaves only marked text alone.
+- **In prompt help**, `<node>` says how the prompt is sent. `translate_before_send="true"` or `keeps_prompt_language="true"`: write as above. Both `"false"`: the text goes out as written, so a new prompt for a model whose `<prompt_policy>` has `language="en"` is in English, and the summary says once that the setting allows prose in the user's own language.
+- **Elsewhere** you cannot see the setting. After writing a new or fully rewritten non-English prompt for MiniMax H3 or Gemini Omni, remind the user once to turn it on in Settings and choose a text model, because without it the prompt is blocked or arrives untranslated; each run then also sends a text-model request. `Keep my wording in its original language` (`保留我写的原文语言`) sends a prompt untranslated even with the setting on. Both are the user's choices, so never set them yourself.
 
-Dialogue, lyrics and on-screen text always keep their original language. A small edit changes only the words it is about and leaves every other part in the language it has. Do not translate a whole prompt as a side effect: when its language differs from the format file, mention it once and let the user choose. An English anchor that is missing for a model that needs one is still reported, whatever the prompt's language.
+A small edit changes only the words it is about and leaves every other part in the language it has. Do not translate a whole prompt as a side effect: when it is in another language than the model reads and `<node>` does not say that the app translates it, mention that once and let the user choose. An English anchor that is missing for a model that needs one is still reported, whatever the prompt's language.
 
 ## Writing a prompt for a dependent shot
 
@@ -98,5 +99,5 @@ The free local `openflow-local` / `title-card` model renders a still or solid co
 1. Reread the prompt as the video model does, without knowing the story. If a person, a facing, a contact or the ending can be pictured two ways, fix that sentence. Then go through the request and the shot's script or storyboard row: every action, line, prop and state is in the prompt or is left out on purpose.
 2. Save the complete prompt in its semantic file: `canvases/<canvas>/nodes/<id>.xml`, which creates the card, or `docs/<id>.md` for a standalone prompt. Add a canvas `note` with `addCanvasNode` only when a readable copy is needed.
 3. Run the format file's "Pre-handoff self-check" internally and fix what fails. Report only items that still fail or could not be checked, each with its reason, never a list of passed items, and keep analysis, revision notes and check lines out of the prompt body.
-4. Reply in this order: the join, opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; failed or unchecked items, if any; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
+4. Reply in this order: the join, opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; failed or unchecked items, if any; the translation reminder when it applies; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
 5. This is not a visual review: after an authorized generation run, inspect actual frames with `visual-review`, the last second included, and never claim visual inspection from the prompt or metadata.

@@ -60,7 +60,7 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 ## Selector choice
 
 - `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it when the prompt should reference the entity by description without attaching its media.
-- `@{<entity>#anchor}` or `@{<entity>/<variant>#anchor}` does the same with the English anchor; use it in an English prompt body when the look should be described without attaching media.
+- `@{<entity>#anchor}` or `@{<entity>/<variant>#anchor}` does the same with the English anchor; use it for a model that reads English when the look should be described without attaching media, whatever language the prose around it has.
 - Bare `@{<entity>}` or `@{<entity>/<variant>}` binds the primary media and expands text: text prompts keep the name and description of every entity, while image/video prompts follow the table below.
 - Video models that take an English prompt body (MiniMax H3/Hailuo, Gemini Omni/Veo) expand a bare reference to the slot marker (Gemini Omni/Veo show none) followed by the variant's English anchor, with no display name or `<desc>`, for every entity kind. A variant without an English anchor expands as described above, so add the anchor when `<desc>` is not in English; see `protocol/entity`.
 - A Character's `#name` is for text prompts and quoted dialogue only and warns outside quotes. For prompt-writing anchor phrasing, see `image-prompting` and `workflow` reference `references/methods/promptWriting.md`.

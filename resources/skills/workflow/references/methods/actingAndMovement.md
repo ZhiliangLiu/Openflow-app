@@ -28,7 +28,7 @@ One concrete hand task per person, at most one primary and one secondary hand ac
 
 ## 6. Turning emotion into actable instructions
 
-Map each emotion word to a body part, order, and degree, at least one naming the eyes or eyelids; give expressions start → trigger → second state → ending posture with an on-screen or soundtrack trigger. Write action as type + amplitude + speed, facing before and after, and body instruction for non-speaking characters. Realistic short drama uses a narrow frame and close-quarters action; comic drama drops fussy micro-actions for clear wind-up/explosion/hold poses without changing locked proportions. Keep performance, body mechanics, and camera separate; write prompt wording in the language the model's format file sets, otherwise the project language, and dialogue in its original language. Craft detail is in skill `shot-craft`.
+Map each emotion word to a body part, order, and degree, at least one naming the eyes or eyelids; give expressions start → trigger → second state → ending posture with an on-screen or soundtrack trigger. Write action as type + amplitude + speed, facing before and after, and body instruction for non-speaking characters. Realistic short drama uses a narrow frame and close-quarters action; comic drama drops fussy micro-actions for clear wind-up/explosion/hold poses without changing locked proportions. Keep performance, body mechanics, and camera separate; write prompt wording in the language skill `video-prompting` chooses, and dialogue in its original language. Craft detail is in skill `shot-craft`.
 
 ## 7. Character profile
 

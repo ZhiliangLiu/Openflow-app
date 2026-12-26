@@ -2,19 +2,19 @@
 
 Format and limits of Google Gemini Omni video prompts. What to settle before writing is in skill `video-prompting`; shot craft belongs to `shot-craft`, chaining and handover frames to `long-video-chaining`, and general wording to `references/methods/promptWriting.md`.
 
-Omni takes plain descriptive English, not blocks or keys. It fills gaps with a story of its own, so shot count, facing, ending, and sound have to be stated.
+Omni takes plain descriptive prose, not blocks or keys. It fills gaps with a story of its own, so shot count, facing, ending, and sound have to be stated.
 
 ## 1. Writing conventions
 
-- **English body.** Google supports English fully and has not evaluated other languages. When the user deliberately keeps another language for the description, keep it and mention this limit once. Spoken lines and on-screen text stay in their original language inside double quotes. That covers Chinese dialogue too, so keep the line short, name the speaker, and have the user listen to the result.
+- **Control phrases in English, prose in the language skill `video-prompting` chooses.** Google has evaluated only English, so other prose relies on send-time translation. Always English: the one-take sentence, `[0-2s]`, `Cut to`, `The first reference image`, `No music.` and the exclusions: `[0-2s] 穿灰裙的女人站在画面中央，面向画面左侧。` Spoken lines and on-screen text keep their original wording inside double quotes. Chinese dialogue is not evaluated either: keep the line short, name the speaker, and have the user listen to it.
 - **References leave no marker.** Omni has no inline marker, so Openflow binds the picture of an `@{...}` reference and removes the reference from the sentence. Pictures reach the model in this order: first frame, last frame, then the others as they first appear in the prompt. Ordinals such as `the first reference image` count in that order, so moving a reference to another sentence can make them point at the wrong picture; recount after every edit. Say in words what each one shows and what it is for (`The first reference image shows the woman with ...`), and check that every sentence still reads correctly without the reference.
-- For a person use `@{<id>#image}` with an English anchor phrase, because a bare reference pastes the Library description in the Library's language. After that sentence call the person by one short role, always the same (`the woman in grey`), because `she` can mean either of two women.
+- For a person use `@{<id>#image}` with an anchor phrase, because a bare reference also pastes the Library text. After that sentence call the person by one short role, always the same (`the woman in grey`), because `she` can mean either of two women.
 - Control strings such as `<FIRST_FRAME>` or `<IMAGE_REF_0>` are unsupported; plain words do that job.
 - Literal visual language only; see skill `image-prompting` section "Literal visual language".
 
 ## 2. Order
 
-About 300 words in all. When it runs longer, cut repeated appearance and background and the hands that change nothing, never the opening, the touch, or the ending.
+About 300 English words, or 480 Chinese characters, in all. When it runs longer, cut repeated appearance and background and the hands that change nothing, never the opening, the touch, or the ending.
 
 1. **Shots and style**: `In a single continuous shot, no scene cuts.`, then the project's approved art style in a few words, shot size, and camera position with one move or `the camera is fixed`. Omni cuts between several shots by default, so a one-take needs this sentence. Leave it out only when cuts are wanted, and then give each cut its second (`[3-6s] Cut to a close-up of ...`).
 2. **References**: one sentence per picture.
@@ -72,9 +72,9 @@ Sound: light rain on the platform roof, a low station hum, the rustle of heavy c
 
 Check every item yourself and fix what fails. In the reply name only the items that still fail or could not be checked, each with its reason, and keep the check out of the prompt body.
 
-- [ ] The body is English; only quoted lines, on-screen text and parts the user deliberately keeps use another language
+- [ ] Control phrases are English, the prose keeps to one language, and quoted lines and on-screen text have their original wording
 - [ ] The prompt says one continuous shot, or gives the second of every cut
-- [ ] The first time span states every person's position, facing, and what they hold; the last one holds the ending pose to the end; the whole prompt is about 300 words by estimate
+- [ ] The first time span states every person's position, facing, and what they hold; the last one holds the ending pose to the end; the length is within section 2 by estimate
 - [ ] The touch that makes a pose names who is in front or behind, which way both face, which surfaces touch, and where the arms go; hands that change nothing are left out
 - [ ] Every sentence still reads correctly with the `@{...}` references removed, and each picture's use is stated in slot order
 - [ ] Sound is described, with the music wanted or `No music.`; a prompt with spoken lines excludes subtitles
