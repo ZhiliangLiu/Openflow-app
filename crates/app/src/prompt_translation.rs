@@ -507,7 +507,9 @@ fn character_runs(prompt: &str, belongs: fn(char) -> bool) -> Vec<Range<usize>> 
 }
 
 fn translation_error(error: AppError) -> AppError {
-    if ["app.cancelled", TRANSLATION_INVALID].contains(&error.code().as_str()) {
+    if ["app.cancelled", TRANSLATION_INVALID, TRANSLATION_TOO_LONG]
+        .contains(&error.code().as_str())
+    {
         return error;
     }
     let builder = AppError::builder(ErrorCode::from_static(TRANSLATOR_UNAVAILABLE))
@@ -564,7 +566,13 @@ impl AppHandle {
                 .ok_or_else(|| app_error(TRANSLATOR_UNAVAILABLE))?;
             let request = translation_request(&masked, &selection);
             let reply = self
-                .stream_text_reply(selection, request, TRANSLATION_INVALID, cancel)
+                .stream_text_reply(
+                    selection,
+                    request,
+                    TRANSLATION_INVALID,
+                    TRANSLATION_TOO_LONG,
+                    cancel,
+                )
                 .await
                 .map_err(translation_error)?;
             parse_reply(&reply)

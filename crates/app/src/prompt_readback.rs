@@ -307,6 +307,7 @@ impl AppHandle {
                     reader,
                     text_request,
                     "app.prompt_readback_invalid",
+                    "app.prompt_readback_invalid",
                     &cancel,
                 )
                 .await?;
@@ -476,6 +477,7 @@ impl AppHandle {
         selection: ModelSelection,
         request: TextRequest,
         invalid_code: &'static str,
+        truncated_code: &'static str,
         cancel: &CancellationToken,
     ) -> Result<String, AppError> {
         let model = AppModelStream::new(Arc::downgrade(&self.0));
@@ -487,9 +489,10 @@ impl AppHandle {
                     TextEvent::TextDelta { text, .. } => reply.push_str(&text),
                     TextEvent::Finished { reason } => {
                         return match reason {
-                            FinishReason::Length
-                            | FinishReason::ContentFilter
-                            | FinishReason::ToolCalls => Err(app_error(invalid_code)),
+                            FinishReason::Length => Err(app_error(truncated_code)),
+                            FinishReason::ContentFilter | FinishReason::ToolCalls => {
+                                Err(app_error(invalid_code))
+                            }
                             _ => Ok(reply),
                         };
                     }

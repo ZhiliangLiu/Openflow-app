@@ -56,6 +56,8 @@ const DURATION_PLACEHOLDER: &str = "S.SS";
 const COLAB_PROVIDER_ID: &str = "colab";
 const COLAB_MAXIMUM_CHARACTERS: usize = 4_000;
 const ENGLISH_BODY: &str = "English prose, with other languages only in <d>[Chinese] ...</d> or quoted dialogue and on-screen text";
+const KEPT_LANGUAGE_ADVICE: &str = "The user chose to send this wording untranslated, so keep its language.";
+const SENT_LANGUAGE_ADVICE: &str = "The text is sent as written. Write a new or fully rewritten prompt in English. For a smaller edit do not translate the existing text to pass this check: the user can turn on `Translate video prompts to English before sending` or `Keep my wording in its original language` below the prompt, or ask for an English version.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PromptOrigin {
@@ -113,6 +115,14 @@ impl PromptPolicyInput<'_> {
             Severity::Warning
         } else {
             self.structure_severity()
+        }
+    }
+
+    fn language_advice(&self) -> &'static str {
+        if self.keeps_language {
+            KEPT_LANGUAGE_ADVICE
+        } else {
+            SENT_LANGUAGE_ADVICE
         }
     }
 }
@@ -482,7 +492,8 @@ fn author_language_finding(input: &PromptPolicyInput<'_>) -> Option<PromptPolicy
             LANGUAGE,
             input.language_severity(),
             format!(
-                "This model needs an English prompt body, but \"{text}\" is outside dialogue and quoted on-screen text. Self-hosted H3 and Gemini Omni do not translate it. Write it in English."
+                "This model needs an English prompt body, but \"{text}\" is outside dialogue and quoted on-screen text. {}",
+                input.language_advice()
             ),
             ENGLISH_BODY,
         )
@@ -514,23 +525,31 @@ fn reference_language_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolic
                         LANGUAGE,
                         input.language_severity(),
                         format!(
-                            "This model needs an English prompt body, but the reference to `{}` writes \"{foreign}\" into it. Use @{{entity#image}} with an English phrase, or @{{entity#anchor}} when the entity has an English anchor.",
-                            reference.address()
+                            "This model needs an English prompt body, but the reference to `{}` writes \"{foreign}\" into it. An English prompt uses @{{entity#image}} with an English phrase, or @{{entity#anchor}} when the entity has an English anchor. {}",
+                            reference.address(),
+                            input.language_advice()
                         ),
                         ENGLISH_BODY,
                     )
                     .from_reference(reference, foreign)
                 });
             }
+            let phrase = if input.translates_before_send {
+                "an anchor phrase"
+            } else {
+                "an English anchor phrase"
+            };
             Some(
                 PromptPolicyFinding::new(
                     ASSET_LANGUAGE,
                     input.structure_severity(),
                     format!(
-                        "This model needs an English prompt body, but the reference to `{}` expands to \"{foreign}\" in the compiled prompt, because the asset has no English anchor. Replace it with @{{entity#image}} plus an English anchor phrase, or add <anchor lang=\"en\"> to the asset.",
+                        "This model needs an English prompt body, but the reference to `{}` expands to \"{foreign}\" in the compiled prompt, because the asset has no English anchor. Replace it with @{{entity#image}} plus {phrase}, or add <anchor lang=\"en\"> to the asset.",
                         reference.address()
                     ),
-                    "<anchor lang=\"en\"> on the selected variant, or @{entity#image} with an English phrase",
+                    format!(
+                        "<anchor lang=\"en\"> on the selected variant, or @{{entity#image}} with {phrase}"
+                    ),
                 )
                 .from_reference(reference, foreign),
             )
@@ -852,6 +871,39 @@ mod tests {
             found(&kept),
             [(LANGUAGE, Severity::Warning), (LANGUAGE, Severity::Warning)]
         );
+    }
+
+    #[test]
+    fn language_messages_never_ask_for_a_translation_the_user_did_not_choose() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        let prompt = PLAIN.replace("[Shot 1] Rain.", "[Shot 1] @{linxiao} 走来。");
+        let start = prompt.find("@{linxiao}").expect("reference");
+        let range = start..start + "@{linxiao}".len();
+        let chosen = [PromptReferenceText::new("linxiao", range.clone(), "黑发微乱。", true)];
+        let mut checked = input(h3, PromptOrigin::Proposal, &prompt);
+        checked.reference_texts = &chosen;
+        for (keeps_language, advice) in
+            [(false, SENT_LANGUAGE_ADVICE), (true, KEPT_LANGUAGE_ADVICE)]
+        {
+            checked.keeps_language = keeps_language;
+            let findings = check_prompt_policy(&checked);
+            assert_eq!(findings.len(), 2);
+            assert!(findings.iter().all(|finding| finding.message.ends_with(advice)));
+        }
+        checked.keeps_language = false;
+        let expanded = [PromptReferenceText::new("linxiao", range, "黑发微乱。", false)];
+        checked.reference_texts = &expanded;
+        for (translates_before_send, asks_for_english) in [(false, true), (true, false)] {
+            checked.translates_before_send = translates_before_send;
+            let findings = check_prompt_policy(&checked);
+            let asset = findings
+                .iter()
+                .find(|finding| finding.code == ASSET_LANGUAGE)
+                .expect("asset finding");
+            for text in [&asset.message, &asset.expected] {
+                assert_eq!(text.contains("an English anchor phrase"), asks_for_english);
+            }
+        }
     }
 
     #[test]

@@ -216,6 +216,10 @@ fn sse_data(payload: Value) -> String {
 }
 
 pub(crate) fn sse_text_response(text: &str) -> ScriptedResponse {
+    sse_finished_text_response(text, "stop")
+}
+
+pub(crate) fn sse_finished_text_response(text: &str, finish_reason: &str) -> ScriptedResponse {
     ScriptedResponse::sse(vec![
         sse_data(json!({
             "id": "chatcmpl-1",
@@ -230,7 +234,7 @@ pub(crate) fn sse_text_response(text: &str) -> ScriptedResponse {
             "choices": [{
                 "index": 0,
                 "delta": {},
-                "finish_reason": "stop"
+                "finish_reason": finish_reason
             }],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5}
         })),

@@ -1,7 +1,7 @@
 use crate::common;
 use crate::prompt_help::{
     FakeProviderServer, ScriptedResponse, configure_test_provider, request_text,
-    request_tool_names, set_prompt_translation, sse_text_response,
+    request_tool_names, set_prompt_translation, sse_finished_text_response, sse_text_response,
 };
 
 use std::path::{Path, PathBuf};
@@ -1726,17 +1726,20 @@ async fn failed_translations_never_submit_a_video() {
         sse_text_response("On a rainy night, a man walks over."),
         translation_reply("⟦1⟧ On a rainy night, ⟦3⟧ walks over and says, ⟦2⟧ Rain.⟦4⟧"),
         translation_reply(NIGHT_MASKED),
+        sse_finished_text_response("{\"prompt\": \"On a rainy", "length"),
     ]);
     let mut project = start_translation_project(&temp, &server).await;
     let handle = project.handle.clone();
     let mut failures = Vec::new();
-    for _ in 0..3 {
-        failures.push((
-            run_nodes(&handle, &["night"]).await,
-            "app.prompt_translation_invalid",
-        ));
+    for code in [
+        "app.prompt_translation_invalid",
+        "app.prompt_translation_invalid",
+        "app.prompt_translation_invalid",
+        "app.prompt_translation_too_long",
+    ] {
+        failures.push((run_nodes(&handle, &["night"]).await, code));
     }
-    assert_eq!(server.recorded_requests().len(), 3);
+    assert_eq!(server.recorded_requests().len(), 4);
     for setting in [
         serde_json::json!({
             "providerId": "local-test",
@@ -1764,7 +1767,7 @@ async fn failed_translations_never_submit_a_video() {
             Some(*code)
         );
     }
-    assert_eq!(server.recorded_requests().len(), 3);
+    assert_eq!(server.recorded_requests().len(), 4);
     assert_eq!(project.provider.generate_calls(), 0);
 
     set_prompt_translation(&handle, Value::Null).await;
