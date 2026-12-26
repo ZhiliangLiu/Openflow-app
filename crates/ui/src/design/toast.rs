@@ -809,6 +809,9 @@ mod tests {
                     cx.read_from_clipboard().and_then(|item| item.text()),
                     Some("Full report".to_owned())
                 );
+                window.render_frame(cx);
+                assert!(window.try_find(toast_child(0, "toast-message")).is_some());
+                assert!(window.try_find(toast_child(1, "toast-message")).is_some());
                 Toast::info("Saved").push(window, cx);
                 Toast::success("Done").push(window, cx);
                 window.render_frame(cx);
@@ -822,7 +825,6 @@ mod tests {
                 assert!(window.try_find(toast_child(3, "toast-card")).is_some());
                 assert!(window.try_find(toast_child(2, "toast-copy")).is_none());
                 assert!(window.try_find(toast_child(3, "toast-copy")).is_none());
-                assert!(window.try_find(toast_child(0, "toast-message")).is_some());
                 assert!(window.try_find(toast_child(1, "toast-message")).is_some());
                 assert!(window.try_find(toast_child(2, "toast-message")).is_none());
                 assert!(window.try_find(toast_child(3, "toast-message")).is_none());
