@@ -20,7 +20,7 @@ pub(crate) const TOO_LONG: DiagnosticCode = DiagnosticCode::new("project_model.p
 pub(crate) const FIRST_FRAME_SENTENCE: &str = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.";
 pub(crate) const BOTH_FRAMES_SENTENCE: &str = "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.";
 pub(crate) const LAST_FRAME_SENTENCE: &str = "How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the S.SS-second mark of the target video.";
-const FRAME_SENTENCE_OPENINGS: [&str; 2] = [
+pub(crate) const FRAME_SENTENCE_OPENINGS: [&str; 2] = [
     "For the target video, at 0.00 seconds into the target video",
     "How the reference pictures align with the target video",
 ];
@@ -79,6 +79,7 @@ pub(crate) struct PromptPolicyInput<'a> {
     pub(crate) effective: EffectivePromptPolicy,
     pub(crate) origin: PromptOrigin,
     pub(crate) keeps_language: bool,
+    pub(crate) translates_before_send: bool,
     pub(crate) prompt: &'a str,
     pub(crate) first_frame: bool,
     pub(crate) last_frame: bool,
@@ -112,6 +113,42 @@ impl PromptPolicyInput<'_> {
             Severity::Warning
         } else {
             self.structure_severity()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PromptPolicyFacts {
+    pub(crate) first_frame: bool,
+    pub(crate) last_frame: bool,
+    pub(crate) has_references: bool,
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) spoken_lines: Vec<String>,
+    pub(crate) maximum_characters: Option<usize>,
+}
+
+impl PromptPolicyFacts {
+    pub(crate) fn input<'a>(
+        &'a self,
+        effective: EffectivePromptPolicy,
+        origin: PromptOrigin,
+        prompt: &'a str,
+        rendered: &'a str,
+    ) -> PromptPolicyInput<'a> {
+        PromptPolicyInput {
+            effective,
+            origin,
+            keeps_language: false,
+            translates_before_send: false,
+            prompt,
+            first_frame: self.first_frame,
+            last_frame: self.last_frame,
+            has_references: self.has_references,
+            duration_seconds: self.duration_seconds,
+            spoken_lines: &self.spoken_lines,
+            reference_texts: &[],
+            rendered: Some(rendered),
+            maximum_characters: self.maximum_characters,
         }
     }
 }
@@ -231,11 +268,13 @@ pub(crate) fn check_prompt_policy(input: &PromptPolicyInput<'_>) -> Vec<PromptPo
     if has_fixed_layout(input.effective) {
         findings.extend(markup_findings(input));
     }
-    if policy.language == PromptLanguage::English {
+    if policy.language == PromptLanguage::English && !input.translates_before_send {
         findings.extend(author_language_finding(input));
     }
     findings.extend(reference_language_findings(input));
-    findings.extend(length_finding(input));
+    if !input.translates_before_send {
+        findings.extend(length_finding(input));
+    }
     findings
 }
 
@@ -468,7 +507,9 @@ fn reference_language_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolic
             let text = unquoted_prose(reference.text());
             let foreign = text.get(first_cjk_run(&text)?)?;
             if reference.chosen_text() {
-                return (policy.language == PromptLanguage::English).then(|| {
+                let is_reported =
+                    policy.language == PromptLanguage::English && !input.translates_before_send;
+                return is_reported.then(|| {
                     PromptPolicyFinding::new(
                         LANGUAGE,
                         input.language_severity(),
@@ -540,10 +581,15 @@ fn quoted_blanked(text: &str) -> String {
     prose
 }
 
-fn blank_quotations(prose: &mut String) {
-    for (open, close) in QUOTATION_MARKS {
-        blank_pairs(prose, open, close);
-    }
+fn blank_quotations(prose: &mut String) -> Vec<Range<usize>> {
+    QUOTATION_MARKS
+        .into_iter()
+        .flat_map(|(open, close)| blank_pairs(prose, open, close))
+        .collect()
+}
+
+pub(crate) fn quotation_ranges(text: &str) -> Vec<Range<usize>> {
+    blank_quotations(&mut text.to_owned())
 }
 
 fn blank_pairs(prose: &mut String, open: &str, close: &str) -> Vec<Range<usize>> {
@@ -735,6 +781,7 @@ mod tests {
             effective,
             origin,
             keeps_language: false,
+            translates_before_send: false,
             prompt,
             first_frame: false,
             last_frame: false,
@@ -805,6 +852,33 @@ mod tests {
             found(&kept),
             [(LANGUAGE, Severity::Warning), (LANGUAGE, Severity::Warning)]
         );
+    }
+
+    #[test]
+    fn translation_defers_prose_language_and_length_but_keeps_structure_and_asset_checks() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        let prompt = PLAIN.replace("[Shot 1] Rain.", "[Shot 1] @{linxiao} 走来。");
+        let start = prompt.find("@{linxiao}").expect("reference");
+        let range = start..start + "@{linxiao}".len();
+        let rendered = "字".repeat(COLAB_MAXIMUM_CHARACTERS + 1);
+        let chosen = [PromptReferenceText::new("linxiao", range.clone(), "黑发微乱。", true)];
+        let mut translated = input(h3, PromptOrigin::CheckedDraft, &prompt);
+        translated.translates_before_send = true;
+        translated.rendered = Some(&rendered);
+        translated.maximum_characters = Some(COLAB_MAXIMUM_CHARACTERS);
+        translated.reference_texts = &chosen;
+        assert_eq!(found(&translated), Vec::new());
+        let expanded = [PromptReferenceText::new("linxiao", range, "黑发微乱。", false)];
+        translated.reference_texts = &expanded;
+        translated.first_frame = true;
+        assert_eq!(
+            found(&translated),
+            [(FRAME_LINE, Severity::Error), (ASSET_LANGUAGE, Severity::Error)]
+        );
+        translated.first_frame = false;
+        translated.prompt = "雨夜。";
+        translated.reference_texts = &[];
+        assert_eq!(found(&translated), [(KEY_ORDER, Severity::Error)]);
     }
 
     #[test]

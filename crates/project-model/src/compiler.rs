@@ -5244,6 +5244,7 @@ pub struct PromptReferenceText {
     prompt_range: Range<usize>,
     text: String,
     chosen_text: bool,
+    english_anchor: bool,
 }
 
 impl PromptReferenceText {
@@ -5259,7 +5260,13 @@ impl PromptReferenceText {
             range,
             text: text.into(),
             chosen_text,
+            english_anchor: false,
         }
+    }
+
+    pub fn with_english_anchor(mut self, english_anchor: bool) -> Self {
+        self.english_anchor = english_anchor;
+        self
     }
 
     pub fn with_prompt_range(mut self, prompt_range: Range<usize>) -> Self {
@@ -5285,6 +5292,10 @@ impl PromptReferenceText {
 
     pub fn chosen_text(&self) -> bool {
         self.chosen_text
+    }
+
+    pub fn is_english_anchor(&self) -> bool {
+        self.english_anchor
     }
 }
 
@@ -7263,6 +7274,7 @@ fn compile_with_prompt(
                 selector,
                 Some(SelectorValue::Name | SelectorValue::Summary | SelectorValue::Desc)
             ),
+            resolved.anchor_en().map(str::to_owned),
         ));
         if image_or_video && !quoted && !selects_character_name {
             let mut names = expanded_character_names(
@@ -7337,17 +7349,17 @@ fn compile_with_prompt(
     );
     let reference_texts = reference_fragments
         .into_iter()
-        .map(|(fragment_range, range, address, chosen_text)| {
+        .map(|(fragment_range, range, address, chosen_text, english_anchor)| {
             let expanded = fragments.get(fragment_range).unwrap_or_default();
             let prompt_range = decoded_prompt_offset(&prompt_input, range.start)
                 ..decoded_prompt_offset(&prompt_input, range.end);
-            PromptReferenceText::new(
-                address,
-                range,
-                fragment_text(expanded, &group_indexes),
-                chosen_text,
-            )
-            .with_prompt_range(prompt_range)
+            let text = fragment_text(expanded, &group_indexes);
+            let is_english_anchor = english_anchor.is_some_and(|anchor| {
+                !anchor.trim().is_empty() && anchor.trim() == text.trim()
+            });
+            PromptReferenceText::new(address, range, text, chosen_text)
+                .with_prompt_range(prompt_range)
+                .with_english_anchor(is_english_anchor)
         })
         .collect();
     append_style_image_anchors(&mut fragments, &style_references, &slots, &group_indexes);

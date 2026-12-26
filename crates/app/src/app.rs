@@ -31,6 +31,7 @@ mod project_trash;
 mod prompt_help;
 mod prompt_policy;
 mod prompt_readback;
+mod prompt_translation;
 mod provider_settings;
 mod runtime;
 mod scratch;
@@ -71,6 +72,7 @@ pub use prompt_readback::{
     PromptReadback, PromptReadbackInput, PromptReadbackLine, PromptReadbackMismatch,
     PromptReadbackRequest, PromptReadbackView,
 };
+pub use prompt_translation::PromptTranslator;
 pub use runtime::AppHandle;
 pub use seam_repair::{
     SeamRepairBlock, SeamRepairOption, SeamRepairPlan, SeamRepairReceipt, SeamRepairRequest,

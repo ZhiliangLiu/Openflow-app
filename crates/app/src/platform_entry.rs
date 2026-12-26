@@ -44,9 +44,10 @@ use crate::adapters::{
 };
 use crate::prompt_help::storyboard_spoken_lines;
 use crate::prompt_policy::{
-    PromptOrigin, PromptPolicyInput, check_prompt_policy, known_duration,
+    PromptOrigin, PromptPolicyFacts, PromptPolicyInput, check_prompt_policy, known_duration,
     maximum_prompt_characters, plan_has_references,
 };
+use crate::prompt_translation::PromptTranslation;
 use crate::semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
     SemanticMediaSource, SemanticProviderIdentity, SemanticProviderRequest, SemanticReadToken,
@@ -2029,11 +2030,37 @@ fn role_limit_diagnostics(
         .collect()
 }
 
+fn prompt_policy_facts(
+    core: &CoreSemanticSnapshot,
+    plan: &CompilePlan,
+    provider_schema: &ModelParameterSchema,
+) -> PromptPolicyFacts {
+    let has_role = |role: InputRole| plan.slots().iter().any(|slot| slot.role() == role);
+    let default_duration = provider_schema
+        .parameters
+        .iter()
+        .find(|parameter| parameter.key == "duration")
+        .and_then(|parameter| parameter.default.as_ref())
+        .and_then(scalar_text);
+    PromptPolicyFacts {
+        first_frame: has_role(InputRole::FirstFrame),
+        last_frame: has_role(InputRole::LastFrame),
+        has_references: plan_has_references(plan),
+        duration_seconds: known_duration(
+            plan.params().get("duration"),
+            default_duration.as_deref(),
+        ),
+        spoken_lines: storyboard_spoken_lines(core, plan.node()),
+        maximum_characters: maximum_prompt_characters(&provider_schema.provider_id),
+    }
+}
+
 fn prompt_policy_diagnostics(
     core: &CoreSemanticSnapshot,
     plan: &CompilePlan,
     provider_schema: &ModelParameterSchema,
     resolved: &SemanticNodeSchema,
+    translates_before_send: bool,
     prompt_override: Option<&str>,
     rendered: &str,
 ) -> Vec<Diagnostic> {
@@ -2044,33 +2071,16 @@ fn prompt_policy_diagnostics(
         return Vec::new();
     };
     let metadata = row.generation_prompt_metadata();
-    let has_role = |role: InputRole| plan.slots().iter().any(|slot| slot.role() == role);
-    let default_duration = provider_schema
-        .parameters
-        .iter()
-        .find(|parameter| parameter.key == "duration")
-        .and_then(|parameter| parameter.default.as_ref())
-        .and_then(scalar_text);
-    let spoken_lines = storyboard_spoken_lines(core, plan.node());
+    let facts = prompt_policy_facts(core, plan, provider_schema);
+    let prompt = prompt_override
+        .or(row.generation_prompt())
+        .unwrap_or_default();
     check_prompt_policy(&PromptPolicyInput {
-        effective,
-        origin: PromptOrigin::of(metadata),
         keeps_language: metadata
             .keeps_language_for(&provider_schema.provider_id, &provider_schema.model),
-        prompt: prompt_override
-            .or(row.generation_prompt())
-            .unwrap_or_default(),
-        first_frame: has_role(InputRole::FirstFrame),
-        last_frame: has_role(InputRole::LastFrame),
-        has_references: plan_has_references(plan),
-        duration_seconds: known_duration(
-            plan.params().get("duration"),
-            default_duration.as_deref(),
-        ),
-        spoken_lines: &spoken_lines,
+        translates_before_send,
         reference_texts: plan.reference_texts(),
-        rendered: Some(rendered),
-        maximum_characters: maximum_prompt_characters(&provider_schema.provider_id),
+        ..facts.input(effective, PromptOrigin::of(metadata), prompt, rendered)
     })
     .into_iter()
     .map(|finding| {
@@ -2823,13 +2833,23 @@ impl AppHandle {
         node: &NodeKey,
     ) -> Option<SemanticModelSchema> {
         let scope = self.capture_semantic_run_scope().ok()?;
-        match self.resolve_semantic_node_schema(&scope, node).await {
-            Ok(Ok(resolved)) => resolved
-                .provider_schema
-                .as_ref()
-                .map(SemanticModelSchema::from_provider),
-            _ => None,
-        }
+        self.semantic_node_schema_in_scope(&scope, node)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) async fn semantic_node_schema_in_scope(
+        &self,
+        scope: &SemanticRunScope,
+        node: &NodeKey,
+    ) -> Result<Option<SemanticModelSchema>, AppError> {
+        let resolved = self.resolve_semantic_node_schema(scope, node).await?;
+        Ok(resolved
+            .ok()
+            .and_then(|resolved| resolved.provider_schema)
+            .as_ref()
+            .map(SemanticModelSchema::from_provider))
     }
 
     pub fn capture_semantic_run_scope(&self) -> Result<SemanticRunScope, AppError> {
@@ -3087,6 +3107,9 @@ impl AppHandle {
                         .provider_schema
                         .as_ref()
                         .map(|provider_schema| render_preview_prompt(&plan, provider_schema));
+                    let translation = resolved.provider_schema.as_ref().and_then(|schema| {
+                        self.planned_prompt_translation(core, &plan, schema)
+                    });
                     let mut policy_diagnostics = Vec::new();
                     if let (Some(provider_schema), Some(rendered)) =
                         (&resolved.provider_schema, &rendered_prompt)
@@ -3101,6 +3124,7 @@ impl AppHandle {
                             &plan,
                             provider_schema,
                             &resolved,
+                            translation.is_some(),
                             prompt_override,
                             rendered,
                         ));
@@ -3165,7 +3189,8 @@ impl AppHandle {
                             fingerprint,
                             resolved.identity,
                             price_request,
-                        ),
+                        )
+                        .with_translation(translation),
                     ));
                 }
                 _ => {
@@ -3186,6 +3211,35 @@ impl AppHandle {
                 "media facts for a required input",
             ),
         ]))
+    }
+
+    fn planned_prompt_translation(
+        &self,
+        core: &CoreSemanticSnapshot,
+        plan: &CompilePlan,
+        provider_schema: &ModelParameterSchema,
+    ) -> Option<PromptTranslation> {
+        let effective = provider_schema.effective_prompt_policy()?;
+        let metadata = core.row(plan.node().as_str())?.generation_prompt_metadata();
+        if !metadata.is_checked() {
+            return None;
+        }
+        let translator = self.prompt_translator_for(
+            Some(effective),
+            metadata.keeps_language_for(&provider_schema.provider_id, &provider_schema.model),
+        )?;
+        Some(PromptTranslation {
+            translator,
+            effective,
+            facts: prompt_policy_facts(core, plan, provider_schema),
+            syntax: provider_schema.effective_prompt_slot_syntax(),
+            english_anchors: plan
+                .reference_texts()
+                .iter()
+                .filter(|reference| reference.is_english_anchor())
+                .map(|reference| reference.text().to_owned())
+                .collect(),
+        })
     }
 
     async fn resolve_semantic_node_schema(

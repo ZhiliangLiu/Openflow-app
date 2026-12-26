@@ -303,7 +303,12 @@ impl AppHandle {
             }
             let text_request = readback_text_request(&view, &request.language, &reader)?;
             let reply = handle
-                .stream_readback_reply(reader, text_request, &cancel)
+                .stream_text_reply(
+                    reader,
+                    text_request,
+                    "app.prompt_readback_invalid",
+                    &cancel,
+                )
                 .await?;
             let readback =
                 parse_reply(&reply).ok_or_else(|| app_error("app.prompt_readback_invalid"))?;
@@ -466,15 +471,16 @@ impl AppHandle {
         }
     }
 
-    async fn stream_readback_reply(
+    pub(crate) async fn stream_text_reply(
         &self,
-        reader: ModelSelection,
+        selection: ModelSelection,
         request: TextRequest,
+        invalid_code: &'static str,
         cancel: &CancellationToken,
     ) -> Result<String, AppError> {
         let model = AppModelStream::new(Arc::downgrade(&self.0));
         let read = async {
-            let mut events = model.stream(reader, request, cancel.clone()).await?;
+            let mut events = model.stream(selection, request, cancel.clone()).await?;
             let mut reply = String::new();
             while let Some(event) = events.next().await {
                 match event? {
@@ -483,9 +489,7 @@ impl AppHandle {
                         return match reason {
                             FinishReason::Length
                             | FinishReason::ContentFilter
-                            | FinishReason::ToolCalls => {
-                                Err(app_error("app.prompt_readback_invalid"))
-                            }
+                            | FinishReason::ToolCalls => Err(app_error(invalid_code)),
                             _ => Ok(reply),
                         };
                     }

@@ -1651,6 +1651,14 @@ fn english_body_video_models_expand_the_english_anchor_without_chinese_text() {
             "{id}"
         );
         assert_eq!(plan.slots().len(), 1);
+        assert_eq!(
+            plan.reference_texts()
+                .iter()
+                .map(|reference| (reference.text(), reference.is_english_anchor()))
+                .collect::<Vec<_>>(),
+            [("an english look", true), ("an english look", true)],
+            "{id}"
+        );
         let unpreferred = anchored_video_plan(&entity, &prompt, &video_schema());
         assert!(!compiled_prompt_text(&unpreferred).contains("an english look"));
     }
@@ -1697,6 +1705,12 @@ fn anchor_selector_expands_text_only_and_warns_when_the_anchor_is_missing() {
     }
     let fallback = anchored_video_plan(&entity, "@{linxiao/elder#anchor}", &video_schema());
     assert_eq!(compiled_prompt_text(&fallback), "须发花白。");
+    assert!(
+        fallback
+            .reference_texts()
+            .iter()
+            .all(|reference| !reference.is_english_anchor())
+    );
     assert!(fallback.slots().is_empty());
     let warning = fallback
         .diagnostics()
