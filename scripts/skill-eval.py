@@ -60,7 +60,7 @@ FRAME_LINE = re.compile(r"(For|How the reference pictures align with) the target
 CLOCK = re.compile(r"\d+(?:\.\d+)?\s?(?:seconds|秒)|(?<!\] )\b[Aa]t \d\d:\d\d\.\d+")
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 QUOTED = re.compile(r'<d>.*?</d>|“[^”]*”|「[^」]*」|"[^"]*"', re.S)
-SIGN_CUES = ("reading ", "reads ", "写着", "写有")
+SIGN_CUES = ("reading", "reads", "写着", "写有")
 NATIVE_MARKER = re.compile(
     r"<(?:Picture|Video|Audio) \d+>|</?(?:FIRST|LAST)_FRAME>|<(?:IMAGE|VIDEO|AUDIO)_REF_\d+>|<<<\w+>>>|\{\{ref \d+\}\}|\[(?:Image|Video|Audio) ?\d+\]"
 )
@@ -271,7 +271,7 @@ def measure(case: dict, project: Path) -> str:
 
 
 def speaks_cjk(prompt: str) -> bool:
-    return any(CJK.search(quote.group()) and not prompt[: quote.start()].endswith(SIGN_CUES) for quote in QUOTED.finditer(prompt))
+    return any(CJK.search(quote.group()) and not prompt[: quote.start()].rstrip(" :：").endswith(SIGN_CUES) for quote in QUOTED.finditer(prompt))
 
 
 def measure_prompt(prompt: str, model: str, roles: set, english: bool = False) -> str:
@@ -354,7 +354,8 @@ def check_measurements() -> None:
     assert "NO SUBTITLES GUARD" in measure_prompt(spoken, "gemini-omni", set())
     assert "GUARD" not in measure_prompt(spoken + " No subtitles, no on-screen text.", "gemini-omni", set())
     assert "GUARD" not in measure_prompt('He says, "Stay." A sign reading "营业中".', "gemini-omni", set())
-    assert "GUARD" not in measure_prompt('牌子上写着"营业中"。门开着。', "gemini-omni", set())
+    for sign in ('写着"营业中"', "写着：“营业中”"):
+        assert "GUARD" not in measure_prompt(f"牌子上{sign}。门开着。", "gemini-omni", set())
 
 
 def character_names() -> list[str]:

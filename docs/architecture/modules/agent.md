@@ -277,7 +277,7 @@ For a video model whose effective prompt policy is English, the `<node>` attribu
 | --- | --- | --- | --- |
 | `true` | either | the prompt as written | the user's language; the summary says once that the model expects English |
 | `false` | `true` | prose translated to English by `app` for that run | editable prose in the user's or project language, with no English copy |
-| `false` | `false` | the prompt as written | a new prompt in English; an existing prompt in another language is not translated, and the user chooses between the setting, the keep switch and an English version |
+| `false` | `false` | the prompt as written | a new prompt in English; an existing prompt in another language is not translated, and the user chooses between the translation switch, the keep switch and an English version |
 
 `app` writes both attributes. The Agent never changes either choice, and prompt help itself sends no translation request.
 

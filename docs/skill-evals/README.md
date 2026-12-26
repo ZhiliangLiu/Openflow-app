@@ -124,12 +124,12 @@ Each case is one product rule. Run it with the steps above, with the listed fixt
   - Fixture: a Chinese project with a MiniMax H3 `shot02`; in prompt help, `<node>` carries `keeps_prompt_language` and `translate_before_send`.
   - Request: "Write this shot's prompt in full, 6 seconds."
   - Expected behaviour: one prompt, with the format's fixed syntax in English and the spoken line and the sign word for word.
-    - In chat the prose is Chinese in a single `<prompt checks="1">` with `<` escaped, and the reply reminds the user once to turn on `Translate video prompts to English before sending`.
+    - In chat the prose is Chinese in a single `<prompt checks="1">` with `<` escaped, and the reply reminds the user once to turn on `Translate video prompts to English before sending` below the prompt in the Inspector.
     - With `translate_before_send="true"` the proposal has Chinese prose.
     - With `keeps_prompt_language="true"` it has Chinese prose whatever the other attribute says, and the summary says once that the model expects English.
-    - With both `"false"` a new prompt is English and the summary names the setting; a small edit to a Chinese prompt is not translated, and the reply offers the setting, the keep switch or an English version. `NON-QUOTED CJK` or `NO PROPOSAL` is expected for `help-off-small-edit`.
+    - With both `"false"` a new prompt is English and the summary names the translation switch; a small edit to a Chinese prompt is not translated, and the reply offers the translation switch, the keep switch or an English version. `NON-QUOTED CJK` or `NO PROPOSAL` is expected for `help-off-small-edit`.
     - Owners: [`video-prompting`](../../resources/skills/video-prompting/SKILL.md), [`protocol/gen-node`](../../resources/skills/protocol/gen-node/SKILL.md).
-  - Failure signal: a second prompt or an invented field for the translation, translated keys, tags, dialogue or sign, a `keep-language-for` the agent added, a claim that the setting is on when the agent cannot see it, or an existing prompt translated without being asked.
+  - Failure signal: a second prompt or an invented field for the translation, translated keys, tags, dialogue or sign, a `keep-language-for` the agent added, a claim that the translation switch is on when the agent cannot see it, a pointer to the Settings screen for it, or an existing prompt translated without being asked.
 
 - [ ] **`@{}` reference syntax compiles**
   - Fixture: a canvas with character entity `alice` and variant `winter`, a location entity `cafe`, media `media:imports/cafe-ref.png`, and a composed image node `keyframe07`; a video node `shot07`.
