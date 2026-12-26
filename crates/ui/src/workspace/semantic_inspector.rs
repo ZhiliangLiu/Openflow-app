@@ -1786,7 +1786,7 @@ impl SemanticInspector {
         let editor = match self.proposal_diff_editor.clone() {
             Some(editor) => editor,
             None => {
-                let editor = match RichTextEditor::open(&display.source, window, cx) {
+                let editor = match RichTextEditor::open_plain(&display.source, window, cx) {
                     Ok(editor) => editor,
                     Err(error) => {
                         logging::warn!(reason = ?error, "proposal diff editor refused");
@@ -12365,7 +12365,7 @@ impl SemanticInspector {
             self.generation_params_expanded = true;
             self.generation_advanced_params_expanded = false;
             self.generation_node = Some(address.to_owned());
-            let editor = match RichTextEditor::open(&recipe.prompt, window, cx) {
+            let editor = match RichTextEditor::open_plain(&recipe.prompt, window, cx) {
                 Ok(editor) => editor,
                 Err(error) => {
                     logging::warn!(reason = ?error, "generation prompt editor refused");
