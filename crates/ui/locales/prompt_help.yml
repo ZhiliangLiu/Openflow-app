@@ -21,8 +21,11 @@ prompt_help.placeholder:
   en: 'Describe the image you want…'
   zh-CN: '描述你想要的画面…'
 prompt_help.empty_hint:
-  en: 'Describe a change, or pick a quick action below.'
-  zh-CN: '描述你的修改，或选择下方的快捷操作。'
+  en: 'Describe a change in your own language, or pick a quick action below. The prompt keeps the language its model needs.'
+  zh-CN: '用你自己的语言描述修改，或选择下方的快捷操作。提示词会保持模型需要的语言。'
+prompt_help.change_note:
+  en: 'AI''s change note: %{summary}'
+  zh-CN: 'AI 的修改说明：%{summary}'
 prompt_help.loading:
   en: 'Loading conversation…'
   zh-CN: '正在加载会话…'

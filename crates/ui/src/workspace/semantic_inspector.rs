@@ -81,6 +81,7 @@ use crate::design::{
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::app_state::MAX_QUEUED_GENERATIONS;
 use crate::state::{AppState, ErrorCenter, UiPreferences};
+use crate::workspace::prompt_readback::{PromptReadbackPanel, ReadbackSources};
 use crate::workspace::seam_review::frame_label;
 use crate::workspace::semantic_library::{
     EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag, entries_from_snapshot,
@@ -806,6 +807,7 @@ pub struct SemanticInspector {
     prefs: Option<Entity<UiPreferences>>,
     body_scroll: ScrollHandle,
     prompt_help_bar: Option<Entity<PromptHelpBar>>,
+    prompt_readback: Option<Entity<PromptReadbackPanel>>,
     prompt_help_reveal: Rc<Cell<bool>>,
     prompt_help_subscription: Option<Subscription>,
     prompt_help_observation: Option<Subscription>,
@@ -1189,6 +1191,7 @@ impl SemanticInspector {
         let visibility_subscription = cx.observe_window_visibility(window, |this, _, window, cx| {
             this.set_window_active(window.is_window_active() && window.is_visible(), cx);
         });
+        let readback_subscription = cx.observe_self(Self::sync_prompt_readback);
         let window_active = window.is_window_active() && window.is_visible();
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET, cx));
@@ -1242,6 +1245,7 @@ impl SemanticInspector {
             prefs: None,
             body_scroll: ScrollHandle::new(),
             prompt_help_bar: None,
+            prompt_readback: None,
             prompt_help_reveal: Rc::new(Cell::new(false)),
             prompt_help_subscription: None,
             prompt_help_observation: None,
@@ -1345,6 +1349,7 @@ impl SemanticInspector {
                 observed,
                 activation_subscription,
                 visibility_subscription,
+                readback_subscription,
                 reference_details_subscription,
             ],
         };
@@ -1383,7 +1388,50 @@ impl SemanticInspector {
         {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
+        self.sync_prompt_readback(cx);
         cx.notify();
+    }
+
+    fn sync_prompt_readback(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self
+            .generation_node_id()
+            .filter(|_| self.is_video_shot())
+            .map(|node| self.generation_node_key(&node, cx))
+        else {
+            self.prompt_readback = None;
+            return;
+        };
+        let current = self.live_prompt(cx);
+        let sources = ReadbackSources {
+            unsaved: self
+                .generation_recipe
+                .as_ref()
+                .is_some_and(|recipe| recipe.prompt() != current),
+            settings_unsaved: self.saving
+                || self.inputs_frame_editor.is_some()
+                || self.generation_params_unsaved(cx),
+            current,
+            proposal: self
+                .prompt_help_bar
+                .as_ref()
+                .and_then(|bar| bar.read(cx).proposed_draft().map(str::to_owned)),
+            request: self
+                .prompt_help_bar
+                .as_ref()
+                .and_then(|bar| bar.read(cx).last_request().map(str::to_owned)),
+        };
+        if let Some(panel) = self
+            .prompt_readback
+            .clone()
+            .filter(|panel| panel.read(cx).node() == &node)
+        {
+            panel.update(cx, |panel, cx| panel.sync(sources, cx));
+            return;
+        }
+        let app_state = self.app_state.clone();
+        let prefs = self.prefs.clone();
+        self.prompt_readback =
+            Some(cx.new(|cx| PromptReadbackPanel::new(app_state, prefs, node, sources, cx)));
     }
 
     fn live_prompt(&self, cx: &App) -> String {
@@ -1500,7 +1548,10 @@ impl SemanticInspector {
                 }
             },
         );
-        let observation = cx.observe(&bar, |_, _, cx| cx.notify());
+        let observation = cx.observe(&bar, |inspector, _, cx| {
+            inspector.sync_prompt_readback(cx);
+            cx.notify();
+        });
         self.prompt_help_bar = Some(bar.clone());
         self.prompt_help_reveal.set(true);
         self.prompt_help_subscription = Some(subscription);
@@ -2273,6 +2324,7 @@ impl SemanticInspector {
         self.prompt_editor_bounds.set(None);
         self.prompt_subscription = None;
         self.prompt_help_bar = None;
+        self.prompt_readback = None;
         self.prompt_help_subscription = None;
         self.prompt_help_observation = None;
         self.proposal_diff_editor = None;
@@ -8248,7 +8300,7 @@ fn preview_slot_concept(role: &str, pending: bool, has_transform: bool) -> Conce
     }
 }
 
-fn compiled_prompt_text_view_style(cx: &App) -> TextViewStyle {
+pub(super) fn compiled_prompt_text_view_style(cx: &App) -> TextViewStyle {
     let theme = cx.global::<AppTheme>();
     TextViewStyle::default().code_block(
         StyleRefinement::default()
@@ -8259,7 +8311,7 @@ fn compiled_prompt_text_view_style(cx: &App) -> TextViewStyle {
     )
 }
 
-fn fenced_markdown(text: &str) -> String {
+pub(super) fn fenced_markdown(text: &str) -> String {
     let fence = fence_for(text);
     format!("{fence}\n{text}\n{fence}")
 }
@@ -12095,6 +12147,7 @@ impl SemanticInspector {
                 self.clear_node_prompt_draft(&node, cx);
             }
             self.close_prompt_help(None, cx);
+            self.prompt_readback = None;
             self.programmatic_prompt = None;
             if self.pending_inputs_focus.as_deref() != Some(address) {
                 self.pending_inputs_focus = None;
@@ -12185,6 +12238,7 @@ impl SemanticInspector {
                                             });
                                         }
                                     }
+                                    inspector.sync_prompt_readback(cx);
                                     cx.notify();
                                 });
                             }
@@ -12289,6 +12343,7 @@ impl SemanticInspector {
         }
         self.refresh_generation_schema(window, cx);
         self.refresh_continuity(cx);
+        self.sync_prompt_readback(cx);
         self.refresh_last_frame_times(&row, snapshot, cx);
         self.sync_title_card_preview_state(node_changed, source_signature, window, cx);
     }
@@ -13888,6 +13943,13 @@ impl SemanticInspector {
             return app::NodeKey::new(row.scope().clone(), node.clone());
         }
         self.app_state.read(cx).node_key(node)
+    }
+
+    fn generation_params_unsaved(&self, cx: &App) -> bool {
+        self.generation_recipe.as_ref().is_some_and(|recipe| {
+            effective_params(self.generation_schema.as_ref(), &self.schema_params(cx))
+                != effective_params(self.generation_schema.as_ref(), recipe.params())
+        })
     }
 
     fn generation_recipe_dirty(&self, cx: &App) -> bool {
@@ -17261,6 +17323,9 @@ impl SemanticInspector {
                         .when_some(self.prompt_help_bar.clone(), |panel, bar| {
                             panel.child(self.revealed_prompt_help(bar))
                         })
+                        .when_some(self.prompt_readback.clone(), |panel, readback| {
+                            panel.child(readback)
+                        })
                         .when_some(preview, |panel, preview| panel.child(preview)),
                 ),
             )
@@ -20337,6 +20402,21 @@ fn schema_parameter_entries(
             let value = input.read(cx).value().trim().to_owned();
             (!value.is_empty()).then(|| (field.key().to_owned(), value))
         })
+        .collect()
+}
+
+fn effective_params(
+    schema: Option<&app::SemanticModelSchema>,
+    params: &[(String, String)],
+) -> BTreeMap<String, String> {
+    schema
+        .into_iter()
+        .flat_map(|schema| schema.parameters())
+        .filter_map(|field| {
+            let value = field.default_value().filter(|value| !value.is_empty())?;
+            Some((field.key().to_owned(), value.to_owned()))
+        })
+        .chain(params.iter().cloned())
         .collect()
 }
 

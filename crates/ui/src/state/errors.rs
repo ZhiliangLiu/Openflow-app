@@ -200,6 +200,8 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.prompt_help_proposal_decided", ErrorClass::ExternalModification),
     ("app.prompt_help_tool_context_missing", ErrorClass::Program),
     ("app.prompt_help_session_running", ErrorClass::Program),
+    ("app.prompt_readback_uncompiled", ErrorClass::Program),
+    ("app.prompt_readback_invalid", ErrorClass::Server),
     ("app.checkpoint_title_invalid", ErrorClass::Program),
     ("app.credential_store_unavailable", ErrorClass::Program),
     ("app.document_too_large", ErrorClass::Program),
