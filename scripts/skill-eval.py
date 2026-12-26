@@ -58,9 +58,13 @@ THREE_KEYS = ["integrated_multimodal_description", "overall_soundscape", "non_di
 SIX_KEYS = ["subject_definitions", "summary", "retention_analysis", "detailed_description", "overall_soundscape", "non_diegetic_music"]
 FRAME_LINE = re.compile(r"(For|How the reference pictures align with) the target video.*\n\n")
 CLOCK = re.compile(r"\d+(?:\.\d+)?\s?(?:seconds|秒)|(?<!\] )\b[Aa]t \d\d:\d\d\.\d+")
-CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
-QUOTED = re.compile(r'<d>.*?</d>|“[^”]*”|「[^」]*」|"[^"]*"', re.S)
-SIGN_CUES = ("reading", "reads", "写着", "写有")
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+QUOTED = re.compile(r'<d>.*?</d>|“[^”]*”|「[^」]*」|『[^』\n]*』|(?<!\d)"[^"\n]*"', re.S)
+SIGN_CUES = re.compile(
+    r"(?:(?<![a-z])(?:reads?|reading|sign|text|caption|(?:sub)?title|titled|label|labeled|(?:hand)?written)"
+    r"|写着|写有|印着|标着|刻着|字样|灯牌|招牌|牌子|标语|字幕|标题|文字)[ :：,，]*$"
+)
+ENGLISH_FORMATS = ("minimax-h3", "gemini-omni")
 NATIVE_MARKER = re.compile(
     r"<(?:Picture|Video|Audio) \d+>|</?(?:FIRST|LAST)_FRAME>|<(?:IMAGE|VIDEO|AUDIO)_REF_\d+>|<<<\w+>>>|\{\{ref \d+\}\}|\[(?:Image|Video|Audio) ?\d+\]"
 )
@@ -153,15 +157,18 @@ def format_rules(skills: Path, name: str) -> str:
     return f'<format_rules reference="{reference}" scope="builtin">\n{body}\n</format_rules>\n'
 
 
-def help_node(case: dict) -> tuple[str, set, bool]:
-    """The prompt format and input roles of the node in a prompt-help request, and whether its text goes out as written."""
-    context = case["request"].split("</prompt_help_context>")[0] + "</prompt_help_context>"
-    node = ET.fromstring(context.strip()).find("node")
+def help_node(case: dict) -> tuple[str, set, bool | None]:
+    """The prompt format, the input roles and expect_english of measure_prompt for the node in a prompt-help request."""
+    context = ET.fromstring(case["request"].split("</prompt_help_context>")[0].strip() + "</prompt_help_context>")
+    node = context.find("node")
     if node is None or not node.get("model"):
         sys.exit(f"case {case['id']} has no node with a model")
     name = format_for_model(node.get("family", ""), node.get("model", ""), node.get("provider", ""))
-    sent_as_written = "true" not in (node.get("translate_before_send"), node.get("keeps_prompt_language"))
-    return name, {given.get("role") for given in node.iter("input")}, sent_as_written
+    policy = context.find(".//prompt_policy")
+    language = policy.get("language") if policy is not None else "en" if name in ENGLISH_FORMATS else None
+    own_language = "true" in (node.get("translate_before_send"), node.get("keeps_prompt_language"))
+    expect_english = None if language is None else language == "en" and not own_language
+    return name, {given.get("role") for given in node.iter("input")}, expect_english
 
 
 def request_text(case: dict, skills: Path) -> str:
@@ -271,23 +278,27 @@ def measure(case: dict, project: Path) -> str:
 
 
 def speaks_cjk(prompt: str) -> bool:
-    return any(CJK.search(quote.group()) and not prompt[: quote.start()].rstrip(" :：").endswith(SIGN_CUES) for quote in QUOTED.finditer(prompt))
+    return any(
+        CJK.search(quote.group()) and not SIGN_CUES.search(prompt[: quote.start()].lower())
+        for quote in QUOTED.finditer(prompt)
+    )
 
 
-def measure_prompt(prompt: str, model: str, roles: set, english: bool = False) -> str:
-    """model is a key of FORMAT_FILES."""
+def measure_prompt(prompt: str, model: str, roles: set, expect_english: bool | None = None) -> str:
+    """model is a key of FORMAT_FILES. Without expect_english only the formats that rely on translation need native prose."""
     unquoted = QUOTED.sub("", prompt)
     prose = re.sub(r"@\{[^}]*\}|\s", "", unquoted).lower()
     chinese = len(re.findall(r"[\u4e00-\u9fff]", prose)) / max(1, len(prose))
     facts = [f"{len(prompt)} characters", f"{chinese:.0%} Chinese"]
     if names := [name for name in character_names() if name in prose]:
         facts.append(f"NAMES OUTSIDE DIALOGUE {names}")
-    if model in ("minimax-h3", "gemini-omni"):
-        stray = len(CJK.findall(prose))
-        if english and stray:
-            facts.append(f"NON-QUOTED CJK {stray}")
-        if not english and not stray:
-            facts.append("NO NATIVE PROSE")
+    if expect_english is None and model in ENGLISH_FORMATS:
+        expect_english = False
+    stray = len(CJK.findall(prose))
+    if expect_english and stray:
+        facts.append(f"NON-QUOTED CJK {stray}")
+    if expect_english is False and not stray:
+        facts.append("NO NATIVE PROSE")
     # H3 names a bound frame as <Picture N> in the frame line and in the opening anchor.
     allowed = r"<Picture \d+>" if model == "minimax-h3" and not roles.isdisjoint({"first-frame", "last-frame"}) else r"(?!)"
     if markers := [marker for marker in NATIVE_MARKER.findall(prompt) if not re.fullmatch(allowed, marker)]:
@@ -323,7 +334,7 @@ def check_measurements() -> None:
     for name, model in (("minimaxH3.md", "minimax-h3"), ("geminiOmni.md", "gemini-omni")):
         blocks = (rules / name).read_text().split("```")
         example = next(block for block in blocks if "@{linxiao#image}" in block).split("\n", 1)[1]
-        facts = measure_prompt(example, model, set(), english=True)
+        facts = measure_prompt(example, model, set(), expect_english=True)
         assert not re.search(r"[A-Z]{4}", facts), f"the example in {name} fails its own checks: {facts}"
         assert "NO HELD ENDING" in measure_prompt("She waves.", model, set())
     assert "TIMES INSIDE A SHOT" in measure_prompt("[Shot 1] She waves at 2.5 seconds.", "minimax-h3", set())
@@ -337,14 +348,36 @@ def check_measurements() -> None:
             text = request_text(case, REPO / "resources/skills")
             context = ET.fromstring(text.split("</prompt_help_context>")[0].strip() + "</prompt_help_context>")
             assert FORMAT_FILES[help_node(case)[0]] in context.find("format_rules").get("reference")
+            node = context.find("node")
+            assert not node.get("keeps_prompt_language") == node.get("translate_before_send") == "true", case["id"]
+    for model, language, kept, translated, expected in (
+        ("minimax-h3", "en", "false", "false", True),
+        ("minimax-h3", "en", "true", "false", False),
+        ("minimax-h3", "en", "false", "true", False),
+        ("minimax-h3", "project", "false", "false", False),
+        ("veo-3", "en", "false", "false", True),
+        ("veo-3", "en", "false", "true", False),
+        ("minimax-h3", None, "false", "false", True),
+        ("veo-3", None, "false", "false", None),
+    ):
+        policy = f'<prompt_policy language="{language}"/>' if language else ""
+        node = f'<node model="{model}" keeps_prompt_language="{kept}" translate_before_send="{translated}"/>'
+        request = f"<prompt_help_context>{node}{policy}</prompt_help_context>"
+        assert help_node({"id": "self-check", "request": request})[2] is expected, request
 
-    for name in ("minimax-h3", "gemini-omni"):
+    for name in ENGLISH_FORMATS:
         quoted = 'He says, <d>[Chinese] 别走了</d> by "营业中".'
-        assert "NON-QUOTED CJK 2" in measure_prompt("她 waves @{林月#image}. 他 waits.", name, set(), english=True)
-        assert "NON-QUOTED CJK" not in measure_prompt(quoted, name, set(), english=True)
+        assert "NON-QUOTED CJK 2" in measure_prompt("她 waves @{林月#image}. 他 waits.", name, set(), expect_english=True)
+        assert "NON-QUOTED CJK" not in measure_prompt(quoted, name, set(), expect_english=True)
         assert "NO NATIVE PROSE" in measure_prompt(quoted, name, set())
         assert "CJK" not in (native := measure_prompt("她挥手。", name, set())) and "NATIVE" not in native
-    assert "NON-QUOTED CJK" not in measure_prompt("她挥手。", "seedance", set(), english=True)
+    assert "NON-QUOTED CJK 3" in measure_prompt("她挥手。", "generic", set(), expect_english=True)
+    assert "NO NATIVE PROSE" in measure_prompt("She waves.", "generic", set(), expect_english=False)
+    assert "NO NATIVE PROSE" not in measure_prompt("She waves.", "generic", set())
+    assert "NON-QUOTED CJK 3" in measure_prompt('A 6" pipe.\n她挥手。\nHe says, "Stay."', "generic", set(), expect_english=True)
+    assert "NON-QUOTED CJK" not in measure_prompt('A 6" pipe under a sign reading "营业中".', "generic", set(), expect_english=True)
+    assert "NON-QUOTED CJK" not in measure_prompt("A sign reading 『营业中』.", "generic", set(), expect_english=True)
+    assert "NON-QUOTED CJK 1" in measure_prompt("\uf900 waves.", "generic", set(), expect_english=True)
     frame = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
     assert "MARKERS" not in measure_prompt(frame, "minimax-h3", {"first-frame"})
     assert "MARKERS ['<Picture 1>']" in measure_prompt(frame, "minimax-h3", set())
@@ -354,7 +387,9 @@ def check_measurements() -> None:
     assert "NO SUBTITLES GUARD" in measure_prompt(spoken, "gemini-omni", set())
     assert "GUARD" not in measure_prompt(spoken + " No subtitles, no on-screen text.", "gemini-omni", set())
     assert "GUARD" not in measure_prompt('He says, "Stay." A sign reading "营业中".', "gemini-omni", set())
-    for sign in ('写着"营业中"', "写着：“营业中”"):
+    assert "NO SUBTITLES GUARD" in measure_prompt("他说：『别走了。』", "gemini-omni", set())
+    assert "NO SUBTITLES GUARD" in measure_prompt('She holds out the bread: "吃吧。"', "gemini-omni", set())
+    for sign in ('写着"营业中"', "写着：“营业中”", "写着，“候车室”", "印着『营业中』", '的灯牌："营业中"', '. Reads "营业中"', ', labeled "营业中"'):
         assert "GUARD" not in measure_prompt(f"牌子上{sign}。门开着。", "gemini-omni", set())
 
 

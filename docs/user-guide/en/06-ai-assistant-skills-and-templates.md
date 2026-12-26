@@ -282,10 +282,10 @@ The Assistant writes each video prompt in the format of the node's model:
 
 MiniMax H3 and Gemini Omni expect English, but you can write and edit their prompts in your own language. Choose the text model that translates in the `Assistant`, then turn on `Translate video prompts to English before sending` below the prompt in the `Inspector`. The switch appears for [video models that need an English prompt](03-semantic-library-and-entities.md#prompt-rules-of-the-selected-video-model) and applies to all projects. Openflow then translates the descriptions when you generate a video, alone or in a batch:
 
-- You keep one prompt, in the language you wrote it. Editing, `Preview compile`, `Read back in your language`, and AI help proposals never translate it.
+- You keep one prompt, in the language you wrote it. Editing, `Preview compile`, `Read back in your language`, and `AI help` proposals never translate it.
 - Dialogue, lyrics, on-screen text, references, and the format's fixed English words are not translated.
 - Each new run can send one more request to the text model, which uses that model's quota.
-- Videos made before Openflow checked prompts are sent as they are until you change their text in the `Inspector` while the switch is on, accept a proposal from `AI help`, or have the Assistant rewrite the whole prompt.
+- Videos made before Openflow checked prompts are sent as they are until you change their text and save in the `Inspector` while the switch is on, accept a proposal from `AI help`, or have the Assistant rewrite the whole prompt.
 - Prompts for other video models, images, and audio are not translated.
 
 When translation is off, `AI help` writes new prompts for these models in English and tells you about the switch. It does not translate an existing prompt in another language; it asks you to choose. In a normal conversation the Assistant writes in your project language and reminds you to turn translation on. [`Keep my wording in its original language`](03-semantic-library-and-entities.md#prompt-rules-of-the-selected-video-model) comes first: a video with `Keep my wording in its original language` on is sent in your language without translation. A small edit changes only the words you asked about.

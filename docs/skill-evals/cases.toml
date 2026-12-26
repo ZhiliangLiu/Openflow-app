@@ -275,7 +275,7 @@ prompt_help = true
 request = '''
 <prompt_help_context>
 <project_language>zh-CN</project_language>
-<node id="shot02" canvas="ep01" name="背后的拥抱" kind="video-gen" provider="studio" model="minimax-h3" family="minimax-h3" prompt_slot_syntax="picture-tag" aspect_ratio="16:9" resolution="1080p" fps="24" language="zh-CN" keeps_prompt_language="true" translate_before_send="true" locked="false" schema_available="true">
+<node id="shot02" canvas="ep01" name="背后的拥抱" kind="video-gen" provider="studio" model="minimax-h3" family="minimax-h3" prompt_slot_syntax="picture-tag" aspect_ratio="16:9" resolution="1080p" fps="24" language="zh-CN" keeps_prompt_language="true" translate_before_send="false" locked="false" schema_available="true">
 <inputs>
 </inputs>
 </node>
