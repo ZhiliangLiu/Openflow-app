@@ -278,27 +278,23 @@ pub(crate) fn arrow_length(zoom: f32) -> f32 {
 pub(crate) fn build_arrowheads<'a>(
     geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
     viewport: Viewport,
-    canvas: Bounds<Pixels>,
+    origin: PixelPoint,
 ) -> Option<Path> {
     let length = arrow_length(viewport.zoom);
-    if length <= 0.0 {
+    let mut geometries = geometries.into_iter().peekable();
+    if length <= 0.0 || geometries.peek().is_none() {
         return None;
     }
     let mut builder = batch_fill();
-    let mut drew = false;
     for geometry in geometries {
-        let tip = screen_point(geometry.to, viewport, canvas.origin);
-        if !in_canvas(canvas, &[tip]) {
-            continue;
-        }
-        drew = true;
+        let tip = screen_point(geometry.to, viewport, origin);
         let [left, right] = arrow_base(geometry.to_side, length);
         builder.move_to(tip);
         builder.line_to(tip + left);
         builder.line_to(tip + right);
         builder.close();
     }
-    drew.then(|| builder.build().ok()).flatten()
+    builder.build().ok()
 }
 
 fn arrow_base(to_side: PortSide, length: f32) -> [PixelPoint; 2] {
@@ -1183,8 +1179,8 @@ mod tests {
         );
         let near = Viewport::default();
         let far = Viewport { zoom: 0.3, ..near };
-        assert!(build_arrowheads([&geometry], near, window_canvas()).is_some());
-        assert!(build_arrowheads([&geometry], far, window_canvas()).is_none());
+        assert!(build_arrowheads([&geometry], near, PixelPoint::default()).is_some());
+        assert!(build_arrowheads([&geometry], far, PixelPoint::default()).is_none());
     }
 
     #[test]

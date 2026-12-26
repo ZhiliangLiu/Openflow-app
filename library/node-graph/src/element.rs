@@ -1016,7 +1016,7 @@ impl Element for GraphCanvas {
                             .filter(|edge| edge.active)
                             .map(|edge| edge.geometry.as_ref()),
                         inputs.viewport,
-                        frame.bounds,
+                        frame.bounds.origin,
                     ) {
                         window.paint_path(path, frame.active_edge_color);
                     }
@@ -1262,6 +1262,7 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
     }
     let viewport = frame.inputs.viewport;
     let canvas = frame.bounds;
+    let origin = canvas.origin;
     let inactive_count = frame.edges.iter().filter(|edge| !edge.active).count();
     let fast = viewport.zoom < render::FAR_ZOOM_SHADOW_THRESHOLD
         || (frame.software_mode && inactive_count > render::FAST_EDGE_COUNT_THRESHOLD);
@@ -1280,7 +1281,7 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
                 .edge
                 .opacity(f32::from(step) / EDGE_STRENGTH_STEPS),
         );
-        if let Some(path) = render::build_arrowheads(geometries.iter().copied(), viewport, canvas) {
+        if let Some(path) = render::build_arrowheads(geometries.iter().copied(), viewport, origin) {
             window.paint_path(path.clone(), color);
             paths.push((path, color));
         }
