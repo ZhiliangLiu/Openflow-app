@@ -45,6 +45,7 @@ struct SeamCheck<'a> {
     outgoing: (&'a app::NodeKey, &'a str),
     incoming: (&'a app::NodeKey, &'a str),
     incoming_ready: bool,
+    plan_read: bool,
     planned_ending: Option<&'a str>,
     planned_opening: Option<&'a str>,
 }
@@ -68,7 +69,14 @@ fn vlm_check_prompt(check: &SeamCheck<'_>) -> String {
     }
     let planned = |state: Option<&str>| {
         state.map_or_else(
-            || t!("seam_review.plan_unknown").into_owned(),
+            || {
+                if check.plan_read {
+                    t!("seam_review.plan_unknown")
+                } else {
+                    t!("seam_review.plan_unread")
+                }
+                .into_owned()
+            },
             str::to_owned,
         )
     };
@@ -160,6 +168,7 @@ fn block_text(route: app::SeamRepairRoute, block: &app::SeamRepairBlock) -> Stri
     match block {
         app::SeamRepairBlock::ClipMissing => t!("seam_review.repair.blocked.clip_missing"),
         app::SeamRepairBlock::Locked => t!("seam_review.repair.blocked.locked"),
+        app::SeamRepairBlock::Loop => t!("seam_review.repair.blocked.loop"),
         app::SeamRepairBlock::AlreadyApplied => t!("seam_review.repair.blocked.applied"),
         app::SeamRepairBlock::StoryCut => t!("seam_review.repair.blocked.story_cut"),
         app::SeamRepairBlock::StateConflict => t!("seam_review.repair.blocked.state_conflict"),
@@ -379,6 +388,12 @@ struct RepairChoice {
     confirmed: bool,
 }
 
+#[derive(Clone, Copy)]
+enum RepairStep {
+    Apply,
+    Undo,
+}
+
 struct AppliedRepair {
     plan: app::SeamRepairPlan,
     route: app::SeamRepairRoute,
@@ -404,7 +419,7 @@ pub(crate) struct SeamReview {
     choice: Option<RepairChoice>,
     applying: Option<Task<()>>,
     applied: Option<AppliedRepair>,
-    repair_error: Option<SharedString>,
+    repair_error: Option<(RepairStep, SharedString)>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -490,6 +505,12 @@ impl SeamReview {
                                     current.outgoing().node() == seam.outgoing().node()
                                         && current.incoming().node() == seam.incoming().node()
                                 })
+                            })
+                            .or_else(|| {
+                                let incoming = current?.incoming().node();
+                                seams
+                                    .iter()
+                                    .position(|seam| seam.incoming().node() == incoming)
                             })
                             .unwrap_or_default();
                         review.seams = seams;
@@ -634,7 +655,7 @@ impl SeamReview {
                         review.load(window, cx);
                     }
                     Err(error) => {
-                        review.repair_failed(&error, window, cx);
+                        review.repair_failed(RepairStep::Apply, &error, window, cx);
                     }
                 }
                 cx.notify();
@@ -647,12 +668,13 @@ impl SeamReview {
 
     fn repair_failed(
         &mut self,
+        step: RepairStep,
         error: &app::AppError,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.select(self.selected, window, cx);
-        self.repair_error = Some(crate::i18n::localize_error(error).message.into());
+        self.repair_error = Some((step, crate::i18n::localize_error(error).message.into()));
     }
 
     fn undo_repair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -674,7 +696,9 @@ impl SeamReview {
                         review.applied = None;
                         review.load(window, cx);
                     }
-                    Err(error) => review.repair_failed(&error, window, cx),
+                    Err(error) => {
+                        review.repair_failed(RepairStep::Undo, &error, window, cx);
+                    }
                 }
                 cx.notify();
             }) {
@@ -1098,6 +1122,7 @@ impl SeamReview {
                             outgoing: (outgoing.node(), outgoing.title()),
                             incoming: (incoming.node(), incoming.title()),
                             incoming_ready: incoming.clip().is_some(),
+                            plan_read: plan.is_some(),
                             planned_ending: plan.and_then(|plan| plan.planned_ending()),
                             planned_opening: plan.and_then(|plan| plan.planned_opening()),
                         }),
@@ -1436,11 +1461,12 @@ impl SeamReview {
                     .as_ref()
                     .map(|applied| self.render_applied(applied, cx)),
             )
-            .children(self.repair_error.clone().map(|error| {
-                InlineAlert::new(
-                    "seam-review-repair-error",
-                    t!("seam_review.repair.failed"),
-                )
+            .children(self.repair_error.clone().map(|(step, error)| {
+                let title = match step {
+                    RepairStep::Apply => t!("seam_review.repair.failed"),
+                    RepairStep::Undo => t!("seam_review.repair.undo_failed"),
+                };
+                InlineAlert::new("seam-review-repair-error", title)
                 .tone(StatusTone::Danger)
                 .detail(error)
             }));
@@ -1629,9 +1655,9 @@ mod tests {
 
     #[test]
     fn vlm_check_names_the_seam_frames_and_stays_read_only() {
-        for (locale, read_only) in [
-            (LocalePreference::En, "do not edit files"),
-            (LocalePreference::ZhCn, "不要修改文件"),
+        for (locale, read_only, unavailable) in [
+            (LocalePreference::En, "do not edit files", "cannot be viewed"),
+            (LocalePreference::ZhCn, "不要修改文件", "无法查看"),
         ] {
             let _locale = scope_locale(locale, None);
             for (incoming_ready, references) in [
@@ -1645,6 +1671,7 @@ mod tests {
                     outgoing: (&node("shot01"), "Rain"),
                     incoming: (&node("shot02"), "Door"),
                     incoming_ready,
+                    plan_read: true,
                     planned_ending: Some("Lin holds the cup"),
                     planned_opening: None,
                 });
@@ -1659,6 +1686,7 @@ mod tests {
                     "continuity_state_at",
                     "Lin holds the cup",
                     read_only,
+                    unavailable,
                 ] {
                     assert!(prompt.contains(expected), "{expected} missing in {prompt}");
                 }
@@ -1675,6 +1703,7 @@ mod tests {
                 for block in [
                     app::SeamRepairBlock::ClipMissing,
                     app::SeamRepairBlock::Locked,
+                    app::SeamRepairBlock::Loop,
                     app::SeamRepairBlock::AlreadyApplied,
                     app::SeamRepairBlock::StoryCut,
                     app::SeamRepairBlock::StateConflict,

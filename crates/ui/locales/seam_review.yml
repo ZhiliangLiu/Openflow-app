@@ -93,11 +93,14 @@ seam_review.vlm_prompt_upcoming:
   en: "\"%{incoming}\" has not been generated yet. Look at how \"%{outgoing}\" really ends and plan the join with the visual-review skill. This is a read-only review: do not edit files, change prompts or connections, or generate anything.\n\nLook at these frames first: view_reference(%{arguments}). If distant faces or hands are too small to judge, view that frame again with crop. Then describe the last frame: who is in it, each person's pose, facing and side of the frame, what each hand holds, the light direction, and the camera position.\n\nAnswer each closed question with Pass, Fail, or Uncertain, plus the frame address that shows it:\n1. Is the last frame sharp, held, and free of subtitles, stray text, and artifacts?\n2. Is every face the next shot needs clear and unobstructed in it?\n3. Are poses, held items, light, and screen sides what the next shot plans to open on?\n4. Does the next shot keep the same camera, moment, action, and framing?"
   zh-CN: "「%{incoming}」还没有生成。请用 visual-review 技能查看「%{outgoing}」实际的结尾，并规划如何衔接。这是只读审片：不要修改文件、不要改提示词或连线、不要生成任何内容。\n\n先查看这些画面：view_reference(%{arguments})。如果远处人脸或手部太小看不清，请用 crop 再看该帧。然后描述尾帧：画面里有谁，每个人的姿势、朝向和左右位置，每只手拿着什么，光线方向，以及机位。\n\n以下每个封闭问题都用 Pass、Fail 或 Uncertain 回答，并附上对应的画面地址：\n1. 尾帧是否清晰、定住，没有字幕、多余文字和瑕疵？\n2. 下一镜需要的每张脸在尾帧里是否清楚、没有遮挡？\n3. 姿势、手持物、光线和左右位置是否与下一镜计划的开场一致？\n4. 下一镜是否保持同一机位、同一时刻、同一动作和同一构图？"
 seam_review.vlm_rules:
-  en: "What the storyboard plans is an intention, not proof of what was filmed:\n- Outgoing shot ends: %{ending}\n- Incoming shot opens: %{opening}\nCompare what the frames really show with this plan. Where they disagree, report the disagreement instead of carrying the wrong state into the next shot. Take a person's look from the image of the Library variant this shot uses, never from the wording of a neighboring prompt. If the story time of a shot is written down, look the state up with continuity_state_at, also for shots that are far apart. Never work out story time from a shot number; when it is not recorded, say it is unknown.\n\nFinish with these three things:\n1. Each discrepancy in one line: what the outgoing frame shows, what the incoming shot shows or plans, and what the plan says.\n2. The single most likely primary cause and one smallest correction. Change one dimension only (pose, held item, light, camera side, or look), quote only the words to replace in their own language, and leave dialogue, lyrics, and on-screen text as they are.\n3. Which repair in Seam inspection fits, and why: \"%{continues}\", \"%{reference}\", \"%{bridge}\", or \"%{guide}\". I choose and apply it myself."
-  zh-CN: "分镜计划只是意图，不能证明实际拍成了什么：\n- 上一镜的结束状态：%{ending}\n- 下一镜的开始状态：%{opening}\n请把画面里真实看到的内容与计划对照。两者不一致时，指出不一致，不要把错误的状态带进下一镜。人物外观以本镜所用素材库变体的图片为准，不要照抄相邻镜头提示词的措辞。如果镜头的故事时间有记录，请用 continuity_state_at 查询当时的状态，相隔很远的镜头也可以查。不要用镜号推算故事时间；没有记录时就写明未知。\n\n最后给出三项：\n1. 每处差异用一行说明：上一镜画面里是什么，下一镜画面或计划里是什么，分镜计划怎么写。\n2. 最可能的一个主要原因，以及一条最小修改。只改一个维度（姿势、手持物、光线、机位方向或外观），只引用要替换的词句并保留原语言，台词、歌词和画面文字保持不变。\n3. 接缝检查里哪一种修复方式合适，并说明原因：「%{continues}」「%{reference}」「%{bridge}」或「%{guide}」。由我自己选择并应用。"
+  en: "If a frame cannot be viewed, name it with the returned reason, answer the questions that need it with Uncertain, and never fill the gap from a prompt, a title, or the plan. When no frame could be viewed, stop there and suggest no correction or repair.\n\nWhat the storyboard plans is an intention, not proof of what was filmed:\n- Outgoing shot ends: %{ending}\n- Incoming shot opens: %{opening}\nCompare what the frames really show with this plan. Where they disagree, report the disagreement instead of carrying the wrong state into the next shot. Take a person's look from the image of the Library variant this shot uses, never from the wording of a neighboring prompt. If the story time of a shot is written down, look the state up with continuity_state_at, also for shots that are far apart. Never work out story time from a shot number; when it is not recorded, say it is unknown.\n\nFinish with these three things:\n1. Each discrepancy in one line: what the outgoing frame shows, what the incoming shot shows or plans, and what the plan says.\n2. The single most likely primary cause and one smallest correction. Change one dimension only (pose, held item, light, camera side, or look), quote only the words to replace in their own language, and leave dialogue, lyrics, and on-screen text as they are.\n3. Which repair in Seam inspection fits, and why: \"%{continues}\", \"%{reference}\", \"%{bridge}\", or \"%{guide}\". I choose and apply it myself."
+  zh-CN: "如果某一帧无法查看，请写明是哪一帧以及返回的原因，需要它的问题一律答 Uncertain，不要用提示词、标题或计划来补全画面内容。所有画面都无法查看时就此停止，不要给出修改或修复建议。\n\n分镜计划只是意图，不能证明实际拍成了什么：\n- 上一镜的结束状态：%{ending}\n- 下一镜的开始状态：%{opening}\n请把画面里真实看到的内容与计划对照。两者不一致时，指出不一致，不要把错误的状态带进下一镜。人物外观以本镜所用素材库变体的图片为准，不要照抄相邻镜头提示词的措辞。如果镜头的故事时间有记录，请用 continuity_state_at 查询当时的状态，相隔很远的镜头也可以查。不要用镜号推算故事时间；没有记录时就写明未知。\n\n最后给出三项：\n1. 每处差异用一行说明：上一镜画面里是什么，下一镜画面或计划里是什么，分镜计划怎么写。\n2. 最可能的一个主要原因，以及一条最小修改。只改一个维度（姿势、手持物、光线、机位方向或外观），只引用要替换的词句并保留原语言，台词、歌词和画面文字保持不变。\n3. 接缝检查里哪一种修复方式合适，并说明原因：「%{continues}」「%{reference}」「%{bridge}」或「%{guide}」。由我自己选择并应用。"
 seam_review.plan_unknown:
   en: 'unknown, not written in a storyboard'
   zh-CN: '未知，分镜表中没有记录'
+seam_review.plan_unread:
+  en: 'not read yet; look it up in the storyboard'
+  zh-CN: '尚未读取，请在分镜表中查找'
 seam_review.repair.title:
   en: 'Repair options'
   zh-CN: '修复选项'
@@ -113,9 +116,12 @@ seam_review.repair.load_failed:
 seam_review.repair.failed:
   en: 'The repair was not applied'
   zh-CN: '修复未应用'
+seam_review.repair.undo_failed:
+  en: 'The repair was not undone'
+  zh-CN: '修复未撤销'
 seam_review.repair.issues:
-  en: 'The storyboard or the looks disagree across this seam'
-  zh-CN: '接缝两侧的分镜状态或外观不一致'
+  en: 'Check these before you connect the shots'
+  zh-CN: '连接镜头前请先核对以下问题'
 seam_review.repair.continue:
   en: 'Continue from the last frame'
   zh-CN: '从尾帧接着演'
@@ -158,6 +164,9 @@ seam_review.repair.blocked.clip_missing:
 seam_review.repair.blocked.locked:
   en: 'The incoming shot is locked. Unlock it in the Inspector first.'
   zh-CN: '下一镜已锁定，请先在检查器中解锁。'
+seam_review.repair.blocked.loop:
+  en: 'The outgoing shot already uses the incoming shot, for example as its last frame, so this connection would form a loop. Remove that input from the outgoing shot first.'
+  zh-CN: '上一镜已经引用了下一镜（例如作为尾帧），再这样连接会形成循环。请先从上一镜移除该输入。'
 seam_review.repair.blocked.applied:
   en: 'The last frame is already connected this way.'
   zh-CN: '尾帧已经以这种方式接入。'

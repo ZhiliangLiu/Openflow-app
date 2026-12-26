@@ -171,7 +171,7 @@ The dialog puts the last frame of the outgoing shot on the left and the first fr
 | `Locate outgoing shot` / `Locate incoming shot` | Closes the dialog and selects that card on the canvas. |
 | `Open Assemble film` | Closes the dialog and opens the `Assemble film` panel, where you can trim the clips. |
 | `AI help for incoming shot` | Closes the dialog and opens `AI help` on the incoming shot's prompt. A locked shot opens in the Inspector without `AI help`. |
-| `Analyze seam with AI` | Closes the dialog and sends the Assistant a read-only request to look at the real frames: the outgoing shot's last frame and, when the incoming shot has a result, its first, middle, and last frames. It answers short questions about people, poses, held items, light, screen sides, and on-screen text with `Pass`, `Fail`, or `Uncertain`, describes each difference from the storyboard, and proposes one smallest correction and one repair option. Available when the outgoing shot has a result. It runs only when you click it and uses your language model quota; it does not change the project or generate media. |
+| `Analyze seam with AI` | Closes the dialog and sends the Assistant a read-only request to look at the real frames: the outgoing shot's last frame and, when the incoming shot has a result, its first, middle, and last frames. It answers short questions about people, poses, held items, light, screen sides, and on-screen text with `Pass`, `Fail`, or `Uncertain`, describes each difference from the storyboard, and proposes one smallest correction and one repair option. When a frame cannot be viewed, it says so and answers `Uncertain`. Available when the outgoing shot has a result. It runs only when you click it and uses your language model quota; it does not change the project or generate media. |
 
 Reading frames requires FFmpeg. When a frame cannot be read, its side shows the reason and `Retry`.
 
@@ -190,7 +190,7 @@ Reading frames requires FFmpeg. When a frame cannot be read, its side shows the 
 2. Click `Apply repair`. Nothing is generated and no result is adopted.
 3. For `Bridge opening frame` or `Guide image`, click `Locate new image card`, check its prompt, and generate the image yourself. For options connected as a reference, `Ask AI to update the prompt` asks the Assistant to propose the matching wording.
 
-`Undo` removes the whole change in one step. An option that does not fit is unavailable and shows the reason, for example a locked shot, a storyboard row that is not a continuation, a different aspect ratio, or inputs the model cannot combine. Openflow never removes conflicting references for you: choose an option that keeps them, or remove them yourself. If the two shots change while the dialog is open, the repair is not applied and the options are read again.
+`Undo` removes the whole change in one step. An option that does not fit is unavailable and shows the reason, for example a locked shot, a storyboard row that is not a continuation, a different aspect ratio, inputs the model cannot combine, or an outgoing shot that already uses the incoming one. Openflow never removes conflicting references for you: choose an option that keeps them, or remove them yourself. If the two shots change while the dialog is open, the repair is not applied and the options are read again.
 
 MiniMax H3 cannot combine a first or last frame with any reference image, video, or audio, including references written in the prompt. Gemini Omni cannot combine frames with reference images and takes no audio reference.
 

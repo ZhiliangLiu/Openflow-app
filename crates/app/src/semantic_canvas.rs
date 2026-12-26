@@ -1642,7 +1642,7 @@ impl AppHandle {
                 }
                 let (id, patch) = still_card(
                     scope,
-                    node,
+                    node.params().get("aspect-ratio"),
                     request.name(),
                     request.prompt(),
                     &references,
@@ -3378,6 +3378,11 @@ pub(crate) fn keyframe_references(
         let Ok(resolved) = resolve_in_scope(core, scope, &target) else {
             continue;
         };
+        let audio_media = resolved.category() == project_model::SymbolCategory::Media
+            && resolved.media().is_some_and(|media| media.media_type().is_audio());
+        if audio_media || role.is_some_and(InputRole::is_audio) {
+            continue;
+        }
         match resolved.entity_kind() {
             Some(EntityKind::Voice) => {}
             Some(_) => {
@@ -3432,7 +3437,7 @@ pub(crate) fn occupied_ids(
 
 pub(crate) fn still_card(
     scope: &SymbolScope,
-    video: &project_model::GenerationNode,
+    ratio: Option<&str>,
     name: &str,
     prompt: &str,
     references: &[String],
@@ -3449,11 +3454,7 @@ pub(crate) fn still_card(
         .collect::<Vec<_>>()
         .join("\n\n");
     let mut params = project_model::GenerationParams::new();
-    if let Some(ratio) = video
-        .params()
-        .get("aspect-ratio")
-        .filter(|ratio| ratio.contains(':'))
-    {
+    if let Some(ratio) = ratio.filter(|ratio| ratio.contains(':')) {
         params = params.with_attribute("aspect-ratio", ratio);
     }
     let still = project_model::GenerationNode::new(

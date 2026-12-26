@@ -5,7 +5,7 @@ use canvas::{CanvasDocument, NodeId, NodeLayout, Point, ViewPatch};
 use media::playback::PixelSize;
 use project_model::{
     GenerationKind, GenerationNode, InputRole, NodeKey, SelectorValue, SymbolCategory, SymbolRow,
-    SymbolScope, Target,
+    SymbolScope, Target, states_match,
 };
 use providers::{ExclusiveRolePair, InputRoleSpec, ReferenceRole};
 use types::CancellationToken;
@@ -23,8 +23,8 @@ use crate::semantic_canvas::{
     parse_semantic_canvas, still_card, updated_inputs, with_replaced_frame_sequence,
 };
 use crate::{
-    AppError, AppHandle, ContinuityIssue, SeamInput, SeamShot, SemanticSnapshot, StoryboardJoin,
-    app_error,
+    AppError, AppHandle, ContinuityIssue, ContinuityShot, SeamInput, SeamShot, SemanticSnapshot,
+    StoryboardJoin, app_error,
 };
 
 const RATIO_TOLERANCE: f64 = 0.03;
@@ -66,6 +66,7 @@ impl SeamRepairRoute {
 pub enum SeamRepairBlock {
     ClipMissing,
     Locked,
+    Loop,
     AlreadyApplied,
     StoryCut,
     StateConflict,
@@ -240,6 +241,7 @@ impl RoleLimits {
 struct SeamState<'a> {
     has_clip: bool,
     locked: bool,
+    loops: bool,
     join: Option<StoryboardJoin>,
     state_conflict: bool,
     framing: Option<((u32, u32), String)>,
@@ -257,7 +259,9 @@ impl SeamState<'_> {
             .iter()
             .filter(|input| {
                 input.role() == InputRole::FirstFrame
-                    && (role == InputRole::FirstFrame || excluded.contains(&input.role()))
+                    && (role == InputRole::FirstFrame
+                        || excluded.contains(&input.role())
+                        || input.target() == self.tail.as_str())
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -280,6 +284,9 @@ impl SeamState<'_> {
         }
         if self.locked {
             return Some(SeamRepairBlock::Locked);
+        }
+        if self.loops {
+            return Some(SeamRepairBlock::Loop);
         }
         if !route.creates_still()
             && self
@@ -344,6 +351,51 @@ fn framing_differs(clip: PixelSize, ratio: &str) -> bool {
         && planned.is_finite()
         && planned > 0.0
         && (actual - planned).abs() / planned > RATIO_TOLERANCE
+}
+
+fn depends_on(core: &project_model::SemanticSnapshot, node: &NodeKey, source: &NodeKey) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![node];
+    while let Some(next) = queue.pop() {
+        for dependency in core.dependencies_in(next) {
+            if dependency == source {
+                return true;
+            }
+            if seen.insert(dependency) {
+                queue.push(dependency);
+            }
+        }
+    }
+    false
+}
+
+fn planned_state_conflict(
+    outgoing: &ContinuityShot,
+    incoming: &ContinuityShot,
+) -> Option<ContinuityIssue> {
+    let (ending, opening) = (outgoing.ending()?, incoming.opening()?);
+    (incoming.join().is_none_or(StoryboardJoin::keeps_time) && !states_match(ending, opening))
+        .then(|| ContinuityIssue::StateMismatch {
+            nodes: vec![outgoing.node().clone(), incoming.node().clone()],
+            outgoing: outgoing.title().to_owned(),
+            incoming: incoming.title().to_owned(),
+            ending: ending.to_owned(),
+            opening: opening.to_owned(),
+        })
+}
+
+fn still_ratio<'a>(
+    core: &'a project_model::SemanticSnapshot,
+    outgoing: &NodeKey,
+    incoming: &'a GenerationNode,
+) -> Result<Option<&'a str>, AppError> {
+    let ratio = incoming.params().get("aspect-ratio");
+    if ratio.is_none_or(|ratio| ratio.contains(':')) {
+        return Ok(ratio);
+    }
+    Ok(video_row(core, outgoing)?
+        .generation_params()
+        .and_then(|params| params.get("aspect-ratio")))
 }
 
 fn video_row<'a>(
@@ -476,7 +528,7 @@ impl AppHandle {
         let bound = bound_media(core, scope, &video);
         let references = keyframe_references(core, scope, &video);
         let continuity = derive_continuity(&snapshot, &[outgoing_row, incoming_row]);
-        let issues = continuity
+        let mut issues = continuity
             .issues()
             .iter()
             .filter(|issue| {
@@ -487,6 +539,17 @@ impl AppHandle {
             .cloned()
             .collect::<Vec<_>>();
         let planned = continuity.shot(incoming.id());
+        let state_reported = issues.iter().any(|issue| {
+            matches!(issue, ContinuityIssue::StateMismatch { .. }) && issue.involves(outgoing.id())
+        });
+        if !state_reported {
+            issues.extend(
+                continuity
+                    .shot(outgoing.id())
+                    .zip(planned)
+                    .and_then(|(outgoing, incoming)| planned_state_conflict(outgoing, incoming)),
+            );
+        }
         let ratio = video
             .params()
             .get("aspect-ratio")
@@ -496,6 +559,7 @@ impl AppHandle {
         let state = SeamState {
             has_clip: clip_digest.is_some(),
             locked: video.locked(),
+            loops: depends_on(core, outgoing, incoming),
             join: planned.and_then(|shot| shot.join()),
             state_conflict: issues.iter().any(|issue| issue.involves(outgoing.id())),
             framing: dimensions
@@ -577,7 +641,7 @@ impl AppHandle {
                 .collect::<Vec<_>>();
             let (id, patch) = still_card(
                 scope,
-                &draft.video,
+                still_ratio(core, &plan.outgoing, &draft.video)?,
                 &still_name,
                 &still_prompt,
                 &references,
@@ -662,6 +726,7 @@ mod tests {
             let mut state = SeamState {
                 has_clip: true,
                 locked: false,
+                loops: false,
                 join: Some(StoryboardJoin::Continue),
                 state_conflict: false,
                 framing: None,
@@ -706,6 +771,10 @@ mod tests {
                 blocked(|state| state.has_clip = false, route),
                 Some(SeamRepairBlock::ClipMissing)
             );
+            assert_eq!(
+                blocked(|state| state.loops = true, route),
+                Some(SeamRepairBlock::Loop)
+            );
             if route != continues {
                 assert_eq!(blocked(|state| state.state_conflict = true, route), None);
             }
@@ -731,7 +800,7 @@ mod transaction_tests {
         MediaType, ModelParameterSchema, ProviderDescriptor, ProviderModel, ProviderModelType,
     };
 
-    const WALKER: &str = "<entity id=\"walker\" kind=\"character\" name=\"Walker\">\n  <variant id=\"default\" name=\"Coat\">\n    <desc>Grey coat</desc>\n    <media id=\"front\" src=\"media/imports/walker.png\" name=\"Front\" />\n  </variant>\n  <variant id=\"rain\" name=\"Raincoat\">\n    <desc>Raincoat</desc>\n    <anchor lang=\"en\">a woman in a yellow raincoat</anchor>\n  </variant>\n</entity>\n";
+    const WALKER: &str = "<entity id=\"walker\" kind=\"character\" name=\"Walker\">\n  <variant id=\"default\" name=\"Coat\">\n    <desc>Grey coat</desc>\n    <media id=\"front\" src=\"media/imports/walker.png\" name=\"Front\" />\n    <media id=\"line\" src=\"media/imports/walker.wav\" name=\"Line\" />\n  </variant>\n  <variant id=\"rain\" name=\"Raincoat\">\n    <desc>Raincoat</desc>\n    <anchor lang=\"en\">a woman in a yellow raincoat</anchor>\n  </variant>\n</entity>\n";
 
     fn node(id: &str, attributes: &str, inputs: &str, prompt: &str) -> String {
         let inputs = if inputs.is_empty() {
@@ -1006,5 +1075,95 @@ mod transaction_tests {
             .await
             .expect_err("locked shot");
         assert_eq!(error.code().as_str(), "app.seam_repair_blocked");
+    }
+
+    #[tokio::test]
+    async fn an_outgoing_shot_that_uses_the_incoming_one_never_forms_a_loop() {
+        let opening = node(
+            "opening",
+            "",
+            "<ref role=\"last-frame\" target=\"next#first\" />",
+            "Rain.",
+        );
+        let next = node("next", "", "", "Rain.");
+        let (_harness, handle, _provider) = start(schema(), &opening, &next).await;
+        let looped = plan(&handle).await;
+        assert!(
+            looped
+                .options()
+                .iter()
+                .all(|option| option.blocked() == Some(&SeamRepairBlock::Loop))
+        );
+        let error = apply(&handle, looped, SeamRepairRoute::BridgeFrame)
+            .await
+            .expect_err("looped shot");
+        assert_eq!(error.code().as_str(), "app.seam_repair_blocked");
+        assert_eq!(read(&handle, "canvases/main/nodes/next.xml").await, next);
+    }
+
+    #[tokio::test]
+    async fn a_guide_for_an_adaptive_shot_keeps_the_filmed_ratio_and_skips_voice_media() {
+        let with_ratio = |node: String, ratio: &str| {
+            node.replace(
+                "provider=\"studio\"",
+                &format!("provider=\"studio\" aspect-ratio=\"{ratio}\""),
+            )
+        };
+        let (_harness, handle, _provider) = start(
+            schema(),
+            &with_ratio(node("opening", "", "", "Rain."), "9:16"),
+            &with_ratio(
+                node("next", "", "", "@{walker/default/line} @{walker#image} walks."),
+                "adaptive",
+            ),
+        )
+        .await;
+        let plan = plan(&handle).await;
+        assert_eq!(plan.looks(), ["@{walker#image}"]);
+        assert!(plan.missing_looks().is_empty());
+        let receipt = apply(&handle, plan, SeamRepairRoute::GuideFrame)
+            .await
+            .expect("guide");
+        let still = receipt.still().expect("still card");
+        let card = read(&handle, &format!("canvases/main/nodes/{}.xml", still.id())).await;
+        assert!(card.contains("aspect-ratio=\"9:16\""));
+        assert!(card.contains("@{opening#last} @{walker#image}"));
+        assert!(!card.contains("walker/default/line"));
+    }
+
+    #[tokio::test]
+    async fn states_that_disagree_across_nonadjacent_rows_block_a_locked_opening() {
+        let (_harness, handle, _provider) = start(
+            schema(),
+            &node("opening", "", "", "Rain."),
+            &node("next", "", "", "Rain."),
+        )
+        .await;
+        write(
+            &handle,
+            "docs/board.md",
+            "---\nid: board\nkind: storyboard\nname: Board\n---\n\n| 镜号 | 片段/生成方式 | 时长 | 接上一镜 | 画面任务 | 镜头 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| S01 | opening | 4s | 开场 | 等 | 中景 | 林晓站在窗边 | 等 | 林晓站在窗边 | 无 | 无 |\n| S02 | insert | 2s | 切镜头 | 雨 | 特写 | 窗外下雨 | 雨 | 窗外下雨 | 无 | 无 |\n| S03 | next | 4s | 接着演 | 坐 | 中景 | 林晓坐在窗边 | 看 | 林晓坐在窗边 | 无 | 无 |\n",
+        )
+        .await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let plan = plan(&handle).await;
+        assert!(plan.issues().iter().any(|issue| {
+            matches!(issue, ContinuityIssue::StateMismatch { .. })
+                && issue.involves(key("opening").id())
+                && issue.involves(key("next").id())
+        }));
+        assert_eq!(
+            plan.option(SeamRepairRoute::ContinueFrame)
+                .and_then(SeamRepairOption::blocked),
+            Some(&SeamRepairBlock::StateConflict)
+        );
+        assert_eq!(
+            plan.option(SeamRepairRoute::BridgeFrame)
+                .and_then(SeamRepairOption::blocked),
+            None
+        );
     }
 }
