@@ -192,7 +192,7 @@ struct FilteredInput {
     ignored: Vec<(InvalidReason, usize)>,
 }
 
-struct SortedCards {
+pub(crate) struct SortedCards {
     rects: Vec<(Rect, usize)>,
     widest: f32,
 }
@@ -1544,6 +1544,7 @@ impl GraphData {
         edge: &GraphEdge,
         from_rect: Rect,
         to_rect: Rect,
+        preview_cards: Option<&SortedCards>,
     ) -> Option<Arc<EdgeGeometry>> {
         let (from_offset, to_offset) = self
             .edge_record(&edge.id)
@@ -1558,12 +1559,18 @@ impl GraphData {
             edge.style,
             ends,
             route_lane(&edge.from.node),
-            |area| self.cards_in(area, edge),
+            |area| self.cards_in(area, edge, preview_cards),
         )))
     }
 
-    fn cards_in(&self, area: Rect, edge: &GraphEdge) -> Vec<Rect> {
-        let cards = self.cards_by_x.get_or_init(|| self.sorted_cards());
+    fn cards_in(
+        &self,
+        area: Rect,
+        edge: &GraphEdge,
+        preview_cards: Option<&SortedCards>,
+    ) -> Vec<Rect> {
+        let cards = preview_cards
+            .unwrap_or_else(|| self.cards_by_x.get_or_init(|| self.sorted_cards(|_, rect| rect)));
         let from = self.node_indices.get(&edge.from.node);
         let to = self.node_indices.get(&edge.to.node);
         let first = cards
@@ -1579,14 +1586,14 @@ impl GraphData {
             .collect()
     }
 
-    fn sorted_cards(&self) -> SortedCards {
+    pub(crate) fn sorted_cards(&self, rect_of: impl Fn(&GraphNode, Rect) -> Rect) -> SortedCards {
         let mut rects: Vec<(Rect, usize)> = self
             .nodes
             .iter()
             .enumerate()
             .filter_map(|(slot, record)| Some((record.as_ref()?, slot)))
             .filter(|(record, _)| record.node.layer >= 0)
-            .map(|(record, slot)| (record.rect, slot))
+            .map(|(record, slot)| (rect_of(&record.node, record.rect), slot))
             .collect();
         rects.sort_by(|(left, _), (right, _)| left.origin.x.total_cmp(&right.origin.x));
         SortedCards {
@@ -1659,7 +1666,7 @@ impl GraphData {
             let edge = &self.edges.get(*slot)?.as_ref()?.edge;
             let from_rect = self.sized_rect(&edge.from.node)?;
             let to_rect = self.sized_rect(&edge.to.node)?;
-            self.edge_geometry_between(edge, from_rect, to_rect)
+            self.edge_geometry_between(edge, from_rect, to_rect, None)
         };
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
@@ -2274,7 +2281,7 @@ mod tests {
                 .sized_rect(&edge.from.node)
                 .zip(data.sized_rect(&edge.to.node));
             let (from_rect, to_rect) = rects.expect("card rects");
-            let single = data.edge_geometry_between(edge, from_rect, to_rect);
+            let single = data.edge_geometry_between(edge, from_rect, to_rect, None);
             let stored = data.edge_geometry(&edge.id).expect("stored geometry");
             assert_eq!(single.as_deref(), Some(&*stored));
             bent += usize::from(stored.points.len() > 4);

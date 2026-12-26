@@ -84,6 +84,7 @@ use crate::contracts::Size;
 use crate::contracts::Viewport;
 use crate::controller::GraphController;
 use crate::data::GraphData;
+use crate::data::SortedCards;
 use crate::edge_path::EdgeGeometry;
 use crate::edge_path::cubic_pieces;
 use crate::edge_path::cubics;
@@ -450,6 +451,7 @@ struct PaintedEdge {
 struct EdgeActivity<'a> {
     selection: &'a Selection,
     preview: &'a Preview,
+    preview_cards: Option<&'a SortedCards>,
     presentation: &'a EdgePresentation,
     hovered_edge: Option<&'a EdgeId>,
     lit_node: Option<&'a NodeId>,
@@ -547,7 +549,7 @@ impl<'a> EdgeActivity<'a> {
         if !self.presentation.visible() && !active {
             return None;
         }
-        let geometry = preview_edge_geometry(data, edge, self.preview)
+        let geometry = preview_edge_geometry(data, edge, self.preview, self.preview_cards)
             .or_else(|| data.edge_geometry(&edge.id))?;
         let resting = render::resting_edge_stroke(edge, &geometry, tokens);
         Some(PaintedEdge {
@@ -942,6 +944,7 @@ impl Element for GraphCanvas {
                         .filter(|(max_zoom, _)| zoom < *max_zoom)
                         .map(|(_, color_of)| color_of);
                     let data = inputs.graph.read(cx);
+                    let preview_cards = preview_cards(data, &frame.preview);
                     reconstruct_fallback_batches(
                         data,
                         frame.visible_world,
@@ -951,6 +954,7 @@ impl Element for GraphCanvas {
                         EdgeActivity {
                             selection: &inputs.selection,
                             preview: &frame.preview,
+                            preview_cards: preview_cards.as_ref(),
                             presentation: &inputs.edge_presentation,
                             hovered_edge: frame.hovered_edge.as_ref(),
                             lit_node: frame.lit_node.as_ref(),
@@ -1358,7 +1362,7 @@ fn collect_edge_labels(
             if !activity.presentation.visible() && !activity.contains(edge) {
                 return None;
             }
-            let geometry = preview_edge_geometry(data, edge, preview)
+            let geometry = preview_edge_geometry(data, edge, preview, activity.preview_cards)
                 .or_else(|| data.edge_geometry(id))?;
             let midpoint = geometry.midpoint()?;
             let text = raw_label.lines().collect::<Vec<_>>().join(" ");
@@ -1683,9 +1687,11 @@ impl GraphCanvas {
             }));
         }
         let lit_node = state.lit_card.shown.clone();
+        let preview_cards = preview_cards(self.graph.read(cx), &preview);
         let edge_activity = EdgeActivity {
             selection: &self.selection,
             preview: &preview,
+            preview_cards: preview_cards.as_ref(),
             presentation: &self.edge_presentation,
             hovered_edge: hovered_edge.as_ref(),
             lit_node: lit_node.as_ref(),
@@ -2513,10 +2519,21 @@ fn preview_geometry(node: &GraphNode, preview: &Preview) -> (Point, Option<Size>
     (position, size)
 }
 
+fn preview_cards(data: &GraphData, preview: &Preview) -> Option<SortedCards> {
+    let changed = preview.moved.len() + usize::from(preview.resized.is_some());
+    (changed > 1).then(|| {
+        data.sorted_cards(|node, rect| {
+            let (position, size) = preview_geometry(node, preview);
+            Rect::new(position, size.unwrap_or(rect.size))
+        })
+    })
+}
+
 fn preview_edge_geometry(
     data: &GraphData,
     edge: &crate::contracts::GraphEdge,
     preview: &Preview,
+    preview_cards: Option<&SortedCards>,
 ) -> Option<Arc<EdgeGeometry>> {
     let from_moved = preview.moved.get(&edge.from.node);
     let to_moved = preview.moved.get(&edge.to.node);
@@ -2542,6 +2559,7 @@ fn preview_edge_geometry(
         edge,
         Rect::new(from_position, from_size),
         Rect::new(to_position, to_size),
+        preview_cards,
     )
 }
 
@@ -3571,9 +3589,11 @@ fn rebuild_dynamic_overlay(
 
     let running_edges = edge_presentation.running_edges();
     let highlighted_edges = edge_presentation.highlighted_edges();
+    let preview_cards = preview_cards(data, preview);
     let activity = EdgeActivity {
         selection,
         preview,
+        preview_cards: preview_cards.as_ref(),
         presentation: edge_presentation,
         hovered_edge,
         lit_node,
@@ -3664,8 +3684,8 @@ fn rebuild_dynamic_overlay(
         let Some(edge) = data.edge(edge_id) else {
             continue;
         };
-        let Some(geometry) =
-            preview_edge_geometry(data, edge, preview).or_else(|| data.edge_geometry(edge_id))
+        let Some(geometry) = preview_edge_geometry(data, edge, preview, activity.preview_cards)
+            .or_else(|| data.edge_geometry(edge_id))
         else {
             continue;
         };
@@ -4236,7 +4256,7 @@ mod tests {
             ..Preview::default()
         };
         let preview_geometry =
-            preview_edge_geometry(&data, &edges[0], &preview).expect("preview geometry");
+            preview_edge_geometry(&data, &edges[0], &preview, None).expect("preview geometry");
         let mut moved_nodes = nodes;
         moved_nodes[0].position = moved_position;
         let committed = GraphData::new(moved_nodes, edges);
@@ -4266,7 +4286,7 @@ mod tests {
             ..Preview::default()
         };
         let preview_geometry =
-            preview_edge_geometry(&data, &edges[0], &preview).expect("preview geometry");
+            preview_edge_geometry(&data, &edges[0], &preview, None).expect("preview geometry");
         let mut moved_nodes = nodes;
         moved_nodes[0].position = moved_position;
         let committed = GraphData::new(moved_nodes, edges);
@@ -4276,6 +4296,51 @@ mod tests {
         assert!(preview_geometry.points.len() > 4);
         assert_eq!(preview_geometry.points, after.points);
         assert_eq!(*preview_geometry.samples, *after.samples);
+    }
+
+    #[test]
+    fn preview_edges_avoid_moved_cards_where_they_are_now() {
+        let (mut nodes, edges) = edge_fixture();
+        nodes[1].position = Point::new(600.0, 0.0);
+        let mut blocker = GraphNode::default();
+        blocker.id = NodeId::new("blocker");
+        blocker.size = Some(Size::new(100.0, 50.0));
+        nodes.push(blocker);
+        for (before, after, bends) in [(400.0, 0.0, true), (0.0, -400.0, false)] {
+            nodes[2].position = Point::new(300.0, before);
+            let moved = [
+                (NodeId::new("a"), Point::new(0.0, 0.0)),
+                (NodeId::new("blocker"), Point::new(300.0, after)),
+            ];
+            let preview = Preview {
+                moved: HashMap::from(moved.clone()),
+                ..Preview::default()
+            };
+            let data = GraphData::new(nodes.clone(), edges.clone());
+            let cards = preview_cards(&data, &preview);
+            let shown = preview_edge_geometry(&data, &edges[0], &preview, cards.as_ref())
+                .expect("preview geometry");
+            let mut released = nodes.clone();
+            released[2].position = Point::new(300.0, after);
+            let committed = GraphData::new(released, edges.clone());
+            let committed = committed
+                .edge_geometry(&EdgeId::new("e"))
+                .expect("committed geometry");
+            assert_eq!(shown.points, committed.points);
+            assert_eq!(shown.points.len() > 4, bends);
+        }
+    }
+
+    #[test]
+    fn preview_cards_are_listed_only_when_a_moved_card_can_block_a_preview_edge() {
+        let (nodes, edges) = edge_fixture();
+        let data = GraphData::new(nodes, edges);
+        let mut preview = Preview::default();
+        assert!(preview_cards(&data, &preview).is_none());
+        preview.moved.insert(NodeId::new("a"), Point::default());
+        assert!(preview_cards(&data, &preview).is_none());
+        preview.resized = Some((NodeId::new("b"), Size::new(50.0, 50.0)));
+        assert!(preview_cards(&data, &preview).is_some());
     }
 
     #[test]
@@ -4438,6 +4503,7 @@ mod tests {
         let activity = EdgeActivity {
             selection: &Selection::default(),
             preview: &Preview::default(),
+            preview_cards: None,
             presentation: &EdgePresentation::new(),
             hovered_edge: None,
             lit_node: None,
@@ -4872,6 +4938,7 @@ mod tests {
         let activity = EdgeActivity {
             selection,
             preview,
+            preview_cards: None,
             presentation: edge_presentation,
             hovered_edge,
             lit_node: None,
@@ -4923,6 +4990,7 @@ mod tests {
         let resting = EdgeActivity {
             selection: &selection,
             preview: &preview,
+            preview_cards: None,
             presentation: &presentation,
             hovered_edge: None,
             lit_node: None,
@@ -4959,6 +5027,7 @@ mod tests {
             let activity = EdgeActivity {
                 selection,
                 preview: &preview,
+                preview_cards: None,
                 presentation: &presentation,
                 hovered_edge: None,
                 lit_node: None,
@@ -4992,6 +5061,7 @@ mod tests {
         let activity = EdgeActivity {
             selection: &Selection::new([hub], []),
             preview: &preview,
+            preview_cards: None,
             presentation: &EdgePresentation::new(),
             hovered_edge: None,
             lit_node: Some(&spoke),
