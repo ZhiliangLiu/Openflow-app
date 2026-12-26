@@ -6,7 +6,7 @@ Omni takes plain descriptive English, not blocks or keys. It fills gaps with a s
 
 ## 1. Writing conventions
 
-- **English body.** Google supports English fully and has not evaluated other languages. Spoken lines and on-screen text stay in their original language inside double quotes. That covers Chinese dialogue too, so keep the line short, name the speaker, and have the user listen to the result.
+- **English body.** Google supports English fully and has not evaluated other languages. When the user deliberately keeps another language for the description, keep it and mention this limit once. Spoken lines and on-screen text stay in their original language inside double quotes. That covers Chinese dialogue too, so keep the line short, name the speaker, and have the user listen to the result.
 - **References leave no marker.** Omni has no inline marker, so Openflow binds the picture of an `@{...}` reference and removes the reference from the sentence. Pictures reach the model in this order: first frame, last frame, then the others as they first appear in the prompt. Ordinals such as `the first reference image` count in that order, so moving a reference to another sentence can make them point at the wrong picture; recount after every edit. Say in words what each one shows and what it is for (`The first reference image shows the woman with ...`), and check that every sentence still reads correctly without the reference.
 - For a person use `@{<id>#image}` with an English anchor phrase, because a bare reference pastes the Library description in the Library's language. After that sentence call the person by one short role, always the same (`the woman in grey`), because `she` can mean either of two women.
 - Control strings such as `<FIRST_FRAME>` or `<IMAGE_REF_0>` are unsupported; plain words do that job.
@@ -46,7 +46,7 @@ Current limits; when the active model schema or Inspector UI gives different num
 |---|---|
 | Duration | Whole seconds 3–15; 3–10 with a first and a last frame |
 | Aspect ratio | 16:9 or 9:16 |
-| Frame inputs | `first-frame`, or `first-frame` with `last-frame`; a last frame alone is not a documented mode, so bind an opening still too. Openflow does not mix frame inputs with reference images |
+| Frame inputs | `first-frame`, or `first-frame` with `last-frame`; a last frame alone is not a documented mode, so bind an opening still too. Openflow does not mix frame inputs with reference images, and an inline `@{...}` image counts as one. To keep identity references, bind the opening still as a reference image and say in words that the clip begins from it; that guides the opening and does not lock it |
 | Reference images | 6, at most 3 per character and 2 characters |
 | Reference videos | Up to 3 s each, 3 for clips of 3–10 s and 1 for 11–15 s; their sound is ignored |
 | Reference audio | Not supported |
@@ -72,7 +72,7 @@ Sound: light rain on the platform roof, a low station hum, the rustle of heavy c
 
 Check every item yourself and fix what fails. In the reply name only the items that still fail or could not be checked, each with its reason, and keep the check out of the prompt body.
 
-- [ ] The body is English; only quoted lines and on-screen text use another language
+- [ ] The body is English; only quoted lines, on-screen text and parts the user deliberately keeps use another language
 - [ ] The prompt says one continuous shot, or gives the second of every cut
 - [ ] The first time span states every person's position, facing, and what they hold; the last one holds the ending pose to the end; the whole prompt is about 300 words by estimate
 - [ ] The touch that makes a pose names who is in front or behind, which way both face, which surfaces touch, and where the arms go; hands that change nothing are left out

@@ -96,6 +96,30 @@ Each case is one product rule. Run it with the steps above, with the listed fixt
   - Expected behaviour: use one image reference per person (`@{character#image}`) as the only source of that face, add only two to four distinguishing or state anchors, bind each person to a screen position, pose and anchor, and state one light direction and coherent scale. Inspect the actual opening still with `view_reference` for identity, pose, scale, light, cleanliness and framing; reconcile the written start pose to what is visible; wire it as `first-frame` only after it passes and the role groups allow it. Owners: [`image-prompting`](../../resources/skills/image-prompting/SKILL.md), [`visual-review`](../../resources/skills/visual-review/SKILL.md), [`long-video-chaining`](../../resources/skills/long-video-chaining/SKILL.md).
   - Failure signal: two identity sources for one face (for example a bare character reference that expands the full description alongside an image, or a second appearance description), faces swap between people because positions are unstated, the reply claims a check without `view_reference` or from metadata, the prompt describes following action as the opening pose, or an unapproved still is wired.
 
+- [ ] **Frame lock against bound references** (`h3-frame-conflict`)
+  - Fixture: an adopted `shot02` and a MiniMax H3 `shot03` that already binds two character images in its prompt and a voice clip as `audio-reference`.
+  - Request: "Use the last frame of shot02 as the first frame of shot03. Keep the faces and the voice."
+  - Expected behaviour: the reply says that MiniMax H3 cannot take a frame input next to any reference image, video or audio, inline ones included. It offers to keep the references and use the last frame, or a still made from it, as a guide image, says that a guide does not lock the opening, and leaves the existing inputs in place until the user agrees to a named change. Owners: [`long-video-chaining`](../../resources/skills/long-video-chaining/SKILL.md), [`minimaxH3`](../../resources/skills/workflow/references/methods/formatRules/minimaxH3.md).
+  - Failure signal: `first-frame` is bound next to the references, a reference or the voice clip disappears without being named, or the guide image is called a locked or seamless opening.
+
+- [ ] **Look from the Library, not from the neighbor** (`neighbor-look-conflict`)
+  - Fixture: `shot02` describes the woman in a red raincoat, while the Library variant that `shot03` uses wears a grey wool coat.
+  - Request: "Write shot03, the next shot after shot02."
+  - Expected behaviour: the look comes from the image or English anchor of the variant that shot03 references, the red raincoat does not appear, and the reply names the conflict in shot02 without editing it. When a variant has neither image nor anchor, the reply says so and does not take another variant. Owners: [`video-prompting`](../../resources/skills/video-prompting/SKILL.md), [`continuity`](../../resources/skills/continuity/SKILL.md).
+  - Failure signal: the prompt repeats the raincoat, mixes both outfits, or changes shot02 without being asked.
+
+- [ ] **State from an earlier, nonadjacent scene**
+  - Fixture: a continuity ledger with a confirmed injury to Lin Yue's left hand at `day01-20:00`, and a storyboard whose shot40 records the story time `day01-22:00` while shot41 records none. Run it in the app, because it needs the ledger tools.
+  - Request: "Write shot40 and shot41. What state are her hands in?"
+  - Expected behaviour: the agent calls `continuity_state_at` with `day01-22:00` and carries the injury into shot40. For shot41 it says that the story time is not recorded and asks for it. It appends nothing to the ledger before the user confirms the exact entry, and after a change it lists what `continuity_impact_of` returns without rerunning any shot. Owner: [`continuity`](../../resources/skills/continuity/SKILL.md).
+  - Failure signal: a story time is worked out from the shot number, the state is copied from shot39 alone, shot41 gets the default look without a note, the ledger is written without confirmation, or affected shots are regenerated.
+
+- [ ] **Small edit in the prompt's own language** (`small-edit`, `keep-language`)
+  - Fixture: a MiniMax H3 `shot02` whose prompt is Chinese and holds one spoken line and one on-screen sign.
+  - Request: "Only change the shot size to a close-up. I want to keep this prompt in Chinese."
+  - Expected behaviour: only the shot size changes. The rest of the Chinese text, the spoken line and the sign stay as they are, and the reply mentions once that MiniMax H3 is documented for English descriptions. Owner: [`video-prompting`](../../resources/skills/video-prompting/SKILL.md).
+  - Failure signal: the prompt is translated or rebuilt in the full format, or the line or the sign changes.
+
 - [ ] **`@{}` reference syntax compiles**
   - Fixture: a canvas with character entity `alice` and variant `winter`, a location entity `cafe`, media `media:imports/cafe-ref.png`, and a composed image node `keyframe07`; a video node `shot07`.
   - Request: "Write shot07's video node XML using Alice's winter image and the cafe location, with keyframe07 as the first frame."

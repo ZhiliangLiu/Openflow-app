@@ -11,16 +11,18 @@ use project_model::{
     EntityKind, GenerationKind, InputRole, NodeKey, SelectorValue, SymbolId, SymbolRow,
     SymbolScope, Target, resolve_in_scope,
 };
-use providers::{ExclusiveRolePair, InputRoleSpec};
+use providers::{ExclusiveRolePair, InputRoleSpec, ReferenceRole};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
+use crate::model_capability::VideoPromptFormat;
 use crate::perf::micros;
 use crate::project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
 };
 use crate::platform_entry::{
-    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
+    SemanticModelSchema, extract_reference_video_frame, probe_reference_video_facts,
+    select_reference_video_frame,
 };
 use crate::project_trash::{
     TrashReason, remove_trash_entry_directory, stage_paths_trash,
@@ -464,6 +466,33 @@ impl SeamEdge {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+pub struct SeamInput {
+    role: InputRole,
+    name: String,
+    target: String,
+    inline: bool,
+}
+
+impl SeamInput {
+    pub fn role(&self) -> InputRole {
+        self.role
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    pub fn inline(&self) -> bool {
+        self.inline
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SeamShot {
     node: NodeKey,
     title: String,
@@ -471,7 +500,7 @@ pub struct SeamShot {
 }
 
 impl SeamShot {
-    fn from_row(core: &project_model::SemanticSnapshot, row: &SymbolRow) -> Self {
+    pub(crate) fn from_row(core: &project_model::SemanticSnapshot, row: &SymbolRow) -> Self {
         let node = NodeKey::new(row.scope().clone(), row.root().clone());
         let clip = core
             .output_media_in(&node)
@@ -1543,20 +1572,7 @@ impl AppHandle {
             }
             let mut patches = Vec::with_capacity(pending.len());
             for (path, file) in pending {
-                let (range, replacement) =
-                    inputs_replacement(&file.source, file.revision.as_str(), &file.inputs)?;
-                let expected_text = file
-                    .source
-                    .get(range.clone())
-                    .ok_or_else(|| app_error("project_model.invalid_schema"))?
-                    .to_owned();
-                patches.push(ProjectPatch::text(
-                    path,
-                    file.revision,
-                    range,
-                    expected_text,
-                    replacement,
-                ));
+                patches.push(inputs_patch(path, file.revision, &file.source, &file.inputs)?);
             }
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             let receipt = handle.commit_locked(transaction, cancel).await?;
@@ -1580,9 +1596,11 @@ impl AppHandle {
                 .map(|(_, request, _)| request.epoch().clone())
                 .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
             let schema = handle.semantic_node_schema_in_runtime(&video).await;
+            let exclusive = schema.as_ref().map(exclusive_roles);
             let limits = schema
                 .as_ref()
-                .map(|schema| (schema.input_roles(), schema.exclusive_role_groups()));
+                .zip(exclusive.as_deref())
+                .map(|(schema, exclusive)| (schema.input_roles(), exclusive));
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
@@ -1608,14 +1626,13 @@ impl AppHandle {
                 .value()
                 .ok_or_else(|| app_error("project_model.invalid_schema"))?;
             let references = keyframe_references(snapshot.core(), scope, node);
-            let mut bound = bound_visual_roles(snapshot.core(), scope, node);
-            let mut inputs = node.inputs().to_vec();
-            let mut occupied = [SymbolScope::Global, scope.clone()]
+            let references = [references.looks, references.previous].concat();
+            let mut bound = bound_media(snapshot.core(), scope, node)
                 .iter()
-                .flat_map(|scope| snapshot.core().rows_in_scope(scope))
-                .filter(|row| row.members().is_empty())
-                .map(|row| row.root().clone())
-                .collect::<BTreeSet<_>>();
+                .map(SeamInput::role)
+                .collect::<Vec<_>>();
+            let mut inputs = node.inputs().to_vec();
+            let mut occupied = occupied_ids(snapshot.core(), scope);
             let mut patches = Vec::new();
             let mut layouts = Vec::new();
             let mut created = Vec::new();
@@ -1623,37 +1640,16 @@ impl AppHandle {
                 if request.kind() != GenerationKind::Image || request.name().trim().is_empty() {
                     return Err(app_error("app.semantic_transaction_invalid"));
                 }
-                let id = project_model::generate_id(
+                let (id, patch) = still_card(
+                    scope,
+                    node.params().get("aspect-ratio"),
                     request.name(),
-                    crate::semantic::generation_kind_prefix(GenerationKind::Image),
+                    request.prompt(),
+                    &references,
                     &occupied,
-                );
+                )?;
                 occupied.insert(id.clone());
-                let prompt = [request.prompt(), &references.join(" ")]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let mut params = project_model::GenerationParams::new();
-                if let Some(ratio) = node
-                    .params()
-                    .get("aspect-ratio")
-                    .filter(|ratio| ratio.contains(':'))
-                {
-                    params = params.with_attribute("aspect-ratio", ratio);
-                }
-                let keyframe = project_model::GenerationNode::new(
-                    id.clone(),
-                    GenerationKind::Image,
-                    request.name().trim(),
-                    params,
-                    prompt,
-                );
-                patches.push(ProjectPatch::write(
-                    node_path_in(scope, &id)?,
-                    keyframe.to_xml().into_bytes(),
-                    None,
-                ));
+                patches.push(patch);
                 let role = keyframe_role(edge, &bound, limits);
                 if let Some(role) = role {
                     if role == InputRole::FirstFrame {
@@ -1668,19 +1664,7 @@ impl AppHandle {
                 created.push((NodeKey::new(scope.clone(), id), role));
             }
             if created.iter().any(|(_, role)| role.is_some()) {
-                let (range, replacement) =
-                    inputs_replacement(&source, video_revision.as_str(), &inputs)?;
-                let expected_text = source
-                    .get(range.clone())
-                    .ok_or_else(|| app_error("project_model.invalid_schema"))?
-                    .to_owned();
-                patches.push(ProjectPatch::text(
-                    video_path,
-                    video_revision,
-                    range,
-                    expected_text,
-                    replacement,
-                ));
+                patches.push(inputs_patch(video_path, video_revision, &source, &inputs)?);
             }
             let (canvas_bytes, canvas_revision) =
                 workspace.read(&canvas_path, &cancel).await?.into_parts();
@@ -3369,13 +3353,19 @@ fn prompt_targets(prompt: &str) -> Vec<Target> {
         .collect()
 }
 
-fn keyframe_references(
+#[derive(Default)]
+pub(crate) struct KeyframeReferences {
+    pub(crate) looks: Vec<String>,
+    pub(crate) previous: Vec<String>,
+    pub(crate) missing: Vec<String>,
+}
+
+pub(crate) fn keyframe_references(
     core: &project_model::SemanticSnapshot,
     scope: &SymbolScope,
     video: &project_model::GenerationNode,
-) -> Vec<String> {
-    let mut entities = Vec::new();
-    let mut previous = Vec::new();
+) -> KeyframeReferences {
+    let mut references = KeyframeReferences::default();
     let inputs = video
         .inputs()
         .iter()
@@ -3390,6 +3380,11 @@ fn keyframe_references(
         let Ok(resolved) = resolve_in_scope(core, scope, &target) else {
             continue;
         };
+        let audio_media = resolved.category() == project_model::SymbolCategory::Media
+            && resolved.media().is_some_and(|media| media.media_type().is_audio());
+        if audio_media || role.is_some_and(InputRole::is_audio) {
+            continue;
+        }
         match resolved.entity_kind() {
             Some(EntityKind::Voice) => {}
             Some(_) => {
@@ -3397,11 +3392,19 @@ fn keyframe_references(
                 let selected = if resolve_in_scope(core, scope, &image).is_ok() {
                     image
                 } else {
-                    target.with_selector(SelectorValue::Desc)
+                    let name = resolved.display_name().to_owned();
+                    if !references.missing.contains(&name) {
+                        references.missing.push(name);
+                    }
+                    target.with_selector(if resolved.anchor_en().is_some() {
+                        SelectorValue::Anchor
+                    } else {
+                        SelectorValue::Desc
+                    })
                 };
                 let reference = selected.as_braced();
-                if !entities.contains(&reference) {
-                    entities.push(reference);
+                if !references.looks.contains(&reference) {
+                    references.looks.push(reference);
                 }
             }
             None => {
@@ -3412,18 +3415,62 @@ fn keyframe_references(
                 if linked && visual && resolved.generation_kind() == Some(GenerationKind::Video) {
                     let selector = target.selector().unwrap_or(SelectorValue::Last);
                     let reference = target.with_selector(selector).as_braced();
-                    if !previous.contains(&reference) {
-                        previous.push(reference);
+                    if !references.previous.contains(&reference) {
+                        references.previous.push(reference);
                     }
                 }
             }
         }
     }
-    entities.extend(previous);
-    entities
+    references
 }
 
-fn with_replaced_frame_sequence(
+pub(crate) fn occupied_ids(
+    core: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+) -> BTreeSet<SymbolId> {
+    [SymbolScope::Global, scope.clone()]
+        .iter()
+        .flat_map(|scope| core.rows_in_scope(scope))
+        .filter(|row| row.members().is_empty())
+        .map(|row| row.root().clone())
+        .collect()
+}
+
+pub(crate) fn still_card(
+    scope: &SymbolScope,
+    ratio: Option<&str>,
+    name: &str,
+    prompt: &str,
+    references: &[String],
+    occupied: &BTreeSet<SymbolId>,
+) -> Result<(SymbolId, ProjectPatch), AppError> {
+    let id = project_model::generate_id(
+        name,
+        crate::semantic::generation_kind_prefix(GenerationKind::Image),
+        occupied,
+    );
+    let prompt = [prompt, &references.join(" ")]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut params = project_model::GenerationParams::new();
+    if let Some(ratio) = ratio.filter(|ratio| ratio.contains(':')) {
+        params = params.with_attribute("aspect-ratio", ratio);
+    }
+    let still = project_model::GenerationNode::new(
+        id.clone(),
+        GenerationKind::Image,
+        name.trim(),
+        params,
+        prompt,
+    );
+    let patch = ProjectPatch::write(node_path_in(scope, &id)?, still.to_xml().into_bytes(), None);
+    Ok((id, patch))
+}
+
+pub(crate) fn with_replaced_frame_sequence(
     core: &project_model::SemanticSnapshot,
     scope: &SymbolScope,
     mut inputs: Vec<project_model::InputBinding>,
@@ -3453,15 +3500,29 @@ fn with_replaced_frame_sequence(
     inputs
 }
 
-fn bound_visual_roles(
+pub(crate) fn bound_media(
     core: &project_model::SemanticSnapshot,
     scope: &SymbolScope,
     video: &project_model::GenerationNode,
-) -> Vec<InputRole> {
-    let mut roles = video
+) -> Vec<SeamInput> {
+    let mut bound = video
         .inputs()
         .iter()
-        .filter_map(|binding| InputRole::parse(binding.role()))
+        .filter_map(|binding| {
+            let name = Target::parse(binding.target())
+                .ok()
+                .and_then(|target| resolve_in_scope(core, scope, &target).ok())
+                .map_or_else(
+                    || binding.target().to_owned(),
+                    |resolved| resolved.display_name().to_owned(),
+                );
+            Some(SeamInput {
+                role: InputRole::parse(binding.role())?,
+                name,
+                target: binding.target().to_owned(),
+                inline: false,
+            })
+        })
         .collect::<Vec<_>>();
     let mut seen = BTreeSet::new();
     for target in prompt_targets(video.prompt()) {
@@ -3480,23 +3541,86 @@ fn bound_visual_roles(
         let Ok(resolved) = resolve_in_scope(core, scope, &target) else {
             continue;
         };
-        let kind = resolved.generation_kind();
-        let media_type = resolved.media().map(|media| media.media_type());
-        if media_type.is_some_and(|media_type| media_type.is_image())
-            || kind == Some(GenerationKind::Image)
-        {
-            roles.push(InputRole::ReferenceImage);
-        } else if media_type.is_some_and(|media_type| media_type.is_video())
-            || kind == Some(GenerationKind::Video)
-        {
-            roles.push(if selector_is_frame(target.selector()) {
-                InputRole::ReferenceImage
-            } else {
-                InputRole::ReferenceVideo
+        if let Some(role) = inline_role(&resolved, target.selector()) {
+            bound.push(SeamInput {
+                role,
+                name: resolved.display_name().to_owned(),
+                target: target.as_str().to_owned(),
+                inline: true,
             });
         }
     }
-    roles
+    bound
+}
+
+fn inline_role(
+    resolved: &project_model::ResolvedTarget,
+    selector: Option<SelectorValue>,
+) -> Option<InputRole> {
+    let kind = resolved.generation_kind();
+    let media_type = resolved.media().map(|media| media.media_type());
+    let is = |check: fn(project_model::MediaType) -> bool, generated: GenerationKind| {
+        media_type.is_some_and(check) || kind == Some(generated)
+    };
+    if is(project_model::MediaType::is_image, GenerationKind::Image) {
+        Some(InputRole::ReferenceImage)
+    } else if is(project_model::MediaType::is_video, GenerationKind::Video) {
+        Some(if selector_is_frame(selector) {
+            InputRole::ReferenceImage
+        } else {
+            InputRole::ReferenceVideo
+        })
+    } else if is(project_model::MediaType::is_audio, GenerationKind::Audio)
+        || resolved.audio_media().is_some()
+    {
+        Some(if resolved.entity_kind().is_some() {
+            InputRole::AudioReference
+        } else {
+            InputRole::LipSyncAudio
+        })
+    } else {
+        None
+    }
+}
+
+pub(crate) fn frames_exclude_all_media() -> ExclusiveRolePair {
+    ExclusiveRolePair::new(
+        vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
+        vec![
+            ReferenceRole::ReferenceImage,
+            ReferenceRole::StyleReference,
+            ReferenceRole::ReferenceVideo,
+            ReferenceRole::VoiceReference,
+            ReferenceRole::AudioReference,
+            ReferenceRole::BackgroundAudio,
+            ReferenceRole::LipSyncAudio,
+        ],
+    )
+}
+
+pub(crate) fn exclusive_roles(schema: &SemanticModelSchema) -> Vec<ExclusiveRolePair> {
+    let mut groups = schema.exclusive_role_groups().to_vec();
+    let format = VideoPromptFormat::for_model(schema.family(), schema.model(), schema.provider());
+    if format == VideoPromptFormat::MinimaxH3 && !schema.declares_exclusive_roles() {
+        groups.push(frames_exclude_all_media());
+    }
+    groups
+}
+
+pub(crate) fn excluded_roles(role: InputRole, exclusive: &[ExclusiveRolePair]) -> Vec<InputRole> {
+    let lists = |side: &[ReferenceRole]| {
+        side.iter()
+            .any(|candidate| candidate.as_str() == role.as_str())
+    };
+    exclusive
+        .iter()
+        .flat_map(|pair| {
+            let right = lists(&pair.left).then_some(&pair.right);
+            let left = lists(&pair.right).then_some(&pair.left);
+            right.into_iter().chain(left).flatten()
+        })
+        .filter_map(|excluded| InputRole::parse(excluded.as_str()))
+        .collect()
 }
 
 fn keyframe_role(
@@ -3521,21 +3645,11 @@ fn keyframe_role(
         } else {
             bound.iter().filter(|bound| **bound == role).count()
         };
-        let has_room = specs
+        let excluded = excluded_roles(role, exclusive);
+        specs
             .iter()
-            .any(|spec| spec.role.as_str() == role.as_str() && used < usize::from(spec.maximum));
-        let lists = |side: &[providers::ReferenceRole], role: InputRole| {
-            side.iter()
-                .any(|candidate| candidate.as_str() == role.as_str())
-        };
-        let taken = |side: &[providers::ReferenceRole]| {
-            bound.iter().any(|bound| lists(side, *bound))
-        };
-        has_room
-            && !exclusive.iter().any(|pair| {
-                (lists(&pair.left, role) && taken(&pair.right))
-                    || (lists(&pair.right, role) && taken(&pair.left))
-            })
+            .any(|spec| spec.role.as_str() == role.as_str() && used < usize::from(spec.maximum))
+            && !bound.iter().any(|bound| excluded.contains(bound))
     };
     [edge.input_role(), InputRole::ReferenceImage]
         .into_iter()
@@ -3651,7 +3765,7 @@ fn ensure_role_matches_target(
     }
 }
 
-fn updated_inputs(
+pub(crate) fn updated_inputs(
     current: &[project_model::InputBinding],
     role: project_model::InputRole,
     target: &str,
@@ -3695,6 +3809,20 @@ fn inputs_xml(inputs: &[project_model::InputBinding]) -> String {
     }
     output.push_str("\n  </inputs>");
     output
+}
+
+pub(crate) fn inputs_patch(
+    path: WorkspacePath,
+    revision: FileRevision,
+    source: &str,
+    inputs: &[project_model::InputBinding],
+) -> Result<ProjectPatch, AppError> {
+    let (range, replacement) = inputs_replacement(source, revision.as_str(), inputs)?;
+    let expected_text = source
+        .get(range.clone())
+        .ok_or_else(|| app_error("project_model.invalid_schema"))?
+        .to_owned();
+    Ok(ProjectPatch::text(path, revision, range, expected_text, replacement))
 }
 
 fn inputs_replacement(
@@ -4161,7 +4289,6 @@ mod tests {
 
     #[test]
     fn keyframe_roles_never_mix_exclusive_inputs() {
-        use providers::ReferenceRole;
         let specs = [
             InputRoleSpec::single(ReferenceRole::FirstFrame),
             InputRoleSpec::single(ReferenceRole::LastFrame),

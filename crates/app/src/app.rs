@@ -34,6 +34,7 @@ mod prompt_readback;
 mod provider_settings;
 mod runtime;
 mod scratch;
+mod seam_repair;
 mod semantic;
 mod semantic_canvas;
 mod semantic_recipe;
@@ -71,11 +72,17 @@ pub use prompt_readback::{
     PromptReadbackRequest, PromptReadbackView,
 };
 pub use runtime::AppHandle;
+pub use seam_repair::{
+    SeamRepairBlock, SeamRepairOption, SeamRepairPlan, SeamRepairReceipt, SeamRepairRequest,
+    SeamRepairRoute,
+};
 pub use semantic::{
     ContinuityIssue, ContinuityShot, ContinuityVariant, ContinuityView, EntityMediaDeleteReceipt,
     ManifestOverview, ProjectLocalState, SemanticRenameRequest, SemanticSnapshot, StoryboardJoin,
 };
-pub use semantic_canvas::{SEAM_PREVIEW, SeamEdge, SeamFrame, SeamJoin, SeamShot, VideoSeam};
+pub use semantic_canvas::{
+    SEAM_PREVIEW, SeamEdge, SeamFrame, SeamInput, SeamJoin, SeamShot, VideoSeam,
+};
 pub use semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
     SemanticProviderRequest, SemanticRunScope, reject_automatic_cascade_for_agent,

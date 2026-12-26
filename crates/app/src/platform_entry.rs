@@ -1347,6 +1347,7 @@ pub struct SemanticModelSchema {
     parameters: Vec<SemanticModelParameter>,
     input_roles: Vec<InputRoleSpec>,
     exclusive_role_groups: Vec<ExclusiveRolePair>,
+    declares_exclusive_roles: bool,
     prompt_slot_syntax: PromptSlotSyntax,
     prompt_policy: Option<EffectivePromptPolicy>,
 }
@@ -1369,6 +1370,7 @@ impl SemanticModelSchema {
                 .collect(),
             input_roles: schema.input_roles.clone(),
             exclusive_role_groups: schema.effective_exclusive_role_groups(),
+            declares_exclusive_roles: schema.exclusive_role_groups.is_some(),
             prompt_slot_syntax: schema.effective_prompt_slot_syntax(),
             prompt_policy: schema.effective_prompt_policy(),
         }
@@ -1416,6 +1418,10 @@ impl SemanticModelSchema {
 
     pub fn exclusive_role_groups(&self) -> &[ExclusiveRolePair] {
         &self.exclusive_role_groups
+    }
+
+    pub fn declares_exclusive_roles(&self) -> bool {
+        self.declares_exclusive_roles
     }
 
     pub fn prompt_slot_syntax(&self) -> &PromptSlotSyntax {

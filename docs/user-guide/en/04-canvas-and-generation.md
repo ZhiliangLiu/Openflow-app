@@ -152,13 +152,15 @@ When you wire an upstream video card into a downstream `<video-gen>` node's inpu
 - **Order only (no frame passed)**:
   - `Sequence only (no frame)` — binds `role="sequence" target="<upstream>"`; ordering only, no pixels passed.
 
+When the downstream shot already has a first or last frame, the options that would replace it end with `· replace`.
+
 A new `First frame` binding to a video uses the video's last frame (`#last`) unless you choose another frame. An entity or variant whose cover is a video still uses its first frame. An existing binding without a frame selector keeps using the first frame.
 
 Video frame wires show clear edge labels such as `First · Last`, `First · 2.5s`, or `Sequence` so the relationship is readable without opening XML. For takes longer than the model's single-generation cap, multiple segments, clean handover frames and anti-drift re-anchoring, use the built-in `long-video-chaining` skill (see [Chapter 6](06-ai-assistant-skills-and-templates.md)).
 
 ### Seam Inspection
 
-`Seam inspection` shows how two adjacent video shots meet. Opening it uses no AI and no credits. Select one video generation card on a canvas with at least two of them, then click `Inspect seams` in the canvas toolbar or in the Inspector's `Shot sequence` section.
+`Seam inspection` shows how two adjacent video shots meet and offers repairs for the join. Opening it uses no AI and no credits. It also works before the incoming shot is generated. Select one video generation card on a canvas with at least two of them, then click `Inspect seams` in the canvas toolbar or in the Inspector's `Shot sequence` section.
 
 The dialog puts the last frame of the outgoing shot on the left and the first frame of the incoming shot on the right, with each shot's title and frame time. `Continues` means the incoming shot's `First frame` input is the last frame of the outgoing shot; every other join is a `Cut`. Adjacent shots come from `First frame` links and from [shot order](07-creative-studio-workflows.md#shots-and-order); when the selected shot has more than one seam, choose it from the list at the top.
 
@@ -169,9 +171,28 @@ The dialog puts the last frame of the outgoing shot on the left and the first fr
 | `Locate outgoing shot` / `Locate incoming shot` | Closes the dialog and selects that card on the canvas. |
 | `Open Assemble film` | Closes the dialog and opens the `Assemble film` panel, where you can trim the clips. |
 | `AI help for incoming shot` | Closes the dialog and opens `AI help` on the incoming shot's prompt. A locked shot opens in the Inspector without `AI help`. |
-| `Run VLM Seam Check` | Closes the dialog and sends the Assistant a read-only request to inspect the outgoing shot's last frame and the incoming shot's first, middle, and last frames. It answers short questions about people, positions, props, the cut, on-screen text, and the ending with `Pass`, `Fail`, or `Uncertain`. Available when both shots have a result. It runs only when you click it and uses your language model quota; it does not generate media. |
+| `Analyze seam with AI` | Closes the dialog and sends the Assistant a read-only request to look at the real frames: the outgoing shot's last frame and, when the incoming shot has a result, its first, middle, and last frames. It answers short questions about people, poses, held items, light, screen sides, and on-screen text with `Pass`, `Fail`, or `Uncertain`, describes each difference from the storyboard, and proposes one smallest correction and one repair option. When a frame cannot be viewed, it says so and answers `Uncertain`. Available when the outgoing shot has a result. It runs only when you click it and uses your language model quota; it does not change the project or generate media. |
 
 Reading frames requires FFmpeg. When a frame cannot be read, its side shows the reason and `Retry`.
+
+#### Repair Options
+
+`Repair options` lists four ways to connect the shots. Every option uses the real last frame of the outgoing shot, so generate that shot first.
+
+| Option | What it changes on the incoming shot | Use it for |
+| :--- | :--- | :--- |
+| `Continue from the last frame` | Connects the last frame as `First frame`, which locks the opening | One unbroken take: same camera, moment, action, and framing, with every needed face clear in the last frame. You confirm this with a checkbox. |
+| `Use the last frame as a reference` | Connects the last frame as `Reference image` | A cut, a new angle, or a new face |
+| `Bridge opening frame` | Creates an image card from the last frame and the Library looks of the incoming shot, connected as `First frame` | An opening that needs a new composition or clean faces |
+| `Guide image` | Creates the same image card, connected as `Reference image` | Keeping other references or audio that the model cannot combine with a first frame. It guides the opening without locking it. |
+
+1. Click `Choose` on an option. The dialog lists what is added and what is removed.
+2. Click `Apply repair`. Nothing is generated and no result is adopted.
+3. For `Bridge opening frame` or `Guide image`, click `Locate new image card`, check its prompt, and generate the image yourself. For options connected as a reference, `Ask AI to update the prompt` asks the Assistant to propose the matching wording.
+
+`Undo` removes the whole change in one step. An option that does not fit is unavailable and shows the reason, for example a locked shot, a storyboard row that is not a continuation, a different aspect ratio, inputs the model cannot combine, or an outgoing shot that already uses the incoming one. Openflow never removes conflicting references for you: choose an option that keeps them, or remove them yourself. If the two shots change while the dialog is open, the repair is not applied and the options are read again.
+
+MiniMax H3 cannot combine a first or last frame with any reference image, video, or audio, including references written in the prompt. Gemini Omni cannot combine frames with reference images and takes no audio reference.
 
 ### Locking a Keyframe First
 
