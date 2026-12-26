@@ -966,8 +966,6 @@ fn policy_findings(diagnostics: &[app::Diagnostic]) -> Vec<(&'static str, bool)>
 #[tokio::test]
 async fn saved_video_prompts_are_checked_against_the_declared_policy_before_generation() {
     let checked = " checks=\"1\"";
-    let kept = " checks=\"1\" keep-language-for=\"fake/night-shift\"";
-    let kept_elsewhere = " checks=\"1\" keep-language-for=\"fake/day-shift\"";
     let chinese = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", "[Shot 1] 雨夜。");
     let dialogue = PLAIN_H3_PROMPT.replace(
         "[Shot 1] Rain.",
@@ -1023,22 +1021,6 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
             false,
             vec![("project_model.prompt.markup", true)],
         ),
-        (
-            "kept",
-            true,
-            kept,
-            chinese.clone(),
-            true,
-            vec![("project_model.prompt.language", false)],
-        ),
-        (
-            "other-model",
-            true,
-            kept_elsewhere,
-            chinese.clone(),
-            false,
-            vec![("project_model.prompt.language", true)],
-        ),
         ("long", true, checked, long.clone(), true, vec![]),
         (
             "long-on-colab",
@@ -1051,7 +1033,7 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
         (
             "asset-fallback",
             true,
-            kept,
+            checked,
             bare,
             false,
             vec![("project_model.prompt.asset_language", true)],
@@ -1110,9 +1092,7 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
                 assert!(is_ready, "{name} should be blocked");
                 let price = request.price_request().expect("price request");
                 assert!(
-                    ["checks", "keep-language-for"]
-                        .iter()
-                        .all(|name| !price.parameters.contains_key(*name)),
+                    !price.parameters.contains_key("checks"),
                     "{name}: {:?}",
                     price.parameters
                 );

@@ -45,13 +45,6 @@ pub struct SemanticGenerationRecipeEdit {
     parameters: Vec<ParameterChange>,
     prompt: Option<String>,
     checked_prompt: bool,
-    language_choice: Option<LanguageChoice>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum LanguageChoice {
-    Keep { provider: String, model: String },
-    Follow,
 }
 
 impl SemanticGenerationRecipeEdit {
@@ -88,34 +81,11 @@ impl SemanticGenerationRecipeEdit {
         self
     }
 
-    pub fn with_kept_language(
-        mut self,
-        provider: impl Into<String>,
-        model: impl Into<String>,
-    ) -> Self {
-        self.language_choice = Some(LanguageChoice::Keep {
-            provider: provider.into(),
-            model: model.into(),
-        });
-        self
-    }
-
-    pub fn without_kept_language(mut self) -> Self {
-        self.language_choice = Some(LanguageChoice::Follow);
-        self
-    }
-
     fn prompt_metadata(&self, current: &PromptMetadata) -> PromptMetadata {
-        let mut metadata = current.clone();
         if self.checked_prompt {
-            metadata = metadata.with_checked();
-        }
-        match &self.language_choice {
-            Some(LanguageChoice::Keep { provider, model }) => {
-                metadata.with_kept_language(provider, model)
-            }
-            Some(LanguageChoice::Follow) => metadata.without_kept_language(),
-            None => metadata,
+            current.clone().with_checked()
+        } else {
+            current.clone()
         }
     }
 }

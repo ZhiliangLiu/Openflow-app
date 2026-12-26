@@ -407,23 +407,15 @@ async fn the_language_choice_stays_with_its_model_and_legacy_prompts_stay_unmark
             "<prompt>雨停了。</prompt>",
         ),
         (
-            SemanticGenerationRecipeEdit::new().with_kept_language("studio", "night-shift"),
-            "<prompt keep-language-for=\"studio/night-shift\">雨停了。</prompt>",
-        ),
-        (
             SemanticGenerationRecipeEdit::new()
                 .with_model(SemanticGenerationModel::explicit("studio", "day-shift"))
                 .with_prompt(""),
-            "<prompt keep-language-for=\"studio/night-shift\"></prompt>",
+            "<prompt></prompt>",
         ),
         (
             SemanticGenerationRecipeEdit::new()
                 .with_prompt("Rain & wind.")
                 .with_checked_prompt(),
-            "<prompt checks=\"1\" keep-language-for=\"studio/night-shift\">Rain &amp; wind.</prompt>",
-        ),
-        (
-            SemanticGenerationRecipeEdit::new().without_kept_language(),
             "<prompt checks=\"1\">Rain &amp; wind.</prompt>",
         ),
     ] {

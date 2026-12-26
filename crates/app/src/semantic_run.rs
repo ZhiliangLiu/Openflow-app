@@ -737,29 +737,16 @@ pub fn reject_automatic_cascade_for_agent(mode: CascadeMode) -> Result<CascadeMo
     }
 }
 
-async fn prompt_translation_route(
+async fn translates_node_prompt(
     app: &AppHandle,
     scope: &SemanticRunScope,
     node: &NodeKey,
-) -> Result<Option<PromptTranslator>, AppError> {
-    if app.configured_prompt_translator().is_none() {
-        return Ok(None);
+) -> Result<bool, AppError> {
+    if !app.translates_prompts() {
+        return Ok(false);
     }
-    let core = scope.snapshot().core();
-    let Some(metadata) = core
-        .row_in_scope(node.scope(), node.id().as_str())
-        .map(|row| row.generation_prompt_metadata())
-        .filter(|metadata| metadata.is_checked())
-    else {
-        return Ok(None);
-    };
     let schema = app.semantic_node_schema_in_scope(scope, node).await?;
-    Ok(schema.and_then(|schema| {
-        app.prompt_translator_for(
-            schema.prompt_policy(),
-            metadata.keeps_language_for(schema.provider(), schema.model()),
-        )
-    }))
+    Ok(schema.is_some_and(|schema| app.translates_prompts_for(schema.prompt_policy())))
 }
 
 async fn semantic_recipe_fingerprint(
@@ -781,13 +768,8 @@ async fn semantic_recipe_fingerprint(
         parts.push(selection.provider().to_owned());
         parts.push(selection.model().to_owned());
     }
-    if let Some(translator) = prompt_translation_route(app, scope, node).await? {
-        parts.extend([
-            "prompt-translation".to_owned(),
-            translator.provider_id,
-            translator.model_id,
-            translator.connection_revision,
-        ]);
+    if translates_node_prompt(app, scope, node).await? {
+        parts.push("prompt-translation".to_owned());
     }
     for path in batch_recipe_media_paths(core, node, in_batch) {
         let content = match recipe_media_digest(scope, &path, cancel).await {
@@ -1347,7 +1329,7 @@ impl AppHandle {
             plan_layered_nodes(&scope, &target_scope, &targets)?
         };
         let client = self.semantic_quote_media_client().await?;
-        let translator = self.configured_prompt_translator();
+        let translates_prompts = self.translates_prompts();
         let scheduled = plan.scheduled();
         let scheduled_set = scheduled.iter().cloned().collect::<BTreeSet<_>>();
         let mut recipe_fingerprints = BTreeMap::new();
@@ -1436,7 +1418,7 @@ impl AppHandle {
         let output_baselines = self
             .capture_output_baselines(&scope, &closure, &cancel)
             .await?;
-        if self.configured_prompt_translator() != translator {
+        if self.translates_prompts() != translates_prompts {
             return Err(app_error("project_model.stale_plan"));
         }
         let authorization = price_authorization();
@@ -1528,16 +1510,13 @@ impl AppHandle {
         &self,
         quote: &RunQuote,
         node: &NodeKey,
-        translation: &PromptTranslation,
         cancel: &CancellationToken,
     ) -> Result<(), AppError> {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
         let scope = self.capture_semantic_scope()?;
-        if scope.epoch() != quote.epoch()
-            || self.configured_prompt_translator().as_ref() != Some(&translation.translator)
-        {
+        if scope.epoch() != quote.epoch() {
             return Err(app_error("project_model.stale_plan"));
         }
         let in_batch = quote.layers().iter().flatten().cloned().collect();
@@ -1559,13 +1538,11 @@ impl AppHandle {
         if let Some(translation) = prepared.translation()
             && let MediaRequest::Video(video) = &mut request.request
         {
-            self.ensure_translation_current(quote, node, translation, cancel)
-                .await?;
+            self.ensure_translation_current(quote, node, cancel).await?;
             video.prompt = self
                 .translate_prompt(translation, &video.prompt, cancel)
                 .await?;
-            self.ensure_translation_current(quote, node, translation, cancel)
-                .await?;
+            self.ensure_translation_current(quote, node, cancel).await?;
         }
         Ok(request)
     }

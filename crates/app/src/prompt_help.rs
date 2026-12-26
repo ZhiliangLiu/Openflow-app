@@ -2480,16 +2480,12 @@ pub(crate) async fn build_turn_context(
     let node_key = project_model::NodeKey::new(row.scope().clone(), node.clone());
     let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
     let schema_details = render_schema_details(schema.as_ref());
-    let keeps_prompt_language = row
-        .generation_prompt_metadata()
-        .keeps_language_for(&provider, &model);
     let translates_before_send = kind == GenerationKind::Video
-        && handle
-            .prompt_translator_for(
-                effective_prompt_policy(schema.as_ref(), &provider, &model),
-                keeps_prompt_language,
-            )
-            .is_some_and(|translator| translator.is_valid());
+        && handle.translates_prompts_for(effective_prompt_policy(
+            schema.as_ref(),
+            &provider,
+            &model,
+        ));
     let family = schema
         .as_ref()
         .map(|schema| schema.family().to_owned())
@@ -2904,7 +2900,7 @@ pub(crate) async fn build_turn_context(
     }
     let mut node_section = String::new();
     node_section.push_str(&format!(
-        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" keeps_prompt_language=\"{}\" translate_before_send=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
+        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" translate_before_send=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
         escape_attr(&node_id),
         node_canvas_attr,
         escape_attr(&row_name),
@@ -2917,7 +2913,6 @@ pub(crate) async fn build_turn_context(
         escape_attr(&resolution),
         fps,
         escape_attr(&language),
-        keeps_prompt_language,
         translates_before_send,
         row_locked,
         schema_available
@@ -3097,7 +3092,6 @@ fn push_unique_diagnostic(
 struct PromptRules {
     syntax: PromptSlotSyntax,
     policy: Option<EffectivePromptPolicy>,
-    keeps_language: bool,
     translates_before_send: bool,
     duration_seconds: Option<f64>,
     maximum_characters: Option<usize>,
@@ -3184,16 +3178,10 @@ fn collect_prompt_rules(
     let policy = video
         .then(|| effective_prompt_policy(schema, &provider, &model))
         .flatten();
-    let keeps_language = row
-        .generation_prompt_metadata()
-        .keeps_language_for(&provider, &model);
     Some(PromptRules {
         syntax,
         policy,
-        keeps_language,
-        translates_before_send: handle
-            .prompt_translator_for(policy, keeps_language)
-            .is_some_and(|translator| translator.is_valid()),
+        translates_before_send: handle.translates_prompts_for(policy),
         duration_seconds: known_duration(
             row.generation_params()
                 .and_then(|params| params.get("duration")),
@@ -3388,7 +3376,6 @@ fn prompt_policy_diagnostics(
     check_prompt_policy(&PromptPolicyInput {
         effective,
         origin: PromptOrigin::Proposal,
-        keeps_language: rules.keeps_language,
         translates_before_send: rules.translates_before_send,
         prompt,
         first_frame: rules.first_frame,
@@ -5203,7 +5190,6 @@ mod tests {
             syntax: ModelParameterSchema::new("studio", model, "", providers::MediaType::Video)
                 .effective_prompt_slot_syntax(),
             policy: undeclared_policy(model),
-            keeps_language: false,
             translates_before_send: false,
             duration_seconds: None,
             maximum_characters: None,

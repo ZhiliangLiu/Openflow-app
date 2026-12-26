@@ -1435,18 +1435,11 @@ async fn prompt_help_injects_the_format_rules_of_the_node_model() {
     prepare_project(&handle, &temp).await;
     for (id, model) in [
         ("minimax", "MiniMax-H3"),
+        ("omni", "gemini-omni-1.2-flash"),
         ("other", "video-preview"),
     ] {
         write_video_node(&handle, id, "studio", model).await;
     }
-    handle
-        .write_project_file(
-            &WorkspacePath::parse("canvases/main/nodes/omni.xml").expect("node path"),
-            "<video-gen id=\"omni\" name=\"omni\">\n  <params provider=\"studio\" model=\"gemini-omni-1.2-flash\" />\n  <prompt keep-language-for=\"studio/gemini-omni-1.2-flash\">Rain.</prompt>\n</video-gen>\n",
-            None,
-        )
-        .await
-        .expect("write kept node");
     handle
         .refresh_semantic_snapshot()
         .await
@@ -1475,8 +1468,6 @@ async fn prompt_help_injects_the_format_rules_of_the_node_model() {
     assert_eq!(reference, "references/methods/formatRules/generic.md");
     assert_eq!(format_rules(&requests[3]), None);
     assert!(request_text(&requests[0]).contains("do not call read_skill to read that file again"));
-    assert!(request_text(&requests[0]).contains("keeps_prompt_language=\"false\""));
-    assert!(request_text(&requests[1]).contains("keeps_prompt_language=\"true\""));
     for request in &requests {
         assert!(request_text(request).contains("translate_before_send=\"false\""));
     }
@@ -1730,7 +1721,7 @@ async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
 async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
     let temp = tempfile::tempdir().expect("temp");
     let chinese = "integrated_multimodal_description: [Shot 1] 雨夜。\n\noverall_soundscape: 雨声。\n\nnon_diegetic_music: N/A";
-    let cases: [(&str, String, &[&str]); 5] = [
+    let cases: [(&str, String, &[&str]); 4] = [
         ("call-chinese", chinese.to_owned(), &[]),
         (
             "call-draft",
@@ -1743,12 +1734,7 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
             &["project_model.prompt.asset_language"],
         ),
         (
-            "call-kept",
-            chinese.to_owned(),
-            &["project_model.prompt.language"],
-        ),
-        (
-            "call-malformed-setting",
+            "call-off",
             chinese.to_owned(),
             &["project_model.prompt.language"],
         ),
@@ -1773,12 +1759,7 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
         }));
     let (mut app, handle) = common::start_app_with_ports(&temp, ports).await;
     let selection = configure_test_provider(&handle, &server.base_url).await;
-    let translator = app::PromptTranslator::from_selection(&selection);
-    set_prompt_translation(
-        &handle,
-        serde_json::to_value(&translator).expect("translator setting"),
-    )
-    .await;
+    set_prompt_translation(&handle, json!(true)).await;
     let (directory, _) = prepare_project(&handle, &temp).await;
     facts.set_facts(
         std::fs::canonicalize(directory)
@@ -1790,32 +1771,22 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
             .with_dimensions(PixelSize(64, 64)),
     );
     write_video_node(&handle, "clip", "fake", "minimax-h3").await;
-    write_video_node(&handle, "unconfigured", "fake", "minimax-h3").await;
-    handle
-        .write_project_file(
-            &WorkspacePath::parse("canvases/main/nodes/kept.xml").expect("node path"),
-            "<video-gen id=\"kept\" name=\"kept\">\n  <params provider=\"fake\" model=\"minimax-h3\" />\n  <prompt keep-language-for=\"fake/minimax-h3\">Rain.</prompt>\n</video-gen>\n",
-            None,
-        )
-        .await
-        .expect("write kept node");
+    write_video_node(&handle, "untranslated", "fake", "minimax-h3").await;
     handle
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
     let session = run_refine_turn(&handle, &selection, "clip").await;
     let mut results = proposal_results(&handle, &session).await;
-    let session = run_refine_turn(&handle, &selection, "kept").await;
-    results.extend(proposal_results(&handle, &session).await);
-    set_prompt_translation(&handle, json!("local-test")).await;
-    let session = run_refine_turn(&handle, &selection, "unconfigured").await;
+    set_prompt_translation(&handle, json!(false)).await;
+    let session = run_refine_turn(&handle, &selection, "untranslated").await;
     results.extend(proposal_results(&handle, &session).await);
     for (id, _, expected) in &cases {
         let (status, codes) = results.get(*id).expect("proposal result");
         assert_eq!(codes, expected, "{id}");
         assert_eq!(
             status,
-            if ["call-bare", "call-malformed-setting"].contains(id) {
+            if ["call-bare", "call-off"].contains(id) {
                 "invalid"
             } else {
                 "valid"
@@ -1824,8 +1795,8 @@ async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
         );
     }
     let requests = server.recorded_requests();
-    assert_eq!(requests.len(), 8);
-    for (index, translates) in [(0, true), (4, false), (6, false)] {
+    assert_eq!(requests.len(), 6);
+    for (index, translates) in [(0, true), (4, false)] {
         assert!(
             request_text(&requests[index])
                 .contains(&format!("translate_before_send=\"{translates}\"")),

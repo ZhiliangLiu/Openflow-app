@@ -1,15 +1,18 @@
 use std::ops::Range;
+use std::sync::Arc;
 
-use agent::ModelSelection;
-use project_model::{MAX_PROMPT_CHARACTERS, Severity};
+use agent::{ModelSelection, ModelStream as _};
+use futures::StreamExt as _;
+use project_model::MAX_PROMPT_CHARACTERS;
 use providers::{
-    EffectivePromptPolicy, Message, MessageBlock, MessageRole, PromptLanguage, PromptSlotSyntax,
-    TextRequest,
+    EffectivePromptPolicy, FinishReason, Message, MessageBlock, MessageRole, PromptLanguage,
+    PromptSlotSyntax, TextEvent, TextRequest,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use types::{CancellationToken, ErrorCode};
 
+use crate::adapters::model_stream::AppModelStream;
 use crate::prompt_help::ORDINALS;
 use crate::prompt_policy::{
     FRAME_SENTENCE_OPENINGS, LANGUAGE, PLAIN_KEYS, PromptOrigin, PromptPolicyFacts,
@@ -59,37 +62,12 @@ Translate everything else into literal, natural English. Keep every fact, number
 Do not add quotation marks, brackets of any kind, line breaks or Markdown.
 Reply with one JSON object and nothing else: {"prompt": "<the English text with its tokens>"}"#;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct PromptTranslator {
-    pub provider_id: String,
-    pub model_id: String,
-    pub connection_revision: String,
-}
-
-impl PromptTranslator {
-    pub fn from_selection(selection: &ModelSelection) -> Self {
-        Self {
-            provider_id: selection.provider_id.clone(),
-            model_id: selection.model_id.clone(),
-            connection_revision: selection.connection_revision.clone(),
-        }
-    }
-
-    pub fn from_setting_value(value: Option<&Value>) -> Option<Self> {
-        let setting = value.filter(|setting| !setting.is_null())?;
-        Some(serde_json::from_value(setting.clone()).unwrap_or_default())
-    }
-
-    pub fn is_valid(&self) -> bool {
-        !self.provider_id.is_empty() && !self.model_id.is_empty()
-    }
+pub fn prompt_translation_enabled(setting: Option<&Value>) -> bool {
+    setting.is_some_and(|setting| !matches!(setting, Value::Null | Value::Bool(false)))
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct PromptTranslation {
-    pub(crate) translator: PromptTranslator,
     pub(crate) effective: EffectivePromptPolicy,
     pub(crate) facts: PromptPolicyFacts,
     pub(crate) syntax: PromptSlotSyntax,
@@ -119,11 +97,9 @@ impl PromptTranslation {
             return Err(app_error(TRANSLATION_TOO_LONG));
         }
         let is_rejected = translated.trim().is_empty()
-            || findings.iter().any(|finding| {
-                finding.severity == Severity::Error
-                    || finding.code == LANGUAGE
-                    || !known.contains(&finding.code)
-            });
+            || findings
+                .iter()
+                .any(|finding| finding.code == LANGUAGE || !known.contains(&finding.code));
         if is_rejected {
             return Err(app_error(TRANSLATION_INVALID));
         }
@@ -166,6 +142,18 @@ impl MaskedPrompt {
 
     fn has_prose(&self) -> bool {
         self.prose.iter().any(|prose| has_letters(prose))
+    }
+
+    fn is_english(&self) -> bool {
+        self.prose.iter().all(|prose| {
+            prose
+                .chars()
+                .all(|character| !character.is_alphabetic() || character.is_ascii())
+        }) && self
+            .prose
+            .iter()
+            .flat_map(|prose| prose.split(|character: char| !character.is_ascii_alphabetic()))
+            .any(|word| word.eq_ignore_ascii_case("the"))
     }
 
     fn restore(&self, reply: &str) -> Option<String> {
@@ -567,26 +555,34 @@ fn translation_error(error: AppError) -> AppError {
 }
 
 impl AppHandle {
-    pub(crate) fn configured_prompt_translator(&self) -> Option<PromptTranslator> {
-        let snapshot = self.0.settings.as_ref()?.snapshot();
-        let root = snapshot
-            .get("settings")
-            .and_then(Value::as_object)
-            .unwrap_or(&snapshot);
-        PromptTranslator::from_setting_value(
-            root.get("ui").and_then(|ui| ui.get("promptTranslation")),
-        )
+    pub(crate) fn translates_prompts(&self) -> bool {
+        self.0.settings.as_ref().is_some_and(|settings| {
+            prompt_translation_enabled(ui_setting(&settings.snapshot(), "promptTranslation"))
+        })
     }
 
-    pub(crate) fn prompt_translator_for(
-        &self,
-        policy: Option<EffectivePromptPolicy>,
-        keeps_language: bool,
-    ) -> Option<PromptTranslator> {
-        policy
-            .filter(|effective| effective.policy.language == PromptLanguage::English)
-            .filter(|_| !keeps_language)
-            .and_then(|_| self.configured_prompt_translator())
+    pub(crate) fn translates_prompts_for(&self, policy: Option<EffectivePromptPolicy>) -> bool {
+        policy.is_some_and(|effective| effective.policy.language == PromptLanguage::English)
+            && self.translates_prompts()
+    }
+
+    async fn prompt_translator(&self) -> Result<ModelSelection, AppError> {
+        let choices = self.text_model_choices().await.map_err(translation_error)?;
+        let snapshot = self.0.settings.as_ref().map(|settings| settings.snapshot());
+        let assistant_model = snapshot
+            .as_ref()
+            .and_then(|snapshot| ui_setting(snapshot, "agent")?.get("model"));
+        let assistant_id = |key: &str| assistant_model?.get(key)?.as_str();
+        choices
+            .iter()
+            .map(|choice| choice.selection())
+            .find(|selection| {
+                assistant_id("providerId") == Some(selection.provider_id.as_str())
+                    && assistant_id("modelId") == Some(selection.model_id.as_str())
+            })
+            .or_else(|| choices.first().map(|choice| choice.selection()))
+            .cloned()
+            .ok_or_else(|| app_error(TRANSLATOR_UNAVAILABLE))
     }
 
     pub(crate) async fn translate_prompt(
@@ -597,26 +593,11 @@ impl AppHandle {
     ) -> Result<String, AppError> {
         let masked = MaskedPrompt::new(prompt, &translation.syntax, &translation.english_anchors)
             .ok_or_else(|| app_error(TRANSLATION_INVALID))?;
-        let translated = if masked.has_prose() {
-            let selection = self
-                .text_model_choices()
-                .await
-                .map_err(translation_error)?
-                .into_iter()
-                .map(|choice| choice.selection().clone())
-                .find(|selection| {
-                    PromptTranslator::from_selection(selection) == translation.translator
-                })
-                .ok_or_else(|| app_error(TRANSLATOR_UNAVAILABLE))?;
+        let translated = if masked.has_prose() && !masked.is_english() {
+            let selection = self.prompt_translator().await?;
             let request = translation_request(&masked, &selection);
             let reply = self
-                .stream_text_reply(
-                    selection,
-                    request,
-                    TRANSLATION_INVALID,
-                    TRANSLATION_TOO_LONG,
-                    cancel,
-                )
+                .stream_text_reply(selection, request, cancel)
                 .await
                 .map_err(translation_error)?;
             parse_reply(&reply)
@@ -628,6 +609,54 @@ impl AppHandle {
         translation.verify(prompt, &translated)?;
         Ok(translated)
     }
+
+    async fn stream_text_reply(
+        &self,
+        selection: ModelSelection,
+        request: TextRequest,
+        cancel: &CancellationToken,
+    ) -> Result<String, AppError> {
+        let model = AppModelStream::new(Arc::downgrade(&self.0));
+        let read = async {
+            let mut events = model.stream(selection, request, cancel.clone()).await?;
+            let mut reply = String::new();
+            while let Some(event) = events.next().await {
+                match event? {
+                    TextEvent::TextDelta { text, .. } => reply.push_str(&text),
+                    TextEvent::Finished { reason } => {
+                        return match reason {
+                            FinishReason::Stop => Ok(reply),
+                            FinishReason::Length => Err(app_error(TRANSLATION_TOO_LONG)),
+                            FinishReason::ContentFilter | FinishReason::ToolCalls => {
+                                Err(app_error(TRANSLATION_INVALID))
+                            }
+                            _ => Ok(reply),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            Err::<String, AppError>(app_error(TRANSLATION_INVALID))
+        };
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(app_error("app.cancelled")),
+            result = read => result,
+        };
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        result
+    }
+}
+
+fn ui_setting<'a>(snapshot: &'a Value, key: &str) -> Option<&'a Value> {
+    snapshot
+        .get("settings")
+        .filter(|settings| settings.is_object())
+        .unwrap_or(snapshot)
+        .get("ui")?
+        .get(key)
 }
 
 fn translation_request(masked: &MaskedPrompt, selection: &ModelSelection) -> TextRequest {
@@ -670,7 +699,6 @@ mod tests {
             ServerRewrite::None,
         );
         PromptTranslation {
-            translator: PromptTranslator::default(),
             effective,
             facts: PromptPolicyFacts::default(),
             syntax: PromptSlotSyntax::picture_tag(),
@@ -813,39 +841,39 @@ mod tests {
     }
 
     #[test]
-    fn stored_settings_distinguish_off_from_malformed() {
-        assert_eq!(PromptTranslator::from_setting_value(None), None);
-        assert_eq!(
-            PromptTranslator::from_setting_value(Some(&Value::Null)),
-            None
-        );
-        let stored = serde_json::json!({
-            "providerId": "local",
-            "modelId": "text",
-            "connectionRevision": "one"
-        });
-        let translator =
-            PromptTranslator::from_setting_value(Some(&stored)).expect("stored translator");
-        assert!(translator.is_valid());
-        assert_eq!(
-            serde_json::to_value(&translator).expect("setting value"),
-            stored
-        );
-        for malformed in [
-            serde_json::json!(true),
-            serde_json::json!("local"),
-            serde_json::json!({ "providerId": "local" }),
-            serde_json::json!({
-                "providerId": "local",
-                "modelId": "",
-                "connectionRevision": "one"
-            }),
+    fn stored_translator_settings_still_count_as_on() {
+        for (setting, is_enabled) in [
+            (Value::Null, false),
+            (serde_json::json!(false), false),
+            (serde_json::json!(true), true),
+            (
+                serde_json::json!({
+                    "providerId": "local",
+                    "modelId": "text",
+                    "connectionRevision": "one"
+                }),
+                true,
+            ),
         ] {
-            assert!(
-                PromptTranslator::from_setting_value(Some(&malformed))
-                    .is_some_and(|translator| !translator.is_valid()),
-                "{malformed}"
+            assert_eq!(
+                prompt_translation_enabled(Some(&setting)),
+                is_enabled,
+                "{setting}"
             );
+        }
+        assert!(!prompt_translation_enabled(None));
+    }
+
+    #[test]
+    fn only_prompts_already_in_english_skip_the_text_model() {
+        for (prompt, is_english) in [
+            ("The woman says, “走吧。”", true),
+            ("Rain on the roof.", true),
+            ("雨夜 the end", false),
+            ("Een vrouw loopt weg.", false),
+            ("Elle attend près de the end.", false),
+        ] {
+            assert_eq!(mask(prompt).is_english(), is_english, "{prompt}");
         }
     }
 
@@ -926,6 +954,8 @@ mod tests {
             omni.verify("雨夜。", "A sign reads “Open.").expect_err("mark").code().as_str(),
             TRANSLATION_INVALID
         );
+        let h3 = translation(VideoPromptFormat::MinimaxH3, true);
+        assert!(h3.verify("雨夜。", "A rainy night.").is_ok());
         omni.facts.maximum_characters = Some(4_000);
         let long = "Rain. ".repeat(700);
         assert_eq!(

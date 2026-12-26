@@ -566,16 +566,13 @@ fn video_prompts_carry_their_metadata_and_reject_unknown_values() -> TestResult 
     let parsed = parse_generation_node(&source, "revision-1");
     let node = parsed.value().ok_or("node missing")?;
     assert!(node.prompt_metadata().is_checked());
-    assert!(node.prompt_metadata().keeps_language_for("studio", "night-shift"));
-    assert!(!node.prompt_metadata().keeps_language_for("studio", "day-shift"));
-    assert_eq!(node.to_xml(), source);
+    assert_eq!(node.to_xml(), video(" checks=\"1\""));
     let recipe = parse_generation_recipe_source("canvases/main/nodes/a.xml", &source, "revision-1");
     let recipe = recipe.value().ok_or("recipe missing")?;
     assert_eq!(recipe.prompt_metadata(), node.prompt_metadata());
 
     for (attributes, field) in [
         (" checks=\"2\"", "prompt.checks"),
-        (" keep-language-for=\"night-shift\"", "prompt.keep-language-for"),
         (" language=\"en\"", "prompt"),
     ] {
         let parsed = parse_generation_node(&video(attributes), "revision-1");

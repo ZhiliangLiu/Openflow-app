@@ -1,5 +1,5 @@
 use app::{
-    AgentApprovalPolicy, AppHandle, PromptTranslator, Settings, SettingsPatch, SettingsRevision,
+    AgentApprovalPolicy, AppHandle, Settings, SettingsPatch, SettingsRevision,
     ThinkingLevel,
 };
 use gpui_kit::component::Theme;
@@ -73,12 +73,8 @@ fn prompt_translation_path() -> Vec<String> {
         .to_vec()
 }
 
-fn parse_prompt_translation(value: Option<&Value>) -> Option<PromptTranslator> {
-    PromptTranslator::from_setting_value(value)
-}
-
-fn stored_prompt_translation(settings: &Settings) -> Option<PromptTranslator> {
-    parse_prompt_translation(
+fn stored_prompt_translation(settings: &Settings) -> bool {
+    app::prompt_translation_enabled(
         settings
             .value("settings")
             .and_then(|root| root.get("ui"))
@@ -223,8 +219,8 @@ pub struct UiPreferences {
     agent_model: Option<AgentModelPreference>,
     agent_thinking_levels: BTreeMap<String, Option<ThinkingLevel>>,
     agent_approval_policy: AgentApprovalPolicy,
-    prompt_translation: Option<PromptTranslator>,
-    stored_prompt_translation: Option<PromptTranslator>,
+    prompt_translation: bool,
+    stored_prompt_translation: bool,
     pending: BTreeMap<Vec<String>, Value>,
     in_flight: BTreeMap<Vec<String>, Value>,
     reduce_motion_modified: bool,
@@ -293,8 +289,8 @@ impl UiPreferences {
             agent_model: None,
             agent_thinking_levels: BTreeMap::new(),
             agent_approval_policy: AgentApprovalPolicy::default(),
-            prompt_translation: None,
-            stored_prompt_translation: None,
+            prompt_translation: false,
+            stored_prompt_translation: false,
             pending: BTreeMap::new(),
             in_flight: BTreeMap::new(),
             reduce_motion_modified: false,
@@ -500,7 +496,7 @@ impl UiPreferences {
         self.agent_approval_policy =
             parse_agent_approval_policy(agent.and_then(|value| value.get("approval_policy")));
         self.prompt_translation =
-            parse_prompt_translation(ui.and_then(|value| value.get("promptTranslation")));
+            app::prompt_translation_enabled(ui.and_then(|value| value.get("promptTranslation")));
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
@@ -999,8 +995,8 @@ impl UiPreferences {
         );
     }
 
-    pub fn prompt_translation(&self) -> Option<&PromptTranslator> {
-        self.prompt_translation.as_ref()
+    pub fn prompt_translation(&self) -> bool {
+        self.prompt_translation
     }
 
     pub fn prompt_translation_saving(&self) -> bool {
@@ -1010,7 +1006,7 @@ impl UiPreferences {
 
     fn show_stored_prompt_translation_unless_saving(&mut self) {
         if !self.prompt_translation_saving() {
-            self.prompt_translation = self.stored_prompt_translation.clone();
+            self.prompt_translation = self.stored_prompt_translation;
         }
     }
 
@@ -1020,17 +1016,12 @@ impl UiPreferences {
         abandoned
     }
 
-    pub fn set_prompt_translation(
-        &mut self,
-        translator: Option<PromptTranslator>,
-        cx: &mut gpui_kit::Context<Self>,
-    ) {
-        if self.prompt_translation == translator {
+    pub fn set_prompt_translation(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        if self.prompt_translation == enabled {
             return;
         }
-        let value = serde_json::to_value(translator.as_ref()).unwrap_or(Value::Null);
-        self.prompt_translation = translator;
-        self.queue(prompt_translation_path(), value, cx);
+        self.prompt_translation = enabled;
+        self.queue(prompt_translation_path(), Value::Bool(enabled), cx);
         self.flush(cx);
     }
 
@@ -1425,8 +1416,7 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use app::{
-        AgentApprovalPolicy, ModelSelection, PromptTranslator, Protocol, SettingsPatch,
-        ThinkingLevel,
+        AgentApprovalPolicy, SettingsPatch, ThinkingLevel,
     };
     use gpui_kit::AppContext as _;
     use serde_json::json;
@@ -1435,7 +1425,7 @@ mod tests {
         AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, MediaPreviewMode, UiPreferences,
         agent_model_key, format_hex, parse_agent_approval_policy, parse_agent_model_preference,
         parse_agent_thinking_levels, parse_hex, parse_media_muted, parse_media_volume,
-        parse_prompt_translation, prompt_translation_path, stored_canvas_perf_detailed,
+        prompt_translation_path, stored_canvas_perf_detailed,
         trim_agent_thinking_levels,
     };
 
@@ -1524,26 +1514,6 @@ mod tests {
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
-    #[test]
-    fn prompt_translation_uses_the_shared_wire_format() {
-        let value = json!({
-            "providerId": "local",
-            "modelId": "qwen",
-            "connectionRevision": "revision-1"
-        });
-        let translator = parse_prompt_translation(Some(&value)).expect("translator");
-        assert_eq!(translator.provider_id, "local");
-        assert_eq!(translator.model_id, "qwen");
-        assert_eq!(translator.connection_revision, "revision-1");
-        assert_eq!(serde_json::to_value(&translator).expect("serialize"), value);
-        assert_eq!(parse_prompt_translation(None), None);
-        assert_eq!(parse_prompt_translation(Some(&json!(null))), None);
-        for malformed in [json!(true), json!({}), json!({ "providerId": "local" })] {
-            let invalid = parse_prompt_translation(Some(&malformed)).expect("invalid setting");
-            assert!(!invalid.is_valid());
-        }
-    }
-
     #[gpui_kit::test]
     fn prompt_translation_reports_saving_until_the_setting_is_stored(
         cx: &mut gpui_kit::TestAppContext,
@@ -1563,32 +1533,28 @@ mod tests {
             );
         });
         let settings = runtime.block_on(handle.settings()).expect("settings");
-        let malformed = runtime
+        let earlier_setting = json!({
+            "providerId": "local",
+            "modelId": "qwen",
+            "connectionRevision": "revision-1"
+        });
+        let earlier = runtime
             .block_on(handle.update_settings(
                 settings.revision().clone(),
-                SettingsPatch::default().with_path(prompt_translation_path(), json!(true)),
+                SettingsPatch::default().with_path(prompt_translation_path(), earlier_setting),
             ))
-            .expect("malformed setting");
+            .expect("earlier setting");
         let prefs =
-            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(malformed), cx)));
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(earlier), cx)));
         cx.update(|cx| {
-            assert!(
-                prefs
-                    .read(cx)
-                    .prompt_translation()
-                    .is_some_and(|translator| !translator.is_valid())
-            );
+            assert!(prefs.read(cx).prompt_translation());
         });
-        let translator = PromptTranslator::from_selection(
-            &ModelSelection::new("local", Protocol::OpenAiCompletions, "qwen", 8_192, 1_024)
-                .with_connection_revision("revision-1"),
-        );
-        for next in [None, Some(translator), None] {
+        for next in [false, true, false] {
             cx.update(|cx| {
                 prefs.update(cx, |prefs, cx| {
                     assert!(!prefs.prompt_translation_saving());
-                    prefs.set_prompt_translation(next.clone(), cx);
-                    assert_eq!(prefs.prompt_translation(), next.as_ref());
+                    prefs.set_prompt_translation(next, cx);
+                    assert_eq!(prefs.prompt_translation(), next);
                     assert!(prefs.prompt_translation_saving());
                     assert_eq!(
                         prefs.in_flight.get(&prompt_translation_path()),
@@ -1653,12 +1619,8 @@ mod tests {
         let settings = runtime.block_on(handle.settings()).expect("settings");
         let prefs =
             cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx)));
-        let translator = PromptTranslator::from_selection(
-            &ModelSelection::new("local", Protocol::OpenAiCompletions, "qwen", 8_192, 1_024)
-                .with_connection_revision("revision-1"),
-        );
         let change = |prefs: &gpui_kit::Entity<UiPreferences>,
-                      next: Option<PromptTranslator>,
+                      next: bool,
                       cx: &mut gpui_kit::TestAppContext| {
             cx.update(|cx| {
                 prefs.update(cx, |prefs, cx| {
@@ -1668,29 +1630,29 @@ mod tests {
             });
             wait_until_prompt_translation_settles(prefs, &runtime, cx);
         };
-        change(&prefs, Some(translator.clone()), cx);
+        change(&prefs, true, cx);
 
         let settings_file = harness.data_directory().join("settings.json");
         let stored = std::fs::read(&settings_file).expect("stored settings");
         let mut edited = stored.clone();
         edited.push(b'\n');
         std::fs::write(&settings_file, edited).expect("conflicting settings");
-        change(&prefs, None, cx);
+        change(&prefs, false, cx);
         cx.update(|cx| {
-            assert_eq!(prefs.read(cx).prompt_translation(), Some(&translator));
+            assert!(prefs.read(cx).prompt_translation());
         });
         std::fs::write(&settings_file, stored).expect("restored settings");
 
         runtime.block_on(harness.shutdown()).expect("shutdown");
         assert!(runtime.block_on(handle.settings()).is_err());
-        change(&prefs, None, cx);
+        change(&prefs, false, cx);
         cx.update(|cx| {
-            assert_eq!(prefs.read(cx).prompt_translation(), Some(&translator));
+            assert!(prefs.read(cx).prompt_translation());
         });
 
         let unread = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
-        change(&unread, Some(translator), cx);
-        cx.update(|cx| assert_eq!(unread.read(cx).prompt_translation(), None));
+        change(&unread, true, cx);
+        cx.update(|cx| assert!(!unread.read(cx).prompt_translation()));
     }
 
     #[gpui_kit::test]
@@ -1726,13 +1688,13 @@ mod tests {
         edited.push(b'\n');
         std::fs::write(&settings_file, edited).expect("conflicting settings");
         cx.update(|cx| {
-            prefs.update(cx, |prefs, cx| prefs.set_prompt_translation(None, cx));
+            prefs.update(cx, |prefs, cx| prefs.set_prompt_translation(false, cx));
         });
         wait_until_prompt_translation_settles(&prefs, &runtime, cx);
         std::fs::write(&settings_file, saved).expect("restored settings");
         cx.update(|cx| {
             prefs.update(cx, |prefs, cx| {
-                assert!(prefs.prompt_translation().is_some());
+                assert!(prefs.prompt_translation());
                 assert!(prefs.pending.is_empty());
                 assert!(!prefs.scheduled);
                 assert_eq!(prefs.flush_retries, 0);

@@ -2078,17 +2078,19 @@ fn prompt_policy_diagnostics(
     else {
         return Vec::new();
     };
-    let metadata = row.generation_prompt_metadata();
     let facts = prompt_policy_facts(core, plan, provider_schema);
     let prompt = prompt_override
         .or(row.generation_prompt())
         .unwrap_or_default();
     check_prompt_policy(&PromptPolicyInput {
-        keeps_language: metadata
-            .keeps_language_for(&provider_schema.provider_id, &provider_schema.model),
         translates_before_send,
         reference_texts: plan.reference_texts(),
-        ..facts.input(effective, PromptOrigin::of(metadata), prompt, rendered)
+        ..facts.input(
+            effective,
+            PromptOrigin::of(row.generation_prompt_metadata()),
+            prompt,
+            rendered,
+        )
     })
     .into_iter()
     .map(|finding| {
@@ -3132,10 +3134,7 @@ impl AppHandle {
                             &plan,
                             provider_schema,
                             &resolved,
-                            translation.as_ref().is_some_and(|translation| {
-                                mode == CompileMode::Execution
-                                    || translation.translator.is_valid()
-                            }),
+                            translation.is_some(),
                             prompt_override,
                             rendered,
                         ));
@@ -3230,18 +3229,11 @@ impl AppHandle {
         plan: &CompilePlan,
         provider_schema: &ModelParameterSchema,
     ) -> Option<PromptTranslation> {
-        let effective = provider_schema.effective_prompt_policy()?;
-        let metadata = core.row(plan.node().as_str())?.generation_prompt_metadata();
-        if !metadata.is_checked() {
-            return None;
-        }
-        let translator = self.prompt_translator_for(
-            Some(effective),
-            metadata.keeps_language_for(&provider_schema.provider_id, &provider_schema.model),
-        )?;
+        let effective = provider_schema
+            .effective_prompt_policy()
+            .filter(|effective| self.translates_prompts_for(Some(*effective)))?;
         let cleans_markers = cleans_omitted_markers(provider_schema, plan);
         Some(PromptTranslation {
-            translator,
             effective,
             facts: prompt_policy_facts(core, plan, provider_schema),
             syntax: provider_schema.effective_prompt_slot_syntax(),

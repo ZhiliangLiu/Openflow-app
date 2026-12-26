@@ -696,18 +696,12 @@ error.app.prompt_help_tool_context_missing:
 error.app.prompt_help_session_running:
   en: 'Wait for the current AI help turn to finish.'
   zh-CN: '请等待当前 AI 帮写轮次结束。'
-error.app.prompt_readback_uncompiled:
-  en: 'This prompt can''t be read back until it compiles. Open Preview compile to see what to fix.'
-  zh-CN: '提示词通过编译后才能回读。请打开“预览编译”查看需要修正的问题。'
-error.app.prompt_readback_invalid:
-  en: 'The model didn''t return a usable readback. Try again or choose another text model.'
-  zh-CN: '模型没有返回可用的回读结果。请重试，或换一个文本模型。'
 error.app.prompt_translator_unavailable:
-  en: 'The text model chosen for prompt translation is unavailable or its connection has changed. Below the video prompt, turn "Translate video prompts to English before sending" off and on again, then retry.'
-  zh-CN: '用于翻译提示词的文本模型不可用，或它的连接已更改。请在视频提示词下方关闭“发送前将视频提示词翻译成英文”，再重新打开，然后重试。'
+  en: 'The text model couldn''t translate the prompt, so nothing was sent to the video model. Check the model chosen in the Assistant, then try again.'
+  zh-CN: '文本模型未能翻译提示词，因此没有向视频模型发送任何内容。请检查 AI 助手中选择的模型后重试。'
 error.app.prompt_translation_invalid:
-  en: 'The text model didn''t return a usable translation, so nothing was sent to the video model. Try again, which makes a new text request. To use another text model, turn the translation switch off, choose a model in the Assistant, and turn it on again.'
-  zh-CN: '文本模型没有返回可用的译文，因此没有向视频模型发送任何内容。请重试（会发送新的文本请求）。要换用其他文本模型，请先关闭翻译开关，在 AI 助手中选择模型，再重新打开。'
+  en: 'The text model didn''t return a usable translation, so nothing was sent to the video model. Try again, or choose another model in the Assistant.'
+  zh-CN: '文本模型没有返回可用的译文，因此没有向视频模型发送任何内容。请重试，或在 AI 助手中换一个模型。'
 error.app.prompt_translation_too_long:
   en: 'The prompt is too long to translate, or its English version exceeds the limit of this video model. Nothing was sent to the video model. Shorten the prompt, then try again.'
   zh-CN: '提示词过长，无法翻译，或英文版本超出了此视频模型的上限。没有向视频模型发送任何内容。请缩短提示词后重试。'

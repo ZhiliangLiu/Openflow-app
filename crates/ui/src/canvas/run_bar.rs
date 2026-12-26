@@ -361,7 +361,7 @@ pub struct RunBar {
     last_mode: app::CascadeMode,
     pause_after_each_layer: bool,
     plan_generation: u64,
-    prompt_translation: Option<app::PromptTranslator>,
+    prompt_translation: bool,
     prompt_translation_saving: bool,
     locate: Option<LocateHandler>,
     open_trash: Option<OpenTrashHandler>,
@@ -405,16 +405,16 @@ impl RunBar {
         let preferences = UiPreferences::global(cx);
         let prompt_translation = preferences
             .as_ref()
-            .and_then(|preferences| preferences.read(cx).prompt_translation().cloned());
+            .is_some_and(|preferences| preferences.read(cx).prompt_translation());
         let prompt_translation_saving = preferences
             .as_ref()
             .is_some_and(|preferences| preferences.read(cx).prompt_translation_saving());
         let preferences_observation = preferences.map(|preferences| {
             cx.observe(&preferences, |this, preferences, cx| {
                 let preferences = preferences.read(cx);
-                let translator = preferences.prompt_translation().cloned();
+                let enabled = preferences.prompt_translation();
                 let saving = preferences.prompt_translation_saving();
-                this.set_prompt_translation(translator, saving, cx);
+                this.set_prompt_translation(enabled, saving, cx);
             })
         });
         Self {
@@ -445,14 +445,14 @@ impl RunBar {
 
     fn set_prompt_translation(
         &mut self,
-        translator: Option<app::PromptTranslator>,
+        enabled: bool,
         saving: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.prompt_translation == translator && self.prompt_translation_saving == saving {
+        if self.prompt_translation == enabled && self.prompt_translation_saving == saving {
             return;
         }
-        self.prompt_translation = translator;
+        self.prompt_translation = enabled;
         self.prompt_translation_saving = saving;
         match self.phase {
             RunBarPhase::Planning | RunBarPhase::Planned => self.plan(cx),

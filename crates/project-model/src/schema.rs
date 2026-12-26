@@ -754,7 +754,6 @@ const KEEP_LANGUAGE_ATTRIBUTE: &str = "keep-language-for";
 #[non_exhaustive]
 pub struct PromptMetadata {
     checked: bool,
-    keep_language_for: Option<String>,
 }
 
 impl PromptMetadata {
@@ -763,33 +762,14 @@ impl PromptMetadata {
         self
     }
 
-    pub fn with_kept_language(mut self, provider: &str, model: &str) -> Self {
-        self.keep_language_for = Some(prompt_model_key(provider, model));
-        self
-    }
-
-    pub fn without_kept_language(mut self) -> Self {
-        self.keep_language_for = None;
-        self
-    }
-
     pub fn is_checked(&self) -> bool {
         self.checked
-    }
-
-    pub fn keeps_language_for(&self, provider: &str, model: &str) -> bool {
-        self.keep_language_for
-            .as_deref()
-            .is_some_and(|key| key == prompt_model_key(provider, model))
     }
 
     fn attributes(&self) -> Vec<(&'static str, &str)> {
         let mut attributes = Vec::new();
         if self.checked {
             attributes.push((PROMPT_CHECKS_ATTRIBUTE, PROMPT_CHECKS_VERSION));
-        }
-        if let Some(key) = &self.keep_language_for {
-            attributes.push((KEEP_LANGUAGE_ATTRIBUTE, key.as_str()));
         }
         attributes
     }
@@ -801,10 +781,6 @@ impl PromptMetadata {
         writer.text.push('>');
         writer.finish()
     }
-}
-
-fn prompt_model_key(provider: &str, model: &str) -> String {
-    format!("{provider}/{model}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2874,22 +2850,7 @@ fn parse_prompt_metadata(
                     );
                 }
             }
-            KEEP_LANGUAGE_ATTRIBUTE if kind == Some(GenerationKind::Video) => {
-                let is_model_key = attribute
-                    .value()
-                    .split_once('/')
-                    .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty());
-                if is_model_key {
-                    metadata.keep_language_for = Some(attribute.value().to_owned());
-                } else {
-                    context.error(
-                        DiagnosticCode::INVALID_XML,
-                        attribute.range_value(),
-                        Some("prompt.keep-language-for"),
-                        Some("provider/model"),
-                    );
-                }
-            }
+            KEEP_LANGUAGE_ATTRIBUTE if kind == Some(GenerationKind::Video) => {}
             _ => context.error(
                 DiagnosticCode::INVALID_XML,
                 attribute.range_qname(),

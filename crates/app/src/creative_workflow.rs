@@ -375,16 +375,7 @@ fn storyboard_duration_ms(cell: &str) -> Option<u64> {
     (milliseconds.is_finite() && milliseconds >= 1.0).then_some(milliseconds as u64)
 }
 
-pub(crate) fn has_unmarked_dialogue(cell: &str) -> bool {
-    let spoken = cell.rsplit(['：', ':']).next().unwrap_or(cell);
-    !cell.trim().is_empty()
-        && storyboard_dialogue(cell).is_empty()
-        && !cell.contains('声')
-        && !is_sound_label(cell)
-        && !is_no_dialogue(spoken)
-}
-
-pub(crate) fn storyboard_dialogue(cell: &str) -> Vec<String> {
+fn storyboard_dialogue(cell: &str) -> Vec<String> {
     let mut lines = Vec::<String>::new();
     for part in cell.split("<br").enumerate().map(|(index, part)| {
         if index == 0 {
@@ -1745,11 +1736,7 @@ mod tests {
             ("列车远去声", vec![]),
         ] {
             assert_eq!(storyboard_dialogue(cell), expected, "{cell}");
-            assert!(!has_unmarked_dialogue(cell), "{cell}");
         }
-        assert!(has_unmarked_dialogue("末班车走了。"));
-        assert!(!has_unmarked_dialogue("台词：无"));
-        assert!(!has_unmarked_dialogue(""));
     }
 
     #[test]

@@ -1380,21 +1380,6 @@ impl PromptHelpBar {
             .unwrap_or_default()
     }
 
-    pub(crate) fn proposed_draft(&self) -> Option<&str> {
-        self.active_proposal()
-            .filter(|proposal| matches!(proposal.status(), app::PromptProposalStatus::Valid))
-            .map(app::PromptProposal::proposed_prompt)
-    }
-
-    pub(crate) fn last_request(&self) -> Option<&str> {
-        self.turns
-            .iter()
-            .rev()
-            .find(|turn| turn.user)
-            .map(|turn| turn.text.trim())
-            .filter(|text| !text.is_empty())
-    }
-
     pub(crate) fn proposal_summary_text(&self) -> Option<String> {
         self.active_proposal()
             .and_then(proposal_summary)

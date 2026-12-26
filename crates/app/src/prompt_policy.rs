@@ -37,7 +37,7 @@ pub(crate) const PLAIN_KEYS: [&str; 3] = [
     "overall_soundscape",
     "non_diegetic_music",
 ];
-pub(crate) const QUOTATION_MARKS: [(&str, &str); 5] = [
+const QUOTATION_MARKS: [(&str, &str); 5] = [
     ("<d>", "</d>"),
     ("\"", "\""),
     ("“", "”"),
@@ -57,8 +57,7 @@ const DURATION_PLACEHOLDER: &str = "S.SS";
 const COLAB_PROVIDER_ID: &str = "colab";
 const COLAB_MAXIMUM_CHARACTERS: usize = 4_000;
 const ENGLISH_BODY: &str = "English prose, with other languages only in <d>[Chinese] ...</d> or quoted dialogue and on-screen text";
-const KEPT_LANGUAGE_ADVICE: &str = "The user chose to send this wording untranslated, so keep its language.";
-const SENT_LANGUAGE_ADVICE: &str = "The text is sent as written. Write a new or fully rewritten prompt in English. For a smaller edit do not translate the existing text to pass this check: the user can turn on `Translate video prompts to English before sending` or `Keep my wording in its original language` below the prompt, or ask for an English version.";
+const SENT_LANGUAGE_ADVICE: &str = "The text is sent as written. Write a new or fully rewritten prompt in English. For a smaller edit do not translate the existing text to pass this check: the user can turn on `Translate to English before sending` below the prompt, or ask for an English version.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PromptOrigin {
@@ -81,7 +80,6 @@ impl PromptOrigin {
 pub(crate) struct PromptPolicyInput<'a> {
     pub(crate) effective: EffectivePromptPolicy,
     pub(crate) origin: PromptOrigin,
-    pub(crate) keeps_language: bool,
     pub(crate) translates_before_send: bool,
     pub(crate) prompt: &'a str,
     pub(crate) first_frame: bool,
@@ -110,22 +108,6 @@ impl PromptPolicyInput<'_> {
             Severity::Warning
         }
     }
-
-    fn language_severity(&self) -> Severity {
-        if self.keeps_language {
-            Severity::Warning
-        } else {
-            self.structure_severity()
-        }
-    }
-
-    fn language_advice(&self) -> &'static str {
-        if self.keeps_language {
-            KEPT_LANGUAGE_ADVICE
-        } else {
-            SENT_LANGUAGE_ADVICE
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -149,7 +131,6 @@ impl PromptPolicyFacts {
         PromptPolicyInput {
             effective,
             origin,
-            keeps_language: false,
             translates_before_send: false,
             prompt,
             first_frame: self.first_frame,
@@ -491,10 +472,10 @@ fn author_language_finding(input: &PromptPolicyInput<'_>) -> Option<PromptPolicy
     Some(
         PromptPolicyFinding::new(
             LANGUAGE,
-            input.language_severity(),
+            input.structure_severity(),
             format!(
                 "This model needs an English prompt body, but \"{text}\" is outside dialogue and quoted on-screen text. {}",
-                input.language_advice()
+                SENT_LANGUAGE_ADVICE
             ),
             ENGLISH_BODY,
         )
@@ -524,11 +505,11 @@ fn reference_language_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolic
                 return is_reported.then(|| {
                     PromptPolicyFinding::new(
                         LANGUAGE,
-                        input.language_severity(),
+                        input.structure_severity(),
                         format!(
                             "This model needs an English prompt body, but the reference to `{}` writes \"{foreign}\" into it. An English prompt uses @{{entity#image}} with an English phrase, or @{{entity#anchor}} when the entity has an English anchor. {}",
                             reference.address(),
-                            input.language_advice()
+                            SENT_LANGUAGE_ADVICE
                         ),
                         ENGLISH_BODY,
                     )
@@ -800,7 +781,6 @@ mod tests {
         PromptPolicyInput {
             effective,
             origin,
-            keeps_language: false,
             translates_before_send: false,
             prompt,
             first_frame: false,
@@ -844,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn the_language_choice_downgrades_author_text_but_never_an_asset_fallback() {
+    fn a_legacy_prompt_only_warns_about_author_text_and_asset_fallbacks() {
         let h3 = declared(VideoPromptFormat::MinimaxH3);
         let prompt = PLAIN.replace("[Shot 1] Rain.", "[Shot 1] @{linxiao} 走来。");
         let start = prompt.find("@{linxiao}").expect("reference");
@@ -854,12 +834,11 @@ mod tests {
             "黑发微乱。",
             false,
         )];
-        let mut kept = input(h3, PromptOrigin::CheckedDraft, &prompt);
-        kept.keeps_language = true;
-        kept.reference_texts = &texts;
+        let mut legacy = input(h3, PromptOrigin::Legacy, &prompt);
+        legacy.reference_texts = &texts;
         assert_eq!(
-            found(&kept),
-            [(LANGUAGE, Severity::Warning), (ASSET_LANGUAGE, Severity::Error)]
+            found(&legacy),
+            [(LANGUAGE, Severity::Warning), (ASSET_LANGUAGE, Severity::Warning)]
         );
         let chosen = [PromptReferenceText::new(
             "linxiao",
@@ -867,9 +846,9 @@ mod tests {
             "黑发微乱。",
             true,
         )];
-        kept.reference_texts = &chosen;
+        legacy.reference_texts = &chosen;
         assert_eq!(
-            found(&kept),
+            found(&legacy),
             [(LANGUAGE, Severity::Warning), (LANGUAGE, Severity::Warning)]
         );
     }
@@ -883,15 +862,13 @@ mod tests {
         let chosen = [PromptReferenceText::new("linxiao", range.clone(), "黑发微乱。", true)];
         let mut checked = input(h3, PromptOrigin::Proposal, &prompt);
         checked.reference_texts = &chosen;
-        for (keeps_language, advice) in
-            [(false, SENT_LANGUAGE_ADVICE), (true, KEPT_LANGUAGE_ADVICE)]
-        {
-            checked.keeps_language = keeps_language;
-            let findings = check_prompt_policy(&checked);
-            assert_eq!(findings.len(), 2);
-            assert!(findings.iter().all(|finding| finding.message.ends_with(advice)));
-        }
-        checked.keeps_language = false;
+        let findings = check_prompt_policy(&checked);
+        assert_eq!(findings.len(), 2);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.message.ends_with(SENT_LANGUAGE_ADVICE))
+        );
         let expanded = [PromptReferenceText::new("linxiao", range, "黑发微乱。", false)];
         checked.reference_texts = &expanded;
         for (translates_before_send, asks_for_english) in [(false, true), (true, false)] {

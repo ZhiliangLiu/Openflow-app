@@ -1462,11 +1462,6 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
         ("legacy", "", "NODE_LEGACY rain falls."),
         ("legacy-chinese", "", "NODE_OLD 雨夜。"),
         ("chinese", " checks=\"1\"", "NODE_CHINESE 雨夜。"),
-        (
-            "kept",
-            " checks=\"1\" keep-language-for=\"studio/night-shift\"",
-            "integrated_multimodal_description: [Shot 1] NODE_KEPT 雨夜。\n\noverall_soundscape: Rain.\n\nnon_diegetic_music: N/A",
-        ),
         ("draft", " checks=\"1\"", "NODE_DRAFT rain falls."),
     ] {
         write_text(
@@ -1485,10 +1480,9 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
     provider.set_project_directory(directory);
     provider.push_complete("NODE_LEGACY", b"legacy-bytes");
     provider.push_complete("NODE_OLD", b"old-bytes");
-    provider.push_complete("NODE_KEPT", b"kept-bytes");
     let quote = plan(
         &handle,
-        ["legacy", "legacy-chinese", "chinese", "kept", "draft"]
+        ["legacy", "legacy-chinese", "chinese", "draft"]
             .map(node_key)
             .to_vec(),
     )
@@ -1503,7 +1497,6 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
     for (id, disposition, code) in [
         ("legacy", RunDisposition::Adopted, None),
         ("legacy-chinese", RunDisposition::Adopted, None),
-        ("kept", RunDisposition::Adopted, None),
         (
             "chinese",
             RunDisposition::Failed,
@@ -1532,7 +1525,7 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
             );
         }
     }
-    assert_eq!(provider.generate_calls(), 3);
+    assert_eq!(provider.generate_calls(), 2);
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1554,7 +1547,6 @@ fn night_node(id: &str, attributes: &str, prompt: &str) -> String {
 }
 
 struct TranslationProject {
-    translator: Value,
     app: App,
     handle: AppHandle,
     provider: Arc<TestProvider>,
@@ -1576,10 +1568,8 @@ async fn start_translation_project_on(
     let provider = Arc::new(TestProvider::with_id(provider_id));
     let ports = semantic_ports(Arc::new(TestFacts::new()), provider.clone());
     let (app, handle) = start_with_ports(temp, ports).await;
-    let selection = configure_test_provider(&handle, &server.base_url).await;
-    let translator = serde_json::to_value(app::PromptTranslator::from_selection(&selection))
-        .expect("translator setting");
-    set_prompt_translation(&handle, translator.clone()).await;
+    configure_test_provider(&handle, &server.base_url).await;
+    set_prompt_translation(&handle, Value::Bool(true)).await;
     let (_, directory) = create_semantic_project(&handle, temp, "translated").await;
     write_text(
         &handle,
@@ -1601,7 +1591,6 @@ async fn start_translation_project_on(
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_NIGHT", b"night-bytes");
     TranslationProject {
-        translator,
         app,
         handle,
         provider,
@@ -1643,7 +1632,7 @@ async fn wait_for_text_request(server: &FakeProviderServer) {
 }
 
 #[tokio::test]
-async fn checked_prompts_are_translated_once_per_run_and_only_in_the_sent_request() {
+async fn prompts_are_translated_once_per_run_and_only_in_the_sent_request() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(vec![
         translation_reply(NIGHT_REPLY),
@@ -1713,10 +1702,10 @@ async fn a_batch_translates_every_eligible_shot_and_leaves_the_others_alone() {
     let server = FakeProviderServer::start(vec![
         translation_reply(NIGHT_REPLY),
         translation_reply(NIGHT_REPLY),
+        translation_reply(NIGHT_REPLY),
     ]);
     let mut project = start_translation_project(&temp, &server).await;
     let handle = project.handle.clone();
-    let kept = NIGHT_PROMPT.replace("NODE_NIGHT", "NODE_KEPT");
     for (id, xml) in [
         (
             "dawn",
@@ -1726,14 +1715,17 @@ async fn a_batch_translates_every_eligible_shot_and_leaves_the_others_alone() {
                 &NIGHT_PROMPT.replace("NODE_NIGHT", "NODE_DAWN"),
             ),
         ),
-        ("legacy", night_node("legacy", "", "NODE_LEGACY 雨夜。")),
         (
-            "kept",
+            "legacy",
             night_node(
-                "kept",
-                " checks=\"1\" keep-language-for=\"studio/night-shift\"",
-                &kept,
+                "legacy",
+                " keep-language-for=\"studio/night-shift\"",
+                &NIGHT_PROMPT.replace("NODE_NIGHT", "NODE_LEGACY"),
             ),
+        ),
+        (
+            "english",
+            night_node("english", "", "NODE_ENGLISH The rain falls."),
         ),
         (
             "other",
@@ -1754,7 +1746,7 @@ async fn a_batch_translates_every_eligible_shot_and_leaves_the_others_alone() {
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
-    let nodes = ["night", "dawn", "legacy", "kept", "other", "still"];
+    let nodes = ["night", "dawn", "legacy", "english", "other", "still"];
     let summary = run_nodes(&handle, &nodes).await;
     for node in nodes {
         assert_eq!(
@@ -1763,14 +1755,14 @@ async fn a_batch_translates_every_eligible_shot_and_leaves_the_others_alone() {
             "{node}: {summary:?}"
         );
     }
-    assert_eq!(server.recorded_requests().len(), 2);
+    assert_eq!(server.recorded_requests().len(), 3);
     let prompts = project.provider.prompts();
     assert_eq!(prompts.len(), nodes.len());
     for expected in [
         NIGHT_SENT.to_owned(),
         NIGHT_SENT.replace("NODE_NIGHT", "NODE_DAWN"),
-        "NODE_LEGACY 雨夜。".to_owned(),
-        kept.replace("@{linxiao#anchor}", "a man in a blue robe"),
+        NIGHT_SENT.replace("NODE_NIGHT", "NODE_LEGACY"),
+        "NODE_ENGLISH The rain falls.".to_owned(),
         "NODE_OTHER 雨夜。".to_owned(),
         "NODE_STILL 雨夜。".to_owned(),
     ] {
@@ -1800,25 +1792,6 @@ async fn failed_translations_never_submit_a_video() {
         failures.push((run_nodes(&handle, &["night"]).await, code));
     }
     assert_eq!(server.recorded_requests().len(), 4);
-    for setting in [
-        serde_json::json!({
-            "providerId": "local-test",
-            "modelId": "test-model",
-            "connectionRevision": "old-connection"
-        }),
-        serde_json::json!({
-            "providerId": "deleted",
-            "modelId": "test-model",
-            "connectionRevision": "deleted"
-        }),
-        serde_json::json!("local-test"),
-    ] {
-        set_prompt_translation(&handle, setting).await;
-        failures.push((
-            run_nodes(&handle, &["night"]).await,
-            "app.prompt_translator_unavailable",
-        ));
-    }
     for (summary, code) in &failures {
         let outcome = outcome_of(summary, "night");
         assert_eq!(outcome.disposition(), RunDisposition::Failed);
@@ -1845,53 +1818,20 @@ async fn failed_translations_never_submit_a_video() {
 }
 
 #[tokio::test]
-async fn changing_the_translator_or_language_choice_after_the_quote_stops_the_run() {
+async fn turning_translation_off_after_the_quote_stops_the_run() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(Vec::new());
     let mut project = start_translation_project(&temp, &server).await;
     let handle = project.handle.clone();
     let quote = plan(&handle, vec![node_key("night")]).await.expect("plan");
-    edit_file(
-        &handle,
-        "canvases/main/nodes/night.xml",
-        &night_node(
-            "night",
-            " checks=\"1\" keep-language-for=\"studio/night-shift\"",
-            NIGHT_PROMPT,
-        ),
-    )
-    .await;
-    let kept = handle
+    set_prompt_translation(&handle, Value::Bool(false)).await;
+    let error = handle
         .run_semantic_plan(quote, CascadeMode::Single)
         .expect("run handle")
         .result()
         .await
-        .expect_err("the language choice changed");
-    assert_eq!(kept.code().as_str(), "project_model.stale_plan");
-
-    edit_file(
-        &handle,
-        "canvases/main/nodes/night.xml",
-        &night_node("night", " checks=\"1\"", NIGHT_PROMPT),
-    )
-    .await;
-    let quote = plan(&handle, vec![node_key("night")]).await.expect("replan");
-    set_prompt_translation(
-        &handle,
-        serde_json::json!({
-            "providerId": "local-test",
-            "modelId": "other-model",
-            "connectionRevision": "other"
-        }),
-    )
-    .await;
-    let rerouted = handle
-        .run_semantic_plan(quote, CascadeMode::Single)
-        .expect("run handle")
-        .result()
-        .await
-        .expect_err("the translator changed");
-    assert_eq!(rerouted.code().as_str(), "project_model.stale_plan");
+        .expect_err("translation was turned off");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
     assert!(server.recorded_requests().is_empty());
     assert_eq!(project.provider.generate_calls(), 0);
     project.app.shutdown().await.expect("shutdown");
@@ -1982,7 +1922,7 @@ async fn turning_translation_on_after_the_quote_stops_the_run() {
     let handle = project.handle.clone();
     set_prompt_translation(&handle, Value::Null).await;
     let quote = plan(&handle, vec![node_key("night")]).await.expect("plan");
-    set_prompt_translation(&handle, project.translator.clone()).await;
+    set_prompt_translation(&handle, Value::Bool(true)).await;
     let error = handle
         .run_semantic_plan(quote, CascadeMode::Single)
         .expect("run handle")
@@ -1996,7 +1936,7 @@ async fn turning_translation_on_after_the_quote_stops_the_run() {
 }
 
 #[tokio::test]
-async fn changing_the_translator_while_a_quote_is_built_returns_no_quote() {
+async fn turning_translation_off_while_a_quote_is_built_returns_no_quote() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(Vec::new());
     let mut project = start_translation_project(&temp, &server).await;
@@ -2008,20 +1948,20 @@ async fn changing_the_translator_while_a_quote_is_built_returns_no_quote() {
         gate.release.notify_one();
     };
     let (quote, ()) = tokio::join!(plan(&handle, vec![node_key("night")]), toggle);
-    let error = quote.expect_err("the translator changed");
+    let error = quote.expect_err("translation was turned off");
     assert_eq!(error.code().as_str(), "project_model.stale_plan");
     project.app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
-async fn a_malformed_translator_setting_still_reports_the_language_in_preview() {
+async fn only_untranslated_prompts_report_their_language_in_preview() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(Vec::new());
     let mut project = start_translation_project(&temp, &server).await;
     let handle = project.handle.clone();
     for (setting, is_reported) in [
-        (project.translator.clone(), false),
-        (serde_json::json!("local-test"), true),
+        (Value::Bool(true), false),
+        (Value::Bool(false), true),
         (Value::Null, true),
     ] {
         set_prompt_translation(&handle, setting.clone()).await;
