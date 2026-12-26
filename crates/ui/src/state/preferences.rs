@@ -1,5 +1,6 @@
 use app::{
-    AgentApprovalPolicy, AppHandle, Settings, SettingsPatch, SettingsRevision, ThinkingLevel,
+    AgentApprovalPolicy, AppHandle, PromptTranslator, Settings, SettingsPatch, SettingsRevision,
+    ThinkingLevel,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::px;
@@ -63,6 +64,26 @@ fn parse_agent_model_preference(value: Option<&Value>) -> Option<AgentModelPrefe
         return None;
     }
     Some(preference)
+}
+
+fn prompt_translation_path() -> Vec<String> {
+    ["settings", "ui", "promptTranslation"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+fn parse_prompt_translation(value: Option<&Value>) -> Option<PromptTranslator> {
+    let translator: PromptTranslator = serde_json::from_value(value?.clone()).ok()?;
+    (!translator.provider_id.is_empty() && !translator.model_id.is_empty()).then_some(translator)
+}
+
+fn stored_prompt_translation(settings: &Settings) -> Option<PromptTranslator> {
+    parse_prompt_translation(
+        settings
+            .value("settings")
+            .and_then(|root| root.get("ui"))
+            .and_then(|ui| ui.get("promptTranslation")),
+    )
 }
 
 fn parse_agent_thinking_levels(value: Option<&Value>) -> BTreeMap<String, Option<ThinkingLevel>> {
@@ -202,6 +223,8 @@ pub struct UiPreferences {
     agent_model: Option<AgentModelPreference>,
     agent_thinking_levels: BTreeMap<String, Option<ThinkingLevel>>,
     agent_approval_policy: AgentApprovalPolicy,
+    prompt_translation: Option<PromptTranslator>,
+    stored_prompt_translation: Option<PromptTranslator>,
     pending: BTreeMap<Vec<String>, Value>,
     in_flight: BTreeMap<Vec<String>, Value>,
     reduce_motion_modified: bool,
@@ -270,6 +293,8 @@ impl UiPreferences {
             agent_model: None,
             agent_thinking_levels: BTreeMap::new(),
             agent_approval_policy: AgentApprovalPolicy::default(),
+            prompt_translation: None,
+            stored_prompt_translation: None,
             pending: BTreeMap::new(),
             in_flight: BTreeMap::new(),
             reduce_motion_modified: false,
@@ -319,6 +344,8 @@ impl UiPreferences {
                     if preferences.pending.is_empty() && preferences.in_flight.is_empty() {
                         preferences.apply_settings(settings);
                     } else {
+                        preferences.stored_prompt_translation =
+                            stored_prompt_translation(&settings);
                         let revision = settings.revision().clone();
                         let mut root = settings.value("settings").cloned().unwrap_or(Value::Null);
                         for (path, value) in &preferences.in_flight {
@@ -350,6 +377,7 @@ impl UiPreferences {
     }
 
     fn apply_settings(&mut self, settings: Settings) {
+        self.stored_prompt_translation = stored_prompt_translation(&settings);
         let revision = settings.revision().clone();
         let root = settings.value("settings").cloned().unwrap_or(Value::Null);
         self.apply_settings_value(revision, root);
@@ -460,6 +488,8 @@ impl UiPreferences {
             parse_agent_thinking_levels(agent.and_then(|value| value.get("thinkingLevels")));
         self.agent_approval_policy =
             parse_agent_approval_policy(agent.and_then(|value| value.get("approval_policy")));
+        self.prompt_translation =
+            parse_prompt_translation(ui.and_then(|value| value.get("promptTranslation")));
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
@@ -958,6 +988,31 @@ impl UiPreferences {
         );
     }
 
+    pub fn prompt_translation(&self) -> Option<&PromptTranslator> {
+        self.prompt_translation.as_ref()
+    }
+
+    pub fn prompt_translation_saving(&self) -> bool {
+        let path = prompt_translation_path();
+        self.pending.contains_key(&path)
+            || self.in_flight.contains_key(&path)
+            || self.prompt_translation != self.stored_prompt_translation
+    }
+
+    pub fn set_prompt_translation(
+        &mut self,
+        translator: Option<PromptTranslator>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.prompt_translation == translator {
+            return;
+        }
+        let value = serde_json::to_value(translator.as_ref()).unwrap_or(Value::Null);
+        self.prompt_translation = translator;
+        self.queue(prompt_translation_path(), value, cx);
+        self.flush(cx);
+    }
+
     pub fn set_agent_model(
         &mut self,
         selection: Option<(String, String)>,
@@ -1231,6 +1286,8 @@ impl UiPreferences {
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
                                 preferences.revision = Some(settings.revision().clone());
+                                preferences.stored_prompt_translation =
+                                    stored_prompt_translation(&settings);
                                 preferences.flush_retries = 0;
                                 preferences.flushing = false;
                                 preferences.in_flight.clear();
@@ -1328,7 +1385,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use app::test_support::TestAppHarness;
-    use app::{AgentApprovalPolicy, SettingsPatch, ThinkingLevel};
+    use app::{
+        AgentApprovalPolicy, ModelSelection, PromptTranslator, Protocol, SettingsPatch,
+        ThinkingLevel,
+    };
     use gpui_kit::AppContext as _;
     use serde_json::json;
 
@@ -1336,7 +1396,8 @@ mod tests {
         AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, MediaPreviewMode, UiPreferences,
         agent_model_key, format_hex, parse_agent_approval_policy, parse_agent_model_preference,
         parse_agent_thinking_levels, parse_hex, parse_media_muted, parse_media_volume,
-        stored_canvas_perf_detailed, trim_agent_thinking_levels,
+        parse_prompt_translation, prompt_translation_path, stored_canvas_perf_detailed,
+        trim_agent_thinking_levels,
     };
 
     #[gpui_kit::test]
@@ -1420,6 +1481,75 @@ mod tests {
                 prefs.pending.clear();
             });
         });
+        drop(prefs);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn prompt_translation_uses_the_shared_wire_format() {
+        let value = json!({
+            "providerId": "local",
+            "modelId": "qwen",
+            "connectionRevision": "revision-1"
+        });
+        let translator = parse_prompt_translation(Some(&value)).expect("translator");
+        assert_eq!(translator.provider_id, "local");
+        assert_eq!(translator.model_id, "qwen");
+        assert_eq!(translator.connection_revision, "revision-1");
+        assert_eq!(serde_json::to_value(&translator).expect("serialize"), value);
+        assert_eq!(parse_prompt_translation(None), None);
+        assert_eq!(parse_prompt_translation(Some(&json!(null))), None);
+        assert_eq!(parse_prompt_translation(Some(&json!(true))), None);
+    }
+
+    #[gpui_kit::test]
+    fn prompt_translation_reports_saving_until_the_setting_is_stored(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let settings = runtime.block_on(handle.settings()).expect("settings");
+        let prefs =
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx)));
+        let translator = PromptTranslator::from_selection(
+            &ModelSelection::new("local", Protocol::OpenAiCompletions, "qwen", 8_192, 1_024)
+                .with_connection_revision("revision-1"),
+        );
+        for next in [Some(translator), None] {
+            cx.update(|cx| {
+                prefs.update(cx, |prefs, cx| {
+                    assert!(!prefs.prompt_translation_saving());
+                    prefs.set_prompt_translation(next.clone(), cx);
+                    assert_eq!(prefs.prompt_translation(), next.as_ref());
+                    assert!(prefs.prompt_translation_saving());
+                    assert!(prefs.in_flight.contains_key(&prompt_translation_path()));
+                });
+            });
+            for _ in 0..600 {
+                cx.run_until_parked();
+                if !cx.update(|cx| prefs.read(cx).prompt_translation_saving()) {
+                    break;
+                }
+                runtime.block_on(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                });
+            }
+            assert!(!cx.update(|cx| prefs.read(cx).prompt_translation_saving()));
+            let stored = runtime.block_on(handle.settings()).expect("settings");
+            assert_eq!(super::stored_prompt_translation(&stored), next);
+        }
         drop(prefs);
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

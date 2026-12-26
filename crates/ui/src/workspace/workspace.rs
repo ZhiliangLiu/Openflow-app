@@ -413,7 +413,9 @@ impl WorkspaceShell {
         let left =
             cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), library.clone(), window, cx));
         let inspector = cx.new(|cx| SemanticInspector::new(app_state.clone(), window, cx));
-        inspector.update(cx, |inspector, _| inspector.set_preferences(prefs.clone()));
+        inspector.update(cx, |inspector, cx| {
+            inspector.set_preferences(prefs.clone(), window, cx);
+        });
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let task_center = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         let mini_player = cx.new(MiniPlayer::new);

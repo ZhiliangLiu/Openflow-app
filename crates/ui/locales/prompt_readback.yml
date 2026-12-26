@@ -3,8 +3,8 @@ prompt_readback.title:
   en: 'Read back in your language'
   zh-CN: '用你的语言回读'
 prompt_readback.description:
-  en: 'An AI text model reads only the text sent to the video model and tells you what it says. This is not a check of the video.'
-  zh-CN: 'AI 文本模型只读取发送给视频模型的文字，再告诉你它写了什么。这不是对视频的检查。'
+  en: 'An AI text model reads only the compiled prompt, before any translation to English, and tells you what it says. This is not a check of the video.'
+  zh-CN: 'AI 文本模型只读取编译后、翻译成英文之前的提示词，再告诉你它写了什么。这不是对视频的检查。'
 prompt_readback.target.current:
   en: 'Current prompt'
   zh-CN: '当前提示词'
@@ -108,8 +108,8 @@ prompt_readback.mismatch.prompt:
   en: 'Quoted in the prompt but missing from the readback: %{text}'
   zh-CN: '提示词中有引用，但回读中缺少：%{text}'
 prompt_readback.compiled:
-  en: 'Text sent to the video model'
-  zh-CN: '发送给视频模型的文字'
+  en: 'Compiled prompt, before any translation'
+  zh-CN: '编译后的提示词（翻译前）'
 prompt_readback.input:
   en: 'Input %{number} · %{role}'
   zh-CN: '输入 %{number} · %{role}'

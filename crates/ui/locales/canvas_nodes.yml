@@ -314,15 +314,51 @@ workspace.inspector.generation.prompt_hint:
 workspace.inspector.generation.prompt_hint_short:
   en: '@ reference · %{shortcut} save'
   zh-CN: '@ 引用 · %{shortcut} 保存'
+workspace.inspector.generation.translate:
+  en: 'Translate video prompts to English before sending'
+  zh-CN: '发送前将视频提示词翻译成英文'
+workspace.inspector.generation.translate_offered:
+  en: 'When on, Openflow sends the prompt text to %{model} before each video is generated, then sends the English version to the video model. Every run makes a new text request, which may cost extra. Applies to all projects and every video model that needs an English prompt.'
+  zh-CN: '打开后，Openflow 会在每次生成视频前把提示词文字发送给 %{model}，再把英文版本发送给视频模型。每次运行都会发送新的文本请求，可能产生额外费用。对所有项目和所有需要英文提示词的视频模型生效。'
+workspace.inspector.generation.translate_active:
+  en: 'Before each video is generated, the prompt text goes to %{model}, and the English version goes to the video model. Every run makes a new text request, which may cost extra. Applies to all projects. To switch models, turn this off, choose a model in the Assistant, and turn it on again.'
+  zh-CN: '每次生成视频前，提示词文字会发送给 %{model}，英文版本再发送给视频模型。每次运行都会发送新的文本请求，可能产生额外费用。对所有项目生效。要更换模型，请先关闭此开关，在 AI 助手中选择模型，再重新打开。'
+workspace.inspector.generation.translate_unavailable:
+  en: 'The text models could not be read. Check them in Settings.'
+  zh-CN: '无法读取文本模型。请在设置中检查。'
+workspace.inspector.generation.translate_no_model:
+  en: 'Add a text model in Settings to use this.'
+  zh-CN: '请先在设置中添加文本模型。'
+workspace.inspector.generation.translate_not_chosen:
+  en: 'Choose an available text model in the Assistant to use this.'
+  zh-CN: '请先在 AI 助手中选择一个可用的文本模型。'
+workspace.inspector.generation.translate_connection_changed:
+  en: 'The connection of %{model} has changed'
+  zh-CN: '%{model} 的连接已更改'
+workspace.inspector.generation.translate_model_missing:
+  en: '%{model} is no longer available'
+  zh-CN: '%{model} 已不可用'
+workspace.inspector.generation.translate_reenable:
+  en: 'Videos that need translation can''t be generated until you confirm where their prompts go. Turn this off, check the model chosen in the Assistant, and turn it on again.'
+  zh-CN: '在你确认提示词发送到哪里之前，需要翻译的视频无法生成。请关闭此开关，检查 AI 助手中选择的模型，再重新打开。'
+workspace.inspector.generation.translate_kept:
+  en: 'This video keeps your wording, so its prompt is sent without translation.'
+  zh-CN: '此视频保留原文语言，提示词不经翻译直接发送。'
+workspace.inspector.generation.translate_unchecked:
+  en: 'This prompt is from before prompt checks were added, so it is sent without translation until you change its text and save, or accept an AI help proposal.'
+  zh-CN: '此提示词写于提示词检查功能加入之前，因此不经翻译直接发送。修改文字并保存，或采纳 AI 帮写的建议后，才会翻译。'
+workspace.inspector.generation.translate_settling:
+  en: 'Preparing the translation setting…'
+  zh-CN: '正在准备翻译设置…'
 workspace.inspector.generation.keep_language:
   en: 'Keep my wording in its original language'
   zh-CN: '保留我写的原文语言'
 workspace.inspector.generation.keep_language_detail:
-  en: 'This model needs an English prompt. When on, your non-English text is sent as written, with a warning. Applies only to this video with %{model}.'
-  zh-CN: '此模型需要英文提示词。打开后，你写的非英文内容会原样发送，只显示警告。仅对使用 %{model} 的当前视频生效。'
+  en: 'This model needs an English prompt. When on, your non-English text is sent as written, without translation and with a warning. Applies only to this video with %{model}.'
+  zh-CN: '此模型需要英文提示词。打开后，你写的非英文内容不经翻译、原样发送，只显示警告。仅对使用 %{model} 的当前视频生效。'
 workspace.inspector.generation.keep_language_unverified:
-  en: 'This model appears to need an English prompt. Unverified: the plugin does not declare its prompt rules, so checks before generation only warn. Applies only to this video with %{model}.'
-  zh-CN: '此模型似乎需要英文提示词。未经验证：插件没有声明提示词规则，生成前的检查只会显示警告。仅对使用 %{model} 的当前视频生效。'
+  en: 'This model appears to need an English prompt. Unverified: the plugin does not declare its prompt rules, so checks before generation only warn. When on, your text is sent without translation. Applies only to this video with %{model}.'
+  zh-CN: '此模型似乎需要英文提示词。未经验证：插件没有声明提示词规则，生成前的检查只会显示警告。打开后，你写的内容不经翻译直接发送。仅对使用 %{model} 的当前视频生效。'
 workspace.inspector.generation.expand_prompt:
   en: 'Expand prompt'
   zh-CN: '展开提示词'

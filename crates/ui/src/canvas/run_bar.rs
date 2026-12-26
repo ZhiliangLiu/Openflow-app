@@ -18,7 +18,7 @@ use crate::design::{
     contain_vertical_scroll, format_diagnostic, format_diagnostic_error, persistent_scroll_handle,
     typography,
 };
-use crate::state::{AppState, AppStateEvent};
+use crate::state::{AppState, AppStateEvent, UiPreferences};
 
 const RUN_BAR_BODY_MAX_HEIGHT: f32 = 320.0;
 
@@ -361,11 +361,13 @@ pub struct RunBar {
     last_mode: app::CascadeMode,
     pause_after_each_layer: bool,
     plan_generation: u64,
+    prompt_translation_saving: bool,
     locate: Option<LocateHandler>,
     open_trash: Option<OpenTrashHandler>,
     focus_handle: FocusHandle,
     _subscription: Subscription,
     _observed: Subscription,
+    _preferences_observation: Option<Subscription>,
 }
 
 impl RunBar {
@@ -399,6 +401,16 @@ impl RunBar {
             this.sync_pending(cx);
             cx.notify();
         });
+        let preferences = UiPreferences::global(cx);
+        let prompt_translation_saving = preferences
+            .as_ref()
+            .is_some_and(|preferences| preferences.read(cx).prompt_translation_saving());
+        let preferences_observation = preferences.map(|preferences| {
+            cx.observe(&preferences, |this, preferences, cx| {
+                let saving = preferences.read(cx).prompt_translation_saving();
+                this.set_prompt_translation_saving(saving, cx);
+            })
+        });
         Self {
             app_state,
             targets: Vec::new(),
@@ -414,11 +426,28 @@ impl RunBar {
             last_mode: app::CascadeMode::StepWithGate,
             pause_after_each_layer: true,
             plan_generation: 0,
+            prompt_translation_saving,
             locate: None,
             open_trash: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscription: subscription,
             _observed: observed,
+            _preferences_observation: preferences_observation,
+        }
+    }
+
+    fn set_prompt_translation_saving(&mut self, saving: bool, cx: &mut Context<Self>) {
+        if self.prompt_translation_saving == saving {
+            return;
+        }
+        self.prompt_translation_saving = saving;
+        match self.phase {
+            RunBarPhase::Planning | RunBarPhase::Planned => self.plan(cx),
+            RunBarPhase::Idle
+            | RunBarPhase::Running
+            | RunBarPhase::Gate
+            | RunBarPhase::Finished
+            | RunBarPhase::Failed => {}
         }
     }
 
@@ -554,6 +583,9 @@ impl RunBar {
         self.outcomes.clear();
         self.pause_after_each_layer = true;
         cx.notify();
+        if self.prompt_translation_saving {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let receiver = crate::state::runtime::run_task(handle.plan_semantic_run(targets));
             let result = receiver

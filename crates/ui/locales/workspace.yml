@@ -926,6 +926,9 @@ workspace.inspector.sequence.picker_title:
 workspace.inspector.generation.compiled_prompt:
   en: 'Compiled prompt'
   zh-CN: '编译后的提示词'
+workspace.inspector.generation.compiled_prompt_untranslated:
+  en: 'Compiled prompt, before translation'
+  zh-CN: '编译后的提示词（翻译前）'
 workspace.inspector.generation.copy_compiled_prompt:
   en: 'Copy compiled prompt'
   zh-CN: '复制编译后的提示词'
