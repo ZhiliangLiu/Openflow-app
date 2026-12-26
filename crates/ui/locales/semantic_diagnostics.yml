@@ -111,11 +111,11 @@ semantic_diagnostics.project_model.prompt.character_name:
   en: 'The prompt uses the character name "%{value}" directly; image and video models do not recognize names and may read them literally. Use @{…#image} with a look description instead'
   zh-CN: '提示词里直接写了角色名「%{value}」，图片/视频模型认不出名字，还可能按字面理解。改用 @{…#image} 加外貌描述'
 semantic_diagnostics.project_model.prompt.language:
-  en: 'This model needs an English prompt, but "%{value}" is not English. Translate it, put spoken lines in dialogue marks and visible text in quotation marks, or turn on "Keep my wording in its original language" for this video'
-  zh-CN: '此模型需要英文提示词，但“%{value}”不是英文。请改成英文，把台词写进对白标记、画面文字写进引号，或为此视频打开“保留我写的原文语言”'
+  en: 'This model needs an English prompt, but "%{value}" is not English. Put spoken lines in dialogue marks and visible text in quotation marks. For the rest, write English, turn on "Translate video prompts to English before sending", or turn on "Keep my wording in its original language" for this video'
+  zh-CN: '此模型需要英文提示词，但“%{value}”不是英文。请把台词写进对白标记、画面文字写进引号；其余内容可改成英文、打开“发送前将视频提示词翻译成英文”，或为此视频打开“保留我写的原文语言”'
 semantic_diagnostics.project_model.prompt.language_generic:
-  en: 'This model needs an English prompt, but part of it is not English. Translate it, or keep only spoken lines and visible text in their language'
-  zh-CN: '此模型需要英文提示词，但其中有非英文内容。请改成英文，只让台词和画面文字保留原语言'
+  en: 'This model needs an English prompt, but part of it is not English. Keep only spoken lines and visible text in their language, and write the rest in English or turn on "Translate video prompts to English before sending"'
+  zh-CN: '此模型需要英文提示词，但其中有非英文内容。请只让台词和画面文字保留原语言，其余内容改成英文，或打开“发送前将视频提示词翻译成英文”'
 semantic_diagnostics.project_model.prompt.asset_language:
   en: 'The reference to "%{field}" adds a non-English description to an English prompt. Fill in its English anchor in the library, or use @{…#image} with an English phrase'
   zh-CN: '引用“%{field}”会把非英文描述写进英文提示词。请在素材库中填写它的英文锚点，或改用 @{…#image} 加英文短语'

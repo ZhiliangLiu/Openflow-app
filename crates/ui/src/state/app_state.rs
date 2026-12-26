@@ -822,6 +822,10 @@ impl AppState {
         queued_generation_count(&self.queued_generations, node)
     }
 
+    pub fn queued_generation_nodes(&self) -> Vec<app::SymbolId> {
+        self.queued_generations.keys().cloned().collect()
+    }
+
     pub fn take_queued_generation(
         &mut self,
         node: &app::SymbolId,
@@ -860,6 +864,10 @@ impl AppState {
 
     pub fn node_is_starting_generation(&self, node: &app::SymbolId) -> bool {
         self.starting_generation_nodes.contains(node)
+    }
+
+    pub fn any_node_is_starting_generation(&self) -> bool {
+        !self.starting_generation_nodes.is_empty()
     }
 
     pub fn node_is_generating(&self, node: &app::SymbolId) -> bool {

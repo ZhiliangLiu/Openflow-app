@@ -172,10 +172,28 @@ Before a video is generated, alone or in a batch, Openflow also checks the compi
 | Marks | A misspelled dialogue tag, or a dialogue tag or quotation mark without its partner, in the prompt or in the text of a referenced entity. For MiniMax H3, also a recognized spoken line in quotation marks instead of `<d>...</d>`. |
 | Length and inputs | A compiled prompt above the 4,000 characters that the Colab service accepts, or more reference inputs than the model accepts. |
 
-- An error blocks generation and a warning does not. Videos made before these checks existed only get warnings about language, references, structure, and marks; editing their prompt does not change that. Length and input limits always block generation. New videos, and prompts accepted from `AI help`, are checked in full.
-- To send your own non-English text to an English-only model, turn on `Keep my wording in its original language` below the prompt. The choice is saved with this video for the selected model only. After you switch models, the prompt is checked again until you turn the switch on for the new model. It never hides a missing English visual anchor.
+- An error blocks generation and a warning does not. Videos made before these checks existed only get warnings about language, references, structure, and marks; editing their prompt does not change that unless [translation before sending](#translating-video-prompts-before-sending) is on. Length and input limits always block generation. New videos, and prompts accepted from `AI help`, are checked in full.
+- To write in your own language for an English-only model, turn on [`Translate video prompts to English before sending`](#translating-video-prompts-before-sending).
+- To send your own non-English text to an English-only model without translation, turn on `Keep my wording in its original language` below the prompt. The choice is saved with this video for the selected model only. After you switch models, the prompt is checked again until you turn the switch on for the new model. It never hides a missing English visual anchor.
 - When a plugin declares no rules for a model, Openflow infers them from the model name. The switch then says `Unverified`, and the checks before generation only warn.
 - The language check recognizes Chinese, Japanese, and Korean characters. It does not notice other languages, such as French. A spoken line in quotation marks is recognized by its speaker number, its language tag, or its text in the storyboard table; other quoted text is treated as visible text.
+
+#### Translating video prompts before sending
+
+Some video models, such as Google Gemini Omni and self-hosted MiniMax H3, need an English prompt. `Translate video prompts to English before sending` lets you write the descriptive text in your own language and have a text model translate it when the video is generated. The switch appears below the prompt when the selected video model needs English, and it is off by default.
+
+1. In the Assistant, choose the text model that should translate. If you have only one text model and have not chosen any, that model is offered.
+2. Select a video that uses one of these models. The text under the switch names the text model that will receive your prompts.
+3. Turn the switch on. It applies to all projects, and to single and batch generation.
+
+- **What is sent, and where**: Each time a video is generated, its compiled prompt goes to the named text model, and the English version goes to the video model. Don't turn the switch on if that text provider must not see your prompts. Image and audio prompts, and prompts for video models that accept your project's language, are never sent for translation.
+- **Cost**: Every run makes a new text request, including `Generate again`, each video in a batch, and a retry after a failure. When Openflow resumes a video that was already submitted, it does not translate again. Your text provider may charge for it, and the video price shown before a run does not include it.
+- **Your text stays the source**: The prompt you wrote is the only one saved and edited. Editing, `Read back in your language`, `Preview compile` and price quotes never translate. The preview and the readback show the text before translation, so the English that the video model receives can differ in wording.
+- **Format rules still apply**: Translation changes descriptive prose only. MiniMax H3 still needs its fixed first line, section names, shot lines, and `<d>...</d>` dialogue tags. Use [`AI help`](04-canvas-and-generation.md#ai-prompt-help) to write that structure with the description in your language. Put spoken lines in dialogue marks and visible text in quotation marks to keep their original wording.
+- **Older videos**: A prompt from before the prompt checks is sent as written. It is translated, and checked in full, after you change its text in the Inspector while the switch is on, or accept a proposal from `AI help`. Prompts you don't touch stay as they are.
+- **Exceptions**: `Keep my wording in its original language` takes priority. That video is sent without translation, and editing its older prompt does not turn on the full checks.
+- **If the setting can't be saved**: Generation waits while Openflow saves the switch. If saving fails, an error appears, the switch returns to its last saved position, and generations still waiting in a queue are removed. Check the switch, then generate them again.
+- **Changing the text model**: Choosing another model in the Assistant does not change where prompts go. If the text model is removed, or its address, key, or other connection settings change, a warning appears and videos that need translation stop with an error instead of using another model. Turn the switch off, check the model chosen in the Assistant, and turn the switch on again.
 
 ### Inspecting Media Cards
 

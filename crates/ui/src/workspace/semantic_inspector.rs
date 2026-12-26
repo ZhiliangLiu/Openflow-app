@@ -45,7 +45,10 @@ use crate::canvas::candidate_strip::{
 use crate::canvas::nodes::semantic::{
     CanvasMediaNode, SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
 };
-use crate::agent::prompt_help::{PromptHelpBar, PromptHelpBarEvent, diff_change_summary, render_prompt_proposal_actions};
+use crate::agent::prompt_help::{
+    PromptHelpBar, PromptHelpBarEvent, diff_change_summary, preferred_agent_model,
+    render_prompt_proposal_actions,
+};
 use crate::agent::tool_details::fence_for;
 use crate::canvas::run_bar::{RunBar, outcome_reason};
 use crate::design::dialog::AppDialogWindowExt;
@@ -310,6 +313,100 @@ struct GenerationRunStatus {
     stage: Option<SharedString>,
     cancellable: bool,
     cancelling: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PromptTranslationSettings {
+    assistant_model: Option<(String, String)>,
+    translator: Option<app::PromptTranslator>,
+    saving: bool,
+}
+
+impl PromptTranslationSettings {
+    fn from_preferences(prefs: &UiPreferences) -> Self {
+        Self {
+            assistant_model: preferred_agent_model(prefs),
+            translator: prefs.prompt_translation().cloned(),
+            saving: prefs.prompt_translation_saving(),
+        }
+    }
+}
+
+enum TextModels {
+    Loading,
+    Ready(Vec<app::TextModelChoice>),
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PromptTranslationStatus {
+    Loading,
+    Unavailable,
+    NoModel,
+    NotChosen,
+    Offered {
+        model: String,
+        translator: app::PromptTranslator,
+    },
+    Active {
+        model: String,
+    },
+    ConnectionChanged {
+        model: String,
+    },
+    ModelMissing {
+        model: String,
+    },
+}
+
+fn prompt_translation_status(
+    settings: &PromptTranslationSettings,
+    models: &TextModels,
+) -> PromptTranslationStatus {
+    let find = |choices: &[app::TextModelChoice], provider_id: &str, model_id: &str| {
+        choices
+            .iter()
+            .find(|choice| {
+                choice.selection().provider_id == provider_id
+                    && choice.selection().model_id == model_id
+            })
+            .map(|choice| {
+                (
+                    choice.label().to_owned(),
+                    app::PromptTranslator::from_selection(choice.selection()),
+                )
+            })
+    };
+    if let Some(translator) = &settings.translator {
+        let stored = format!("{} · {}", translator.provider_id, translator.model_id);
+        let TextModels::Ready(choices) = models else {
+            return PromptTranslationStatus::Active { model: stored };
+        };
+        return match find(choices, &translator.provider_id, &translator.model_id) {
+            Some((model, current)) if current == *translator => {
+                PromptTranslationStatus::Active { model }
+            }
+            Some((model, _)) => PromptTranslationStatus::ConnectionChanged { model },
+            None => PromptTranslationStatus::ModelMissing { model: stored },
+        };
+    }
+    let choices = match models {
+        TextModels::Loading => return PromptTranslationStatus::Loading,
+        TextModels::Unavailable => return PromptTranslationStatus::Unavailable,
+        TextModels::Ready(choices) => choices,
+    };
+    let offered = match (&settings.assistant_model, choices.as_slice()) {
+        (_, []) => return PromptTranslationStatus::NoModel,
+        (Some((provider_id, model_id)), _) => find(choices, provider_id, model_id),
+        (None, [only]) => Some((
+            only.label().to_owned(),
+            app::PromptTranslator::from_selection(only.selection()),
+        )),
+        (None, _) => None,
+    };
+    offered.map_or(PromptTranslationStatus::NotChosen, |(model, translator)| {
+        PromptTranslationStatus::Offered { model, translator }
+    })
 }
 
 struct PendingGenerationRecipeSave {
@@ -805,6 +902,9 @@ pub struct SemanticInspector {
     prompt_editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     prompt_subscription: Option<Subscription>,
     prefs: Option<Entity<UiPreferences>>,
+    prompt_translation: PromptTranslationSettings,
+    text_models: TextModels,
+    _preferences_observation: Option<Subscription>,
     body_scroll: ScrollHandle,
     prompt_help_bar: Option<Entity<PromptHelpBar>>,
     prompt_readback: Option<Entity<PromptReadbackPanel>>,
@@ -1243,6 +1343,9 @@ impl SemanticInspector {
             prompt_editor_bounds: Rc::new(Cell::new(None)),
             prompt_subscription: None,
             prefs: None,
+            prompt_translation: PromptTranslationSettings::default(),
+            text_models: TextModels::Loading,
+            _preferences_observation: None,
             body_scroll: ScrollHandle::new(),
             prompt_help_bar: None,
             prompt_readback: None,
@@ -1361,8 +1464,75 @@ impl SemanticInspector {
         inspector
     }
 
-    pub fn set_preferences(&mut self, prefs: Entity<UiPreferences>) {
+    pub fn set_preferences(
+        &mut self,
+        prefs: Entity<UiPreferences>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_translation = PromptTranslationSettings::from_preferences(prefs.read(cx));
+        self._preferences_observation =
+            Some(cx.observe_in(&prefs, window, |inspector, prefs, window, cx| {
+                let settings = PromptTranslationSettings::from_preferences(prefs.read(cx));
+                inspector.apply_prompt_translation_settings(settings, window, cx);
+            }));
         self.prefs = Some(prefs);
+        cx.notify();
+    }
+
+    fn apply_prompt_translation_settings(
+        &mut self,
+        settings: PromptTranslationSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt_translation == settings {
+            return;
+        }
+        let committed = self.prompt_translation.saving && !settings.saving;
+        let reverted = committed && self.prompt_translation.translator != settings.translator;
+        self.prompt_translation = settings;
+        if committed {
+            if self.generation_preview_expanded {
+                self.refresh_live_preview_if_expanded(window, cx);
+            } else {
+                self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
+                self.generation_preview = None;
+            }
+            let queued = self.app_state.read(cx).queued_generation_nodes();
+            let (dropped, resumed) = queued
+                .into_iter()
+                .partition::<Vec<_>, _>(|node| reverted && self.node_may_generate_video(node, cx));
+            if !dropped.is_empty() {
+                self.app_state.update(cx, |state, cx| {
+                    for node in &dropped {
+                        state.clear_queued_generations(node, cx);
+                    }
+                });
+                Toast::error(
+                    t!("workspace.inspector.generation.translate_queue_cleared").into_owned(),
+                )
+                .push(window, cx);
+            }
+            for node in resumed {
+                self.resume_queued_generation(node, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn node_may_generate_video(&self, node: &app::SymbolId, cx: &App) -> bool {
+        let state = self.app_state.read(cx);
+        let node_key = state.node_key(node);
+        state
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(node_key.scope(), node_key.id().as_str())
+            })
+            .and_then(|row| row.generation_kind())
+            .is_none_or(|kind| kind == GenerationKind::Video)
     }
 
     pub(crate) fn refresh_prompt_help_session(&mut self, cx: &mut Context<Self>) {
@@ -11521,11 +11691,16 @@ impl SemanticInspector {
         let direct_generation = active_generation.is_some()
             && self.generation_task_active(cx)
             && !self.run_bar_active(cx);
-        let can_generate =
-            !self.saving && !self.generation_busy && !running && configured;
+        let unsettled = self.prompt_translation_unsettled();
+        let can_generate = !self.saving
+            && !self.generation_busy
+            && !unsettled
+            && !running
+            && configured;
         let can_queue_again = direct_generation
             && !self.saving
             && !self.generation_busy
+            && !unsettled
             && !cancelling
             && configured
             && queued_count < MAX_QUEUED_GENERATIONS;
@@ -11586,6 +11761,9 @@ impl SemanticInspector {
                 generate.tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
         } else if self.saving || self.generation_busy {
             generate = generate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
+        } else if unsettled {
+            generate = generate
+                .tooltip(t!("workspace.inspector.generation.translate_settling").into_owned());
         }
         let queue_again = action_button("generation-queue-again", can_queue_again, cx)
             .outline()
@@ -12473,17 +12651,190 @@ impl SemanticInspector {
                 model = schema.model()
             )
         };
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let checked = row.generation_prompt_metadata().is_checked();
         Some(
-            SwitchField::new("generation-keep-prompt-language", kept)
-                .label(t!("workspace.inspector.generation.keep_language").into_owned())
-                .description(description.into_owned())
-                .with_size(ComponentSize::Small)
-                .divider(false)
-                .disabled(self.saving || self.generation_busy)
-                .on_change(cx.listener(|inspector, kept: &bool, window, cx| {
-                    inspector.set_prompt_language_kept(*kept, window, cx);
-                }))
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(gap)
+                .when(self.prefs.is_some(), |column| {
+                    column.children(self.prompt_translation_control(kept, checked, cx))
+                })
+                .child(
+                    SwitchField::new("generation-keep-prompt-language", kept)
+                        .label(t!("workspace.inspector.generation.keep_language").into_owned())
+                        .description(description.into_owned())
+                        .with_size(ComponentSize::Small)
+                        .divider(false)
+                        .disabled(self.saving || self.generation_busy)
+                        .on_change(cx.listener(|inspector, kept: &bool, window, cx| {
+                            inspector.set_prompt_language_kept(*kept, window, cx);
+                        })),
+                )
                 .into_any_element(),
+        )
+    }
+
+    fn prompt_translation_control(
+        &self,
+        kept: bool,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let status = prompt_translation_status(&self.prompt_translation, &self.text_models);
+        let enabled = self.prompt_translation.translator.is_some();
+        let description = match &status {
+            PromptTranslationStatus::Loading => {
+                Some(t!("workspace.inspector.generation.models_loading"))
+            }
+            PromptTranslationStatus::Unavailable => {
+                Some(t!("workspace.inspector.generation.translate_unavailable"))
+            }
+            PromptTranslationStatus::NoModel => {
+                Some(t!("workspace.inspector.generation.translate_no_model"))
+            }
+            PromptTranslationStatus::NotChosen => {
+                Some(t!("workspace.inspector.generation.translate_not_chosen"))
+            }
+            PromptTranslationStatus::Offered { model, .. } => Some(t!(
+                "workspace.inspector.generation.translate_offered",
+                model = model
+            )),
+            PromptTranslationStatus::Active { model } => Some(t!(
+                "workspace.inspector.generation.translate_active",
+                model = model
+            )),
+            PromptTranslationStatus::ConnectionChanged { .. }
+            | PromptTranslationStatus::ModelMissing { .. } => None,
+        };
+        let stale = match &status {
+            PromptTranslationStatus::ConnectionChanged { model } => Some(t!(
+                "workspace.inspector.generation.translate_connection_changed",
+                model = model
+            )),
+            PromptTranslationStatus::ModelMissing { model } => Some(t!(
+                "workspace.inspector.generation.translate_model_missing",
+                model = model
+            )),
+            PromptTranslationStatus::Loading
+            | PromptTranslationStatus::Unavailable
+            | PromptTranslationStatus::NoModel
+            | PromptTranslationStatus::NotChosen
+            | PromptTranslationStatus::Offered { .. }
+            | PromptTranslationStatus::Active { .. } => None,
+        };
+        let offered = match status {
+            PromptTranslationStatus::Offered { translator, .. } => Some(translator),
+            PromptTranslationStatus::Loading
+            | PromptTranslationStatus::Unavailable
+            | PromptTranslationStatus::NoModel
+            | PromptTranslationStatus::NotChosen
+            | PromptTranslationStatus::Active { .. }
+            | PromptTranslationStatus::ConnectionChanged { .. }
+            | PromptTranslationStatus::ModelMissing { .. } => None,
+        };
+        let disabled = self.saving
+            || self.generation_busy
+            || self.app_state.read(cx).any_node_is_starting_generation()
+            || (!enabled && offered.is_none());
+        let mut switch = SwitchField::new("generation-translate-prompt", enabled)
+            .label(t!("workspace.inspector.generation.translate").into_owned())
+            .with_size(ComponentSize::Small)
+            .divider(false)
+            .disabled(disabled)
+            .on_change(cx.listener(move |inspector, enabled: &bool, _, cx| {
+                inspector.set_prompt_translation(
+                    offered.clone().filter(|_| *enabled),
+                    cx,
+                );
+            }));
+        if let Some(description) = description {
+            switch = switch.description(description.into_owned());
+        }
+        let bypass = if !enabled {
+            None
+        } else if kept {
+            Some(t!("workspace.inspector.generation.translate_kept"))
+        } else if !checked {
+            Some(t!("workspace.inspector.generation.translate_unchecked"))
+        } else {
+            None
+        };
+        let mut controls = vec![switch.into_any_element()];
+        controls.extend(stale.map(|message| {
+            InlineAlert::new("generation-translate-prompt-stale", message.into_owned())
+                .tone(StatusTone::Warning)
+                .detail(t!("workspace.inspector.generation.translate_reenable").into_owned())
+                .into_any_element()
+        }));
+        controls.extend(bypass.map(|note| advisory_line(note.into_owned(), cx)));
+        controls
+    }
+
+    fn set_prompt_translation(
+        &mut self,
+        translator: Option<app::PromptTranslator>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prefs) = self.prefs.clone() {
+            prefs.update(cx, |prefs, cx| prefs.set_prompt_translation(translator, cx));
+        }
+    }
+
+    fn prompt_translation_unsettled(&self) -> bool {
+        self.is_video_shot()
+            && (self.prompt_translation.saving
+                || (self.prompt_translation.translator.is_some()
+                    && self.generation_schema_loading))
+    }
+
+    fn translates_prompts_for(&self, recipe: &GenerationRecipe) -> bool {
+        self.prompt_translation.translator.is_some()
+            && self.is_video_shot()
+            && self.generation_schema.as_ref().is_some_and(|schema| {
+                schema.provider() == recipe.provider()
+                    && schema.model() == recipe.model()
+                    && schema.prompt_policy().is_some_and(|effective| {
+                        effective.policy.language == PromptLanguage::English
+                    })
+            })
+    }
+
+    fn prompt_language_kept(&self, cx: &App) -> bool {
+        let (Some(node), Some(schema)) =
+            (self.generation_node_id(), self.generation_schema.as_ref())
+        else {
+            return false;
+        };
+        let node_key = self.generation_node_key(&node, cx);
+        self.app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(node_key.scope(), node_key.id().as_str())
+            })
+            .is_some_and(|row| {
+                row.generation_prompt_metadata()
+                    .keeps_language_for(schema.provider(), schema.model())
+            })
+    }
+
+    fn checked_recipe_edit(
+        &self,
+        current: &GenerationRecipe,
+        next: &GenerationRecipe,
+        kept: bool,
+    ) -> Option<app::SemanticGenerationRecipeEdit> {
+        let edit = generation_recipe_edit(current, next)?;
+        Some(
+            if next.prompt() != current.prompt() && !kept && self.translates_prompts_for(next) {
+                edit.with_checked_prompt()
+            } else {
+                edit
+            },
         )
     }
 
@@ -12987,7 +13338,18 @@ impl SemanticInspector {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let media = handle.media_provider_settings().await;
+            let text_models = match handle.text_model_choices().await {
+                Ok(choices) => TextModels::Ready(choices),
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "text model choices unavailable"
+                    );
+                    TextModels::Unavailable
+                }
+            };
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.text_models = text_models;
                 inspector.apply_generation_choices(media, window, cx);
             }) {
                 logging::warn!(reason = ?error, "generation model choices update failed");
@@ -13438,7 +13800,7 @@ impl SemanticInspector {
         if let Some(editor) = self.prompt_editor.as_ref() {
             next = next.with_prompt(editor.read(cx).source_text());
         }
-        let edit = generation_recipe_edit(&current, &next);
+        let edit = self.checked_recipe_edit(&current, &next, self.prompt_language_kept(cx));
         let expected = app::FileRevision::from_bytes(source.as_bytes());
         Some(PendingGenerationRecipeSave {
             node_key,
@@ -13448,7 +13810,11 @@ impl SemanticInspector {
     }
 
     fn generate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.generation_busy || self.generation_run_active(cx) {
+        if self.saving
+            || self.generation_busy
+            || self.prompt_translation_unsettled()
+            || self.generation_run_active(cx)
+        {
             return;
         }
         let Some(node) = self.generation_node_id() else {
@@ -13513,7 +13879,7 @@ impl SemanticInspector {
     }
 
     fn queue_again_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.generation_busy {
+        if self.saving || self.generation_busy || self.prompt_translation_unsettled() {
             return;
         }
         let Some(node) = self.generation_node_id() else {
@@ -13877,7 +14243,8 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.generation_tokens.contains_key(&node)
+        if self.prompt_translation.saving
+            || self.generation_tokens.contains_key(&node)
             || self.app_state.read(cx).node_is_generating(&node)
         {
             return;
@@ -14054,7 +14421,9 @@ impl SemanticInspector {
         let edit = self
             .generation_recipe
             .as_ref()
-            .and_then(|current| generation_recipe_edit(current, &recipe));
+            .and_then(|current| {
+                self.checked_recipe_edit(current, &recipe, self.prompt_language_kept(cx))
+            });
         if let Some(edit) = edit {
             let title_card = local_title_card_model(recipe.provider(), recipe.model());
             self.commit_generation_edit(edit, title_card, notice, window, cx);
@@ -14079,7 +14448,9 @@ impl SemanticInspector {
         let next = current
             .with_params(self.schema_params(cx))
             .with_prompt(&self.live_prompt(cx));
-        let edit = generation_recipe_edit(&current, &next).unwrap_or_default();
+        let edit = self
+            .checked_recipe_edit(&current, &next, kept)
+            .unwrap_or_default();
         let edit = if kept {
             edit.with_kept_language(schema.provider(), schema.model())
         } else {
@@ -16687,6 +17058,17 @@ impl SemanticInspector {
             .flatten();
         let model_unavailable_warning =
             recipe_warning == Some(GenerationWarningKind::UnavailableModel);
+        let translated_later = row.generation_prompt_metadata().is_checked()
+            && self
+                .generation_recipe
+                .as_ref()
+                .is_some_and(|recipe| self.translates_prompts_for(recipe))
+            && !self.prompt_language_kept(cx);
+        let compiled_prompt_label = if translated_later {
+            t!("workspace.inspector.generation.compiled_prompt_untranslated")
+        } else {
+            t!("workspace.inspector.generation.compiled_prompt")
+        };
         let preview = self.generation_preview.as_ref().map(|preview| {
             let diagnostics = preview
                 .diagnostics()
@@ -16832,9 +17214,7 @@ impl SemanticInspector {
                                                 cx,
                                             )
                                             .text_color(theme.colors.text.muted)
-                                            .child(t!(
-                                                "workspace.inspector.generation.compiled_prompt"
-                                            )),
+                                            .child(compiled_prompt_label),
                                         )
                                         .child(
                                             IconButton::new(
@@ -21313,8 +21693,9 @@ mod tests {
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
         GenerationWarningKind, INPUT_THUMBNAIL_ASPECT, INPUT_THUMBNAIL_WIDTH, InputCandidateSource,
         MediaCardSelection, MediaState, ModelFitReason, ModelSwitchLoss, ParameterControl,
-        PendingEdit, ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent,
-        ThumbnailRequest, VideoPromptFormat, add_input_menu_entries,
+        PendingEdit, PromptTranslationSettings, PromptTranslationStatus, ResolvedMediaLabel,
+        SemanticInspector, SemanticInspectorEvent, TextModels, ThumbnailRequest,
+        VideoPromptFormat, add_input_menu_entries,
         alias_replacement, canvas_image_candidates, compact_candidate_title, compact_path,
         description_replacement, empty_state_variant, entity_image_prompt,
         entity_name_value_range, fenced_markdown,
@@ -21326,7 +21707,7 @@ mod tests {
         media_path, media_primary_badge_label, media_reference, media_reorder_replacement,
         media_rows, media_set_primary_label, media_warning, normalized_media_key,
         parameter_control, parse_parameter_lines, pending_replacement,
-        plan_style_default_split_xml, suggest_short_style_cue,
+        plan_style_default_split_xml, prompt_translation_status, suggest_short_style_cue,
         preview_slot_source_details, resolve_media_label, select_options_changed,
         semantic_thumbnail_presentation, semantic_thumbnail_request, slugify, unique_id,
         variant_description_for_copy, input_roles_for_generation, variant_element_range, variant_insertion,
@@ -21334,7 +21715,9 @@ mod tests {
     };
     use crate::canvas::nodes::semantic::CanvasMediaNode;
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
+    use crate::canvas::run_bar::{RunBar, RunBarPhase};
     use crate::design::EmptyStateVariant;
+    use crate::state::UiPreferences;
     use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
@@ -24740,6 +25123,338 @@ summary: First episode
             assert!(!inspector.generation_choices_loading);
             assert!(!inspector.generation_choices_pending);
         });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    fn store_text_models(
+        project: &InspectorProject,
+        models: &[&str],
+        api_key: &str,
+    ) -> Vec<app::TextModelChoice> {
+        let handle = project.harness.handle();
+        project.runtime.block_on(async {
+            let settings = handle.settings().await.expect("settings");
+            let config = app::ProviderConfig::new(
+                "local-test",
+                "https://example.com/v1".parse().expect("url"),
+                app::Protocol::OpenAiCompletions,
+            )
+            .with_models(
+                models
+                    .iter()
+                    .map(|model| app::ModelConfig::new(*model, *model))
+                    .collect(),
+            );
+            handle
+                .apply_text_provider_settings(
+                    settings.revision().clone(),
+                    app::TextProviderChange::Upsert {
+                        config,
+                        api_key: Some(api_key.to_owned()),
+                    },
+                )
+                .await
+                .expect("text provider settings");
+            handle.text_model_choices().await.expect("text model choices")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn prompt_translation_stays_pinned_to_the_model_that_was_shown(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let mut settings = PromptTranslationSettings::default();
+        assert_eq!(
+            prompt_translation_status(&settings, &TextModels::Loading),
+            PromptTranslationStatus::Loading
+        );
+        assert_eq!(
+            prompt_translation_status(&settings, &TextModels::Ready(Vec::new())),
+            PromptTranslationStatus::NoModel
+        );
+        let sole = TextModels::Ready(store_text_models(&project, &["first"], "key"));
+        let PromptTranslationStatus::Offered { translator, .. } =
+            prompt_translation_status(&settings, &sole)
+        else {
+            panic!("the only model is offered");
+        };
+        assert_eq!(translator.model_id, "first");
+
+        let both = TextModels::Ready(store_text_models(&project, &["first", "second"], "key"));
+        assert_eq!(
+            prompt_translation_status(&settings, &both),
+            PromptTranslationStatus::NotChosen
+        );
+        settings.assistant_model = Some(("local-test".to_owned(), "removed".to_owned()));
+        assert_eq!(
+            prompt_translation_status(&settings, &both),
+            PromptTranslationStatus::NotChosen
+        );
+        settings.assistant_model = Some(("local-test".to_owned(), "second".to_owned()));
+        let PromptTranslationStatus::Offered { model, translator } =
+            prompt_translation_status(&settings, &both)
+        else {
+            panic!("the assistant model is offered");
+        };
+        assert_eq!(translator.model_id, "second");
+
+        settings.translator = Some(translator);
+        settings.assistant_model = Some(("local-test".to_owned(), "first".to_owned()));
+        assert_eq!(
+            prompt_translation_status(&settings, &both),
+            PromptTranslationStatus::Active {
+                model: model.clone()
+            }
+        );
+        let changed =
+            TextModels::Ready(store_text_models(&project, &["first", "second"], "new-key"));
+        assert_eq!(
+            prompt_translation_status(&settings, &changed),
+            PromptTranslationStatus::ConnectionChanged { model }
+        );
+        let removed = TextModels::Ready(store_text_models(&project, &["first"], "new-key"));
+        assert!(matches!(
+            prompt_translation_status(&settings, &removed),
+            PromptTranslationStatus::ModelMissing { .. }
+        ));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_batch_plan_is_replaced_once_a_translation_change_is_stored(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        install_preview_image_provider(&project);
+        let choices = store_text_models(&project, &["first"], "key");
+        let translator = app::PromptTranslator::from_selection(choices[0].selection());
+        let handle = project.harness.handle();
+        let settings = project
+            .runtime
+            .block_on(handle.settings())
+            .expect("settings");
+        let prefs = cx.update(|cx| {
+            let prefs = cx.new(|cx| UiPreferences::new(handle, Some(settings), cx));
+            UiPreferences::install_global(prefs.clone(), cx);
+            prefs
+        });
+        let run_bar = cx.update(|cx| cx.new(|cx| RunBar::new(project.state.clone(), cx)));
+        let node = app::NodeKey::new(
+            app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+            SymbolId::parse("shot").expect("node"),
+        );
+        let wait_until_planned = |cx: &mut gpui_kit::TestAppContext| {
+            for _ in 0..600 {
+                cx.run_until_parked();
+                if cx.update(|cx| run_bar.read(cx).phase()) == RunBarPhase::Planned {
+                    return;
+                }
+                project.runtime.block_on(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                });
+            }
+            panic!("run was not planned");
+        };
+        cx.update(|cx| {
+            run_bar.update(cx, |run_bar, cx| {
+                run_bar.set_targets(vec![node], cx);
+                run_bar.plan(cx);
+            });
+        });
+        wait_until_planned(cx);
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| {
+                prefs.set_prompt_translation(Some(translator), cx);
+            });
+        });
+        cx.update(|cx| {
+            assert_eq!(run_bar.read(cx).phase(), RunBarPhase::Planning);
+            assert!(run_bar.read(cx).quote().is_none());
+        });
+        wait_until_planned(cx);
+        cx.update(|cx| {
+            assert!(!prefs.read(cx).prompt_translation_saving());
+            assert!(run_bar.read(cx).quote().is_some());
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_translation_change_that_is_not_stored_clears_queued_generations(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        let node = SymbolId::parse("clip").expect("node");
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.apply_prompt_translation_settings(
+                    PromptTranslationSettings {
+                        saving: true,
+                        ..PromptTranslationSettings::default()
+                    },
+                    window,
+                    cx,
+                );
+                inspector.enqueue_generation_for_node(node.clone(), window, cx);
+                assert_eq!(
+                    inspector.app_state.read(cx).queued_generation_nodes(),
+                    vec![node.clone()]
+                );
+                inspector.apply_prompt_translation_settings(
+                    PromptTranslationSettings {
+                        translator: Some(app::PromptTranslator::from_selection(
+                            &app::ModelSelection::new(
+                                "local",
+                                app::Protocol::OpenAiCompletions,
+                                "qwen",
+                                8_192,
+                                1_024,
+                            ),
+                        )),
+                        ..PromptTranslationSettings::default()
+                    },
+                    window,
+                    cx,
+                );
+                let state = inspector.app_state.read(cx);
+                assert!(state.queued_generation_nodes().is_empty());
+                assert!(!state.any_node_is_starting_generation());
+            });
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn translated_video_prompts_are_checked_only_after_their_text_changes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "minimax-h3",
+            "MiniMax H3",
+            ProviderModelType::Video,
+        )];
+        project.harness.install_media_provider(Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_empty_schema("minimax-h3", MediaType::Video),
+        ));
+        let path = "canvases/main/nodes/clip.xml";
+        write_inspector_source(
+            &project,
+            path,
+            "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"studio\" model=\"minimax-h3\" />\n  <prompt>她在等。</prompt>\n</video-gen>\n",
+            cx,
+        );
+        let choices = store_text_models(&project, &["first"], "key");
+        let translator = app::PromptTranslator::from_selection(choices[0].selection());
+        let handle = project.harness.handle();
+        let settings = project
+            .runtime
+            .block_on(handle.settings())
+            .expect("settings");
+        let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, Some(settings), cx)));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.set_preferences(prefs.clone(), window, cx);
+                inspector.select("clip", window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_schema.is_some()
+        });
+        window.update(|_, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_preview = Some(GenerationPreview::Pending(0));
+                inspector.set_prompt_translation(Some(translator), cx);
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.prompt_translation_unsettled());
+            assert!(inspector.generation_preview.is_some());
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.prompt_translation_unsettled()
+        });
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).generation_preview.is_none());
+        });
+
+        let saved = |window: &mut gpui_kit::VisualTestContext| {
+            wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+                !inspector.saving && !inspector.generation_busy
+            });
+            window.update(|_, cx| {
+                assert_eq!(inspector.read(cx).generation_error, None);
+                project.state.update(cx, |state, cx| state.resync(cx));
+            });
+            wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+                inspector.generation_schema.is_some() && !inspector.generation_schema_loading
+            });
+            let path = WorkspacePath::parse(path).expect("clip path");
+            let bytes = project
+                .runtime
+                .block_on(project.harness.handle().read_project_file(&path))
+                .expect("clip read");
+            String::from_utf8(bytes).expect("utf8")
+        };
+        let edit_prompt = |window: &mut gpui_kit::VisualTestContext, text: &str| {
+            window.update(|window, cx| {
+                inspector.update(cx, |inspector, cx| {
+                    let editor = inspector.prompt_editor.clone().expect("prompt editor");
+                    editor
+                        .update(cx, |editor, cx| editor.set_source_text(text, window, cx))
+                        .expect("source replaced");
+                    inspector.apply_generation_edits(window, cx);
+                });
+            });
+        };
+
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.set_prompt_language_kept(true, window, cx);
+            });
+        });
+        assert!(saved(window).contains("keep-language-for="));
+        edit_prompt(window, "她在雨中等。");
+        let kept = saved(window);
+        assert!(kept.contains("她在雨中等。"));
+        assert!(!kept.contains("checks="));
+
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.set_prompt_language_kept(false, window, cx);
+            });
+        });
+        let untouched = saved(window);
+        assert!(!untouched.contains("keep-language-for="));
+        assert!(!untouched.contains("checks="));
+
+        edit_prompt(window, "她转身离开。");
+        let edited = saved(window);
+        assert!(edited.contains("她转身离开。"));
+        assert!(edited.contains("checks=\"1\""));
         project
             .runtime
             .block_on(project.harness.shutdown())
