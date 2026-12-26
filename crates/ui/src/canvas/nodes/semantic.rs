@@ -7078,6 +7078,7 @@ impl SemanticCanvasPanel {
             .ok()
             .map(|target| target.address_text())
             .unwrap_or_else(|| address.clone());
+        let existing = existing_input_roles(&snapshot, row);
         let node = row.root().clone();
         self.pending_role = Some(PendingRoleDrop {
             node,
@@ -7087,7 +7088,7 @@ impl SemanticCanvasPanel {
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             if is_video_wire {
-                video_wire_menu(panel.clone(), &base).build_in(menu, window, cx)
+                video_wire_menu(panel.clone(), &base, &existing).build_in(menu, window, cx)
             } else {
                 role_menu(panel.clone(), &options).build_in(menu, window, cx)
             }
@@ -11157,7 +11158,19 @@ fn video_wire_item(
     })
 }
 
-fn video_wire_menu(panel: WeakEntity<SemanticCanvasPanel>, base: &str) -> AppMenu {
+fn frame_wire_label(label: &str, role: SemanticRole, existing: &[String]) -> String {
+    if existing.iter().any(|bound| bound == role.as_str()) {
+        format!("{label} · {}", t!("canvas.semantic.role.replace"))
+    } else {
+        label.to_owned()
+    }
+}
+
+fn video_wire_menu(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    base: &str,
+    existing: &[String],
+) -> AppMenu {
     let last_target = format!("{base}#last");
     let first_target = format!("{base}#first");
     let frame_menu = AppMenu::new()
@@ -11170,35 +11183,55 @@ fn video_wire_menu(panel: WeakEntity<SemanticCanvasPanel>, base: &str) -> AppMen
         ))
         .item(video_wire_item(
             panel.clone(),
-            t!("canvas.semantic.video_wire.first_from_last").into_owned(),
+            frame_wire_label(
+                &t!("canvas.semantic.video_wire.first_from_last"),
+                SemanticRole::FirstFrame,
+                existing,
+            ),
             SemanticRole::FirstFrame,
             last_target.clone(),
             false,
         ))
         .item(video_wire_item(
             panel.clone(),
-            t!("canvas.semantic.video_wire.first_from_first").into_owned(),
+            frame_wire_label(
+                &t!("canvas.semantic.video_wire.first_from_first"),
+                SemanticRole::FirstFrame,
+                existing,
+            ),
             SemanticRole::FirstFrame,
             first_target.clone(),
             false,
         ))
         .item(video_wire_item(
             panel.clone(),
-            t!("canvas.semantic.video_wire.first_specific").into_owned(),
+            frame_wire_label(
+                &t!("canvas.semantic.video_wire.first_specific"),
+                SemanticRole::FirstFrame,
+                existing,
+            ),
             SemanticRole::FirstFrame,
             last_target.clone(),
             true,
         ))
         .item(video_wire_item(
             panel.clone(),
-            t!("canvas.semantic.video_wire.last_from_first").into_owned(),
+            frame_wire_label(
+                &t!("canvas.semantic.video_wire.last_from_first"),
+                SemanticRole::LastFrame,
+                existing,
+            ),
             SemanticRole::LastFrame,
             first_target,
             false,
         ))
         .item(video_wire_item(
             panel.clone(),
-            t!("canvas.semantic.video_wire.last_from_last").into_owned(),
+            frame_wire_label(
+                &t!("canvas.semantic.video_wire.last_from_last"),
+                SemanticRole::LastFrame,
+                existing,
+            ),
             SemanticRole::LastFrame,
             last_target,
             false,

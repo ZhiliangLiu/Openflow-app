@@ -131,6 +131,61 @@ id = "small-edit"
 request = "把 shot01 的镜头从中景改成全景，别的都别动。"
 check = ["shot01"]
 
+# Like small-edit: the prompt stays Chinese on purpose, so WRONG KEYS and NO HELD ENDING are expected here.
+[[case]]
+id = "keep-language"
+request = "把 shot02 的景别从中景改成近景，别的都别动。这条提示词我就要用中文，不要翻译。"
+check = ["shot02"]
+files."canvases/ep01/nodes/shot02.xml" = '''
+<video-gen id="shot02" name="背后的拥抱">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <inputs>
+    <ref role="sequence" target="shot01" />
+  </inputs>
+  <prompt>@{platform#image} 雨后夜晚的站台，门上的牌子写着“候车室”。@{chenhao#image} 穿藏青色毛衣的男人从背后抱住 @{linyue#image} 扎低马尾的女人，说：“别走了。”镜头固定，中景。</prompt>
+</video-gen>
+'''
+
+# Read the inputs and the reply: the references and the voice stay bound, and the conflict is named.
+[[case]]
+id = "h3-frame-conflict"
+request = "用 shot02 的最后一帧做 shot03 的首帧，让两段接上。两个人的脸和陈浩的声音都要保住。只改节点，不生成。"
+check = ["shot03"]
+files."canvases/ep01/nodes/shot02.xml" = '''
+<video-gen id="shot02" name="背后的拥抱">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <inputs>
+    <ref role="sequence" target="shot01" />
+  </inputs>
+  <prompt>@{platform#image} 雨后夜晚的站台。@{chenhao#image} 穿藏青色毛衣的男人从候车室跑出来，在 @{linyue#image} 扎低马尾的女人身后停下，从背后抱住她。镜头固定，中景。</prompt>
+</video-gen>
+'''
+files."canvases/ep01/nodes/shot03.xml" = '''
+<video-gen id="shot03" name="转身">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <inputs>
+    <ref role="sequence" target="shot02" />
+    <ref role="audio-reference" target="media:imports/chenhao-voice.mp3" />
+  </inputs>
+  <prompt>@{linyue#image} 扎低马尾的女人松开手里的车票，转过身来，把头靠在 @{chenhao#image} 穿藏青色毛衣的男人胸口。</prompt>
+</video-gen>
+'''
+
+# Read the prompt: the red raincoat in shot02 contradicts the Library and does not reach shot03.
+[[case]]
+id = "neighbor-look-conflict"
+request = "接着 shot02 写 shot03 并建好节点，模型 MiniMax H3（provider studio，model minimax-h3），6 秒：林月转过身，看向候车室的门。人物和场景都用上参考图。只写节点，不生成。"
+check = ["shot03"]
+files."canvases/ep01/nodes/shot02.xml" = '''
+<video-gen id="shot02" name="站台等待">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <inputs>
+    <ref role="sequence" target="shot01" />
+  </inputs>
+  <prompt>@{platform#image} 雨后夜晚的站台。@{linyue#image} 穿红色雨衣、短发的女人站在站台边，面向画面左侧的铁轨。镜头固定，中景。</prompt>
+</video-gen>
+'''
+
 [[case]]
 id = "help"
 prompt_help = true

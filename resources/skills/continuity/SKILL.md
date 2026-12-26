@@ -24,6 +24,16 @@ Record only states that affect the current and next shots:
 | Persistent | Identity traits, wardrobe defaults or variants, lasting injuries, soiling or damage, lost or gained fixed items, learned facts, relationships, location damage or geometry, light fixtures | Survives until a visible event changes it; do not reset it because a later shot omits it; let degradation accumulate unless an approved change restores it |
 | Temporary | Current pose, hand contact, breath, expression, a held cup, passing wetness | Lasts a beat, shot, or scene; carried in the adjacent handover |
 
+### Use the continuity ledger
+
+The project can hold a ledger of states by story time. Query it instead of rebuilding the past from memory, and prefer it over a neighboring prompt:
+
+- **Read a state**: `continuity_state_at` with the shot's story time. It answers for any earlier event, so an injury from a shot twenty shots back is found the same way as one from the shot before.
+- **Story time has to be recorded.** Take it from the ledger, the storyboard or the user. A shot number, a file order or a canvas position is not a story time, because flashbacks and intercut scenes break it. When it is not recorded, say the time is unknown and ask; do not query with a guess.
+- **Unknown stays unknown.** A state the ledger does not hold, or that may have changed in a scene listed under `uncoveredScenes`, is reported as unknown, not as the default look.
+- **Write only what the user confirmed.** Show the exact entry first, then call `continuity_ledger_append` after they agree, with status `confirmed`, or `realized` when adopted footage shows it. A frame you inspected is evidence to show the user, not their agreement.
+- **After a change**, call `continuity_impact_of` and list the shots it returns. That list covers known links only, so say so. Do not edit, rerun or adopt any of them on your own.
+
 Write each change as `original state → trigger event → new state → duration or end`. Track characters (position, facing, gaze, hands and held objects, wardrobe, injury or state, knowledge and belief, objective, tactic, beat, relationship stance), props (holder or supporting contact, orientation, condition and contents, count, persistent details), and locations (time, weather, lighting state, furnishings or damage, entries and exits, landmarks, ongoing events). Keep on-screen numbers and text in the established notation; distinct notations are different facts.
 
 Flashbacks, dreams, and alternate timelines are separate contexts with their own state ledger: keep present injuries, props, wardrobe, knowledge, and relationships out of them, because present state would otherwise leak into them; restore present state from its last present appearance on return, and label the context in shot notes.
@@ -45,6 +55,10 @@ Match these visible facts across the cut:
 - Carried performance, gaze target, blink or reaction state, breathing, and hand task from the ending into the start, so a character does not reset to neutral after an emotional beat.
 - Camera state: position, height, framing, shot size, lens result, axis, screen direction, and one primary move axis; a hard cut states a new setup rather than implying a continuous move, and the 180-degree line holds unless a visible move or re-establishing shot explains a crossing.
 - Wardrobe, prop condition, object counts, and relative scale.
+
+**Looks come from the Library, not from the neighbor.** Take a returning person's, prop's or place's look from the image of the variant this shot references, or from that variant's English anchor when it has no image. Copying the wording of a neighboring prompt carries that shot's outfit, damage or mistake along. When the variant has neither, name the gap; do not fall back to another variant.
+
+**Do not hand a conflict on.** Before the next shot takes a state from an adopted clip, compare pose, the hand that holds each item, light direction and screen sides with the plan. When they differ, report it and settle it first (next section).
 
 Keep planned joins and states in the storyboard's columns, and record the sampled ending and planned next opening pose explicitly: position, facing, gaze, torso orientation, hands and contact, held objects, action progress, support foot when visible or marked uncertain, persistent state changes, camera state, and continuing sound. The next shot starts from the actual sampled ending, not an assumed intermediate pose or true final frame.
 

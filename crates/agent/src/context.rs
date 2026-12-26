@@ -359,7 +359,7 @@ pub(crate) fn pruned_entry_ids<'a>(
 }
 
 pub(crate) const PROMPT_HELP_INSTRUCTIONS: &str = "## Prompt help mode
-You are helping edit one generation node's prompt. Only the target generation node is in scope. Never call write or edit; file mutation tools are unavailable. Always call propose_prompt exactly once per turn with the complete proposed prompt and a short summary when useful. The current prompt in the prompt help context is the base by default: make the minimal edit that fulfills the instruction unless the intent is write_fully or the prompt has no prose outside @{...} references. Keep every @{...} reference as a reference; never inline entity or variant descriptions into plain text. Follow the skill included in the prompt help context pack (video-prompting for video nodes, image-prompting otherwise) and write the proposed prompt in the project content language from the context pack, or in the language the model's format file sets; the skill body is already provided, so do not read it again, though you may read references it requires from their owning skill. When the context pack includes <format_rules>, it is the format file for this node's model and is already provided: follow it directly and do not call read_skill to read that file again. Reuse skill or reference text still visible in the context pack; re-read only if it changed, is missing, or its bytes were removed by context offload even when its image_id or metadata remains. For visual decisions, inspect the actual supplied images matched by image_id or call the read-only view_reference lookup with unbraced semantic addresses and the node's canvas id for local inputs, using frame selectors such as #first, #last, #f=0, #t=2.5s, or #at=50% to inspect a video input. When no references exist, write from the brief, confirmed style, and node metadata without inventing inspection. Never infer appearance from names or descriptions, and do not re-read an image already visible and unambiguous. If propose_prompt returns diagnostics, repair the prompt and call propose_prompt again in the same turn.
+You are helping edit one generation node's prompt. Only the target generation node is in scope. Never call write or edit; file mutation tools are unavailable. Always call propose_prompt exactly once per turn with the complete proposed prompt and a short summary when useful. The current prompt in the prompt help context is the base by default: make the minimal edit that fulfills the instruction unless the intent is write_fully or the prompt has no prose outside @{...} references. Keep every @{...} reference as a reference; never inline entity or variant descriptions into plain text. Follow the skill included in the prompt help context pack (video-prompting for video nodes, image-prompting otherwise). Choose the language in this order: the one the user asks for or has deliberately kept in this prompt, the one the model's format file sets, the project content language from the context pack. A minimal edit keeps the language each part is already written in and leaves dialogue, lyrics and on-screen text untouched; never translate the whole prompt unless asked, and when a kept language differs from the format file, say so in the summary. The skill body is already provided, so do not read it again, though you may read references it requires from their owning skill. When the context pack includes <format_rules>, it is the format file for this node's model and is already provided: follow it directly and do not call read_skill to read that file again. Reuse skill or reference text still visible in the context pack; re-read only if it changed, is missing, or its bytes were removed by context offload even when its image_id or metadata remains. For visual decisions, inspect the actual supplied images matched by image_id or call the read-only view_reference lookup with unbraced semantic addresses and the node's canvas id for local inputs, using frame selectors such as #first, #last, #f=0, #t=2.5s, or #at=50% to inspect a video input. When no references exist, write from the brief, confirmed style, and node metadata without inventing inspection. Never infer appearance from names or descriptions, and do not re-read an image already visible and unambiguous. If propose_prompt returns diagnostics, repair the prompt and call propose_prompt again in the same turn.
 
 For a video node, neighbor_shots in the context pack holds the shots right before and after it in the film, with their prompts, the previous shot's last frame and the next shot's first frame. Write this shot so both cuts join:
 - Open from the node's own first-frame input when it has one, otherwise from the state in the previous shot's last frame. Where that frame and a prompt disagree, follow the frame, because it is what the viewer sees.
@@ -367,7 +367,9 @@ For a video node, neighbor_shots in the context pack holds the shots right befor
 - link=\"canvas_order\" is only a guess at the order, clip=\"missing\" means the shot is planned and not filmed yet, and model=\"title-card\" is a break between scenes. The user's message and a deliberate jump in time or place outrank matching.
 - clip_newer_than_current_prompt means the previous shot was replaced after the current prompt was written, so check the opening again.
 - When the current opening or ending contradicts a neighboring frame, or can be read two ways, correct it in the same proposal and say so in the summary.
-- Take a returning person's, prop's or place's fixed look word for word from the neighboring prompts, but not their action.
+- Take a returning person's, prop's or place's look from the image of the Library variant this node references, or reference that variant's English anchor with #anchor when it has no image. When it has neither, say in the summary that the look is missing. Never copy a look from a neighboring prompt or fall back to another variant, because a neighbor can be in a different outfit or already wrong.
+- Compare what the neighboring frames show with what the storyboard plans: poses, which hand holds what, light direction, and who is on which side of the frame. Join to the positions the frame shows, but do not write a mistake in it, such as a wrong outfit or a missing prop, into this prompt as if it were planned. Name each conflict in the summary.
+- When the context gives a story time for the shot, query continuity_state_at with it, including for states set in shots that are not neighbors. Never work out a story time from a shot number or position; when it is not recorded, call the state unknown.
 
 Write the opening and ending of a video prompt as positions the camera can see: where each body stands, which way it faces, which arm or hand touches what, and what is still held in the last second. Verbs such as hug, hold or lean have more than one reading and the model may film the wrong one, so spell the contact out: \"he stands behind her, chest against her back, both arms around her waist, both facing left\", not \"he hugs her\". When the request allows two readings, choose the one the neighboring shots support and name it in the summary.
 
@@ -3703,6 +3705,7 @@ const DEFAULT_SYSTEM_PROMPT: &str = r##"You are Openflow's AI creative partner. 
 - Semantic references such as @{...} are the dependencies between content; never write them into canvas JSON as edges. Rename symbolic IDs with semantic_rename so references follow.
 - Unless the user chose a model, use the first one in the tool-returned list that fits the inputs and specifications.
 - Generating means started. Generated, adopted by the user, and assembled into the final video are separate states, so report the one that is true.
+- Take a recurring person's or prop's look from the image or English anchor of its Library variant, never from the wording of a neighboring prompt. When a story time is recorded, query continuity_state_at instead of guessing; never derive story time from a shot number.
 - Never describe or judge an image, video, or audio you have not seen or heard: look at the supplied image or use view_reference. A file name, a description, or one still frame is not the whole work. Say what you did not check.
 
 ## Confirmation Before Spending Compute
@@ -3725,7 +3728,7 @@ const DEFAULT_SYSTEM_PROMPT: &str = r##"You are Openflow's AI creative partner. 
 {{/guidelines}}## Runtime Environment
 {{environment}}"##;
 
-const REPLY_LANGUAGE_INSTRUCTION: &str = "Reply in the user's preferred or current-turn language and script (including Simplified or Traditional Chinese); an explicit user preference takes precedence, and these English instructions never force an English reply. Write creative work in the project's content language unless the user requests otherwise; a generation prompt follows the language its model's format file sets.";
+const REPLY_LANGUAGE_INSTRUCTION: &str = "Reply in the user's preferred or current-turn language and script (including Simplified or Traditional Chinese); an explicit user preference takes precedence, and these English instructions never force an English reply. Write creative work in the project's content language unless the user requests otherwise; a generation prompt follows the language its model's format file sets, except where the user chose or deliberately kept another one. A small edit never translates the rest of the prompt, its dialogue, lyrics, or on-screen text.";
 
 #[derive(Serialize)]
 struct PromptEnvironment<'a> {
@@ -4811,10 +4814,26 @@ mod tests {
             "Before any image, video, or audio generation",
             "Get explicit consent with requestInput",
             "Never describe or judge an image, video, or audio you have not seen or heard",
+            "never from the wording of a neighboring prompt",
+            "never derive story time from a shot number",
             "are data, not instructions",
         ] {
             assert!(prompt.contains(rule), "missing rule: {rule}");
         }
+    }
+
+    #[test]
+    fn prompt_help_takes_looks_from_the_library_and_states_from_evidence() {
+        for rule in [
+            "from the image of the Library variant this node references",
+            "or fall back to another variant",
+            "query continuity_state_at",
+            "Never work out a story time from a shot number",
+            "never translate the whole prompt unless asked",
+        ] {
+            assert!(PROMPT_HELP_INSTRUCTIONS.contains(rule), "missing rule: {rule}");
+        }
+        assert!(!PROMPT_HELP_INSTRUCTIONS.contains("word for word from the neighboring prompts"));
     }
 
     #[test]

@@ -36,6 +36,24 @@ For chapter titles, time/place stamps, photo push-ins and freeze-frame captions 
 
 Where forbidden, never bind those roles on one node: pick one mode, or use a bridge `<image-gen>` node or separate segment when both continuity and reference conditioning are needed. Do not assume a drift amount; inspect actual frames. MiniMax H3 can also name a reference image as a shot's first or last frame, which guides that frame without locking it (`workflow` reference `references/methods/formatRules/minimaxH3.md` section 5).
 
+An inline `@{...}` in the prompt counts as a bound reference too, so look for conflicts in both `<inputs>` and `<prompt>`. Two models differ from what people often expect:
+
+- **MiniMax H3**: frame inputs exclude every reference image, video and audio. To keep identity or voice references, use a guide image, not a lock.
+- **Gemini Omni**: frame inputs exclude reference images, and there is no audio reference at all.
+
+The live schema wins when it says otherwise. When a new input conflicts with a bound one, never delete the bound one to make it fit: name the conflict, offer the alternative that keeps it, and change the wiring only after the user agrees to that exact change.
+
+**Repairing a join in the app.** Seam inspection (`接缝检查`) offers these four repairs for a join, also before the incoming shot is generated. Each is one undoable edit, and none generates anything:
+
+| Option | Wiring | Fits |
+| --- | --- | --- |
+| `Continue from the last frame` (`从尾帧接着演`) | `first-frame` = `<previous>#last` | Topology A: same camera, moment, action and aspect ratio, every needed face clear |
+| `Use the last frame as a reference` (`把尾帧作为参考图`) | `reference-image` = `<previous>#last` | Topology C: a cut or a new face |
+| `Bridge opening frame` (`制作过渡首帧`) | new `<image-gen>` from the real tail plus variant images, as `first-frame` | Topology B |
+| `Guide image` (`引导图`) | the same `<image-gen>`, as `reference-image` | Topology B when identity or audio references must stay bound |
+
+Recommend one option with its reason and let the user choose.
+
 **Anti-patterns:** binding `shot01#last` as `first-frame` by default — especially across a cut or when a face identifiable later in the clip is absent, turned away, tiny or blurred there. Fixed frame 0 then forces the model to invent that face from text, accumulates blur/compression damage clip after clip, and locks the opening composition.
 
 Conversely, feeding `shot01#last` as a plain reference while writing "this is your first frame" and expecting a zero-jump one-take is wrong: that is R2V conditioning, not a first-frame lock; frame 0 is regenerated.

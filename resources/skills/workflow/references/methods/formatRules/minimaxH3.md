@@ -2,7 +2,7 @@
 
 H3 reads the prompt as one timeline and generates picture and audio together. Settle the shot first with skill `video-prompting`.
 
-**Write every key in English, whatever the project language.** MiniMax's hosted service can turn free text into the structured English H3 expects; a self-hosted or third-party H3 has no auto-rewrite. Only dialogue and lyrics inside `<d>` and text visible in the picture keep their original language. Copy key names, tags, camera words, and fixed sentences exactly.
+**Write every key in English, whatever the project language,** unless the user deliberately chose another language for this prompt; then keep the key names, tags and fixed sentences in English and say that H3 is documented for English descriptions. MiniMax's hosted service can turn free text into the structured English H3 expects; a self-hosted or third-party H3 has no auto-rewrite. Only dialogue and lyrics inside `<d>` and text visible in the picture keep their original language. Copy key names, tags, camera words, and fixed sentences exactly.
 
 **References and hand-typed tags.** Write every bound image, video, or audio reference as `@{...}`; Openflow compiles it to `<Picture N>` / `<Video N>` / `<Audio N>`. For a person use `@{<id>#image}`, because a bare reference pastes the Library description in the Library's language. Type only `<Subject N>`, the dialogue tags, and the `<Picture N>` of a frame input (section 6) yourself; a frame input has no inline reference, and an extra `@{...}` would bind another image. In a node XML file escape `<` as `&lt;`; `propose_prompt` takes the plain characters.
 
@@ -77,14 +77,14 @@ N/A
 
 ## 5. A reference image named as a frame
 
-Frame inputs and reference inputs never share a node. To steer an opening or ending pose while character references stay bound, reference the checked still and write:
+Frame inputs and reference inputs never share a node: a bound first or last frame excludes every reference image, video and audio, including an `@{...}` written in the prompt. Do not remove references to make room for a frame without the user's agreement. To steer an opening or ending pose while character references stay bound, reference the checked still and write:
 
 - `subject_definitions`: `@{end-still} is the last frame of [Shot 1], showing the hug from behind.`
 - `summary`: task type `keyframe completion`
 - `retention_analysis`: `@{end-still} ([Shot 1] last frame): fully_preserved - pose and framing.`
 - the shot: `the shot ends on @{end-still}`, or `the shot begins from ...`
 
-Spell the pose out only in the shot. This guides the frame without locking it, so inspect the result.
+Spell the pose out only in the shot. The still is an ordinary `reference-image`: it guides the frame without locking it, so never promise a seamless join from it, and inspect the result. Identity and audio references stay bound next to it.
 
 ## 6. Frame lines
 
@@ -123,7 +123,7 @@ Current limits; when the active model schema or Inspector UI gives different num
 | Aspect ratio | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16, adaptive; text-only video needs a concrete ratio, and a frame input sets the ratio itself |
 | Reference limit | 9 images / 3 videos / 3 audio, 12 files in total; videos and audio 2–15 s each and 15 s in total per kind; audio cannot be the only reference |
 | Prompt limit | 7,000 characters on MiniMax's API; another host may reject anything over 4,000. Use 350–500 words only when the host is known to take 7,000 |
-| Parameter surface | No seed or guidance; node parameters do not go into the body |
+| Parameter surface | MiniMax's own API takes no seed or guidance. A self-hosted endpoint, such as one on Colab, may list `seed` in its schema; set it as a node parameter only when the schema has it. Node parameters do not go into the body |
 
 For shots over 15 seconds, multi-segment chaining, handover wiring, and the quality tier, follow skill `long-video-chaining`; a cut, reverse angle, or intended time skip needs no same-camera handover wiring.
 
@@ -161,7 +161,8 @@ Triage and repair order belong to `references/methods/generationAndRevision.md`;
 Check every item yourself before handing off, and fix what fails. In the reply name only the items that still fail or could not be checked, each with its reason; when there are none, add nothing. Keep the check out of the prompt body.
 
 - [ ] The key set matches the inputs, in fixed order with verbatim names, and has no unused `<Video N>` / `<Audio N>` lines
-- [ ] Only `<d>` content and quoted on-screen text use a language other than English
+- [ ] Only `<d>` content, quoted on-screen text and parts the user deliberately keeps use a language other than English
+- [ ] No reference image, video or audio is bound next to a frame input, inline references included
 - [ ] The frame line is present exactly when a frame input is bound, with the right final shot number and duration
 - [ ] The first shot states every person's position, facing, and hands; the last shot ends on a held pose
 - [ ] The touch that makes a pose names who is in front or behind, which way both face, which surfaces touch, and where the arms go

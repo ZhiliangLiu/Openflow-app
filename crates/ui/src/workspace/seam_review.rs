@@ -23,8 +23,9 @@ use crate::design::media::playback::{
 };
 use crate::design::media::video::VideoPlayer;
 use crate::design::{
-    AppDialog, DialogActions, DialogSize, EmptyState, EmptyStateVariant, InlineAlert,
-    SelectTrigger, StatusTone, action_button, action_button_sized, check_menu_item, typography,
+    AppDialog, CheckboxField, DialogActions, DialogSize, EmptyState, EmptyStateVariant,
+    InlineAlert, SelectTrigger, StatusTone, action_button, action_button_sized, check_menu_item,
+    typography,
 };
 use crate::state::AppState;
 
@@ -37,30 +38,232 @@ pub(crate) enum SeamReviewEvent {
     LocateNode(app::NodeKey),
     OpenPromptHelp(app::NodeKey),
     RunVlmCheck { prompt: String },
+    WriteReferencePrompt { prompt: String },
 }
 
-fn vlm_check_prompt(
-    outgoing: (&app::NodeKey, &str),
-    incoming: (&app::NodeKey, &str),
-) -> String {
-    let previous = outgoing.0.id().as_str();
-    let next = incoming.0.id().as_str();
-    let references = [
-        format!("{previous}#last"),
-        format!("{next}#first"),
-        format!("{next}#at=50%"),
-        format!("{next}#last"),
-    ];
+struct SeamCheck<'a> {
+    outgoing: (&'a app::NodeKey, &'a str),
+    incoming: (&'a app::NodeKey, &'a str),
+    incoming_ready: bool,
+    planned_ending: Option<&'a str>,
+    planned_opening: Option<&'a str>,
+}
+
+fn vlm_check_prompt(check: &SeamCheck<'_>) -> String {
+    let previous = check.outgoing.0.id().as_str();
+    let next = check.incoming.0.id().as_str();
+    let references = if check.incoming_ready {
+        vec![
+            format!("{previous}#last"),
+            format!("{next}#first"),
+            format!("{next}#at=50%"),
+            format!("{next}#last"),
+        ]
+    } else {
+        vec![format!("{previous}#at=50%"), format!("{previous}#last")]
+    };
     let mut arguments = serde_json::json!({ "references": references });
-    if let app::SymbolScope::Canvas(canvas) = incoming.0.scope() {
+    if let app::SymbolScope::Canvas(canvas) = check.incoming.0.scope() {
         arguments["canvas"] = serde_json::Value::from(canvas.as_str());
     }
-    t!(
-        "seam_review.vlm_prompt",
-        outgoing = outgoing.1,
-        incoming = incoming.1,
-        arguments = arguments
-    )
+    let planned = |state: Option<&str>| {
+        state.map_or_else(
+            || t!("seam_review.plan_unknown").into_owned(),
+            str::to_owned,
+        )
+    };
+    let ending = planned(check.planned_ending);
+    let opening = planned(check.planned_opening);
+    let rules = t!(
+        "seam_review.vlm_rules",
+        ending = ending,
+        opening = opening,
+        continues = route_label(app::SeamRepairRoute::ContinueFrame),
+        reference = route_label(app::SeamRepairRoute::ReferenceTail),
+        bridge = route_label(app::SeamRepairRoute::BridgeFrame),
+        guide = route_label(app::SeamRepairRoute::GuideFrame)
+    );
+    let questions = if check.incoming_ready {
+        t!(
+            "seam_review.vlm_prompt",
+            outgoing = check.outgoing.1,
+            incoming = check.incoming.1,
+            arguments = arguments
+        )
+    } else {
+        t!(
+            "seam_review.vlm_prompt_upcoming",
+            outgoing = check.outgoing.1,
+            incoming = check.incoming.1,
+            arguments = arguments
+        )
+    };
+    format!("{questions}\n\n{rules}")
+}
+
+fn route_key(route: app::SeamRepairRoute) -> &'static str {
+    match route {
+        app::SeamRepairRoute::ContinueFrame => "continue",
+        app::SeamRepairRoute::ReferenceTail => "reference",
+        app::SeamRepairRoute::BridgeFrame => "bridge",
+        app::SeamRepairRoute::GuideFrame => "guide",
+    }
+}
+
+fn route_label(route: app::SeamRepairRoute) -> String {
+    match route {
+        app::SeamRepairRoute::ContinueFrame => t!("seam_review.repair.continue"),
+        app::SeamRepairRoute::ReferenceTail => t!("seam_review.repair.reference"),
+        app::SeamRepairRoute::BridgeFrame => t!("seam_review.repair.bridge"),
+        app::SeamRepairRoute::GuideFrame => t!("seam_review.repair.guide"),
+    }
+    .into_owned()
+}
+
+fn route_detail(route: app::SeamRepairRoute) -> String {
+    match route {
+        app::SeamRepairRoute::ContinueFrame => t!("seam_review.repair.continue_detail"),
+        app::SeamRepairRoute::ReferenceTail => t!("seam_review.repair.reference_detail"),
+        app::SeamRepairRoute::BridgeFrame => t!("seam_review.repair.bridge_detail"),
+        app::SeamRepairRoute::GuideFrame => t!("seam_review.repair.guide_detail"),
+    }
+    .into_owned()
+}
+
+fn role_label(role: &str) -> String {
+    crate::i18n::input_role_label(role)
+        .unwrap_or_else(|| t!("canvas.semantic.role.attachment").into_owned())
+}
+
+fn input_list(inputs: &[app::SeamInput]) -> String {
+    inputs
+        .iter()
+        .map(|input| {
+            let role = role_label(input.role().as_str());
+            if input.inline() {
+                t!("seam_review.repair.input_inline", role = role, name = input.name())
+            } else {
+                t!("seam_review.repair.input", role = role, name = input.name())
+            }
+            .into_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn block_text(route: app::SeamRepairRoute, block: &app::SeamRepairBlock) -> String {
+    let role = role_label(route.role().as_str());
+    let frame = match route {
+        app::SeamRepairRoute::ContinueFrame | app::SeamRepairRoute::BridgeFrame => true,
+        app::SeamRepairRoute::ReferenceTail | app::SeamRepairRoute::GuideFrame => false,
+    };
+    match block {
+        app::SeamRepairBlock::ClipMissing => t!("seam_review.repair.blocked.clip_missing"),
+        app::SeamRepairBlock::Locked => t!("seam_review.repair.blocked.locked"),
+        app::SeamRepairBlock::AlreadyApplied => t!("seam_review.repair.blocked.applied"),
+        app::SeamRepairBlock::StoryCut => t!("seam_review.repair.blocked.story_cut"),
+        app::SeamRepairBlock::StateConflict => t!("seam_review.repair.blocked.state_conflict"),
+        app::SeamRepairBlock::FramingDiffers { clip, shot } => t!(
+            "seam_review.repair.blocked.framing",
+            clip = crate::format::dimensions(clip.0, clip.1),
+            shot = shot
+        ),
+        app::SeamRepairBlock::Unsupported if frame => {
+            t!("seam_review.repair.blocked.no_frame_input", role = role)
+        }
+        app::SeamRepairBlock::Unsupported => {
+            t!("seam_review.repair.blocked.no_reference_input", role = role)
+        }
+        app::SeamRepairBlock::Excluded(inputs) if frame => t!(
+            "seam_review.repair.blocked.frame_excluded",
+            role = role,
+            inputs = input_list(inputs)
+        ),
+        app::SeamRepairBlock::Excluded(inputs) => t!(
+            "seam_review.repair.blocked.reference_excluded",
+            role = role,
+            inputs = input_list(inputs)
+        ),
+        app::SeamRepairBlock::Full { maximum } => t!(
+            "seam_review.repair.blocked.full",
+            role = role,
+            maximum = crate::format::integer(i64::try_from(*maximum).unwrap_or(i64::MAX))
+        ),
+    }
+    .into_owned()
+}
+
+fn issue_text(issue: &app::ContinuityIssue) -> Option<String> {
+    let text = match issue {
+        app::ContinuityIssue::StateMismatch {
+            outgoing,
+            incoming,
+            ending,
+            opening,
+            ..
+        } => t!(
+            "design.continuity.state_mismatch",
+            outgoing = outgoing,
+            incoming = incoming,
+            ending = ending,
+            opening = opening
+        ),
+        app::ContinuityIssue::VariantChanged {
+            entity_name,
+            outgoing,
+            outgoing_variant,
+            incoming,
+            incoming_variant,
+            ..
+        } => t!(
+            "design.continuity.variant_changed",
+            entity = entity_name,
+            outgoing = outgoing,
+            outgoing_variant = outgoing_variant,
+            incoming = incoming,
+            incoming_variant = incoming_variant
+        ),
+        app::ContinuityIssue::AnchorMissing {
+            entity_name,
+            variant_name,
+            ..
+        } => t!(
+            "design.continuity.anchor_missing",
+            entity = entity_name,
+            variant = variant_name
+        ),
+        _ => return None,
+    };
+    Some(text.into_owned())
+}
+
+fn still_prompt(plan: &app::SeamRepairPlan) -> String {
+    match plan.planned_opening() {
+        Some(opening) => t!("seam_review.repair.still_prompt_planned", opening = opening),
+        None => t!("seam_review.repair.still_prompt"),
+    }
+    .into_owned()
+}
+
+fn reference_prompt(
+    plan: &app::SeamRepairPlan,
+    title: &str,
+    still: Option<&app::NodeKey>,
+) -> String {
+    match still {
+        Some(still) => t!(
+            "seam_review.repair.guide_prompt",
+            title = title,
+            node = plan.incoming().id().as_str(),
+            reference = format!("@{{{}}}", still.id())
+        ),
+        None => t!(
+            "seam_review.repair.tail_prompt",
+            title = title,
+            node = plan.incoming().id().as_str(),
+            reference = format!("@{{{}#last}}", plan.outgoing().id())
+        ),
+    }
     .into_owned()
 }
 
@@ -164,6 +367,24 @@ struct SeamPlayback {
     _observation: Subscription,
 }
 
+enum RepairState {
+    Idle,
+    Loading,
+    Failed(SharedString),
+    Ready(Box<app::SeamRepairPlan>),
+}
+
+struct RepairChoice {
+    route: app::SeamRepairRoute,
+    confirmed: bool,
+}
+
+struct AppliedRepair {
+    plan: app::SeamRepairPlan,
+    route: app::SeamRepairRoute,
+    receipt: app::SeamRepairReceipt,
+}
+
 pub(crate) struct SeamReview {
     app_state: Entity<AppState>,
     node: app::NodeKey,
@@ -178,6 +399,12 @@ pub(crate) struct SeamReview {
     load_task: Option<Task<()>>,
     frame_job: Option<(app::CancellationToken, Task<()>)>,
     playback_task: Option<Task<()>>,
+    repair: RepairState,
+    repair_task: Option<Task<()>>,
+    choice: Option<RepairChoice>,
+    applying: Option<Task<()>>,
+    applied: Option<AppliedRepair>,
+    repair_error: Option<SharedString>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -210,6 +437,12 @@ impl SeamReview {
             load_task: None,
             frame_job: None,
             playback_task: None,
+            repair: RepairState::Idle,
+            repair_task: None,
+            choice: None,
+            applying: None,
+            applied: None,
+            repair_error: None,
             _subscriptions: subscriptions,
         };
         review.load(window, cx);
@@ -224,6 +457,7 @@ impl SeamReview {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.load_task = None;
+        self.repair_task = None;
         self.cancel_frames();
         self.stop_playback(cx);
     }
@@ -248,8 +482,18 @@ impl SeamReview {
                 review.loading = false;
                 match result {
                     Ok(seams) => {
+                        let current = review.seams.get(review.selected);
+                        let index = seams
+                            .iter()
+                            .position(|seam| {
+                                current.is_some_and(|current| {
+                                    current.outgoing().node() == seam.outgoing().node()
+                                        && current.incoming().node() == seam.incoming().node()
+                                })
+                            })
+                            .unwrap_or_default();
                         review.seams = seams;
-                        review.select(0, window, cx);
+                        review.select(index, window, cx);
                     }
                     Err(error) => {
                         review.error =
@@ -283,11 +527,9 @@ impl SeamReview {
             .iter()
             .filter_map(|pane| Some((pane.edge, pane.shot.clip()?.clone())))
             .collect::<Vec<_>>();
-        if clips.is_empty() {
-            return;
-        }
-        let handle = self.app_state.read(cx).handle().clone();
         let cancel = app::CancellationToken::new();
+        self.load_repair(cancel.clone(), window, cx);
+        let handle = self.app_state.read(cx).handle().clone();
         let job_cancel = cancel.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             for (edge, clip) in clips {
@@ -303,6 +545,143 @@ impl SeamReview {
             }
         });
         self.frame_job = Some((cancel, task));
+    }
+
+    fn load_repair(
+        &mut self,
+        cancel: app::CancellationToken,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choice = None;
+        self.repair_error = None;
+        self.repair_task = None;
+        let Some(seam) = self.seams.get(self.selected) else {
+            self.repair = RepairState::Idle;
+            return;
+        };
+        self.repair = RepairState::Loading;
+        let handle = self.app_state.read(cx).handle().clone();
+        let outgoing = seam.outgoing().node().clone();
+        let incoming = seam.incoming().node().clone();
+        self.repair_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = handle.seam_repair_plan(outgoing, incoming, cancel).await;
+            if let Err(error) = this.update_in(cx, |review, _, cx| {
+                review.repair = match result {
+                    Ok(plan) => RepairState::Ready(Box::new(plan)),
+                    Err(error) => {
+                        RepairState::Failed(crate::i18n::localize_error(&error).message.into())
+                    }
+                };
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "seam repair options dropped");
+            }
+        }));
+    }
+
+    fn plan(&self) -> Option<&app::SeamRepairPlan> {
+        match &self.repair {
+            RepairState::Ready(plan) => Some(plan),
+            RepairState::Idle | RepairState::Loading | RepairState::Failed(_) => None,
+        }
+    }
+
+    fn choose(&mut self, route: app::SeamRepairRoute, cx: &mut Context<Self>) {
+        self.applied = None;
+        self.repair_error = None;
+        self.choice = Some(RepairChoice {
+            route,
+            confirmed: route != app::SeamRepairRoute::ContinueFrame,
+        });
+        cx.notify();
+    }
+
+    fn apply_repair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.applying.is_some() {
+            return;
+        }
+        let Some(choice) = self.choice.as_ref().filter(|choice| choice.confirmed) else {
+            return;
+        };
+        let route = choice.route;
+        let (Some(plan), Some(seam)) = (self.plan().cloned(), self.seams.get(self.selected))
+        else {
+            return;
+        };
+        let request = app::SeamRepairRequest::new(plan.clone(), route).with_still(
+            t!(
+                "canvas.semantic.keyframe.first_name",
+                name = seam.incoming().title()
+            ),
+            still_prompt(&plan),
+        );
+        let handle = self.app_state.read(cx).handle().clone();
+        self.repair_error = None;
+        self.applying = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .apply_seam_repair(request, app::CancellationToken::new())
+                .await;
+            if let Err(error) = this.update_in(cx, |review, window, cx| {
+                review.applying = None;
+                match result {
+                    Ok(receipt) => {
+                        review.applied = Some(AppliedRepair {
+                            plan,
+                            route,
+                            receipt,
+                        });
+                        review.load(window, cx);
+                    }
+                    Err(error) => {
+                        review.repair_failed(&error, window, cx);
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "seam repair result dropped");
+            }
+        }));
+        cx.notify();
+    }
+
+    fn repair_failed(
+        &mut self,
+        error: &app::AppError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(self.selected, window, cx);
+        self.repair_error = Some(crate::i18n::localize_error(error).message.into());
+    }
+
+    fn undo_repair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.applying.is_some() {
+            return;
+        }
+        let Some(applied) = &self.applied else {
+            return;
+        };
+        let epoch = applied.plan.epoch().clone();
+        let transaction = applied.receipt.transaction().transaction().clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        self.applying = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = handle.undo_project_transaction(epoch, transaction).await;
+            if let Err(error) = this.update_in(cx, |review, window, cx| {
+                review.applying = None;
+                match result {
+                    Ok(_) => {
+                        review.applied = None;
+                        review.load(window, cx);
+                    }
+                    Err(error) => review.repair_failed(&error, window, cx),
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "seam repair undo dropped");
+            }
+        }));
+        cx.notify();
     }
 
     fn apply_frame(
@@ -537,6 +916,7 @@ impl SeamReview {
                                     move |_, window, cx| {
                                         if let Some(review) = review.upgrade() {
                                             review.update(cx, |review, cx| {
+                                                review.applied = None;
                                                 review.select(index, window, cx);
                                             });
                                         }
@@ -705,21 +1085,26 @@ impl SeamReview {
                 t!("seam_review.play_needs_frame")
             });
         }
-        let mut check = action_button("seam-review-vlm-check", !missing, cx)
+        let can_check = seam.outgoing().clip().is_some();
+        let mut check = action_button("seam-review-vlm-check", can_check, cx)
             .ghost()
             .label(t!("seam_review.vlm_check"))
             .on_click(cx.listener(|review, _, _, cx| {
                 if let Some(seam) = review.seams.get(review.selected) {
                     let (outgoing, incoming) = (seam.outgoing(), seam.incoming());
+                    let plan = review.plan();
                     cx.emit(SeamReviewEvent::RunVlmCheck {
-                        prompt: vlm_check_prompt(
-                            (outgoing.node(), outgoing.title()),
-                            (incoming.node(), incoming.title()),
-                        ),
+                        prompt: vlm_check_prompt(&SeamCheck {
+                            outgoing: (outgoing.node(), outgoing.title()),
+                            incoming: (incoming.node(), incoming.title()),
+                            incoming_ready: incoming.clip().is_some(),
+                            planned_ending: plan.and_then(|plan| plan.planned_ending()),
+                            planned_opening: plan.and_then(|plan| plan.planned_opening()),
+                        }),
                     });
                 }
             }));
-        if missing {
+        if !can_check {
             check = check.tooltip(t!("seam_review.vlm_check_needs_results"));
         }
         let incoming = seam.incoming().node().clone();
@@ -755,6 +1140,362 @@ impl SeamReview {
                     })),
             )
             .into_any_element()
+    }
+
+    fn render_applied(&self, applied: &AppliedRepair, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let still = applied.receipt.still().cloned();
+        let detail = match applied.route {
+            app::SeamRepairRoute::ContinueFrame => t!("seam_review.repair.applied.continue"),
+            app::SeamRepairRoute::ReferenceTail => t!("seam_review.repair.applied.reference"),
+            app::SeamRepairRoute::BridgeFrame => t!("seam_review.repair.applied.bridge"),
+            app::SeamRepairRoute::GuideFrame => t!("seam_review.repair.applied.guide"),
+        };
+        let mut alert = InlineAlert::new(
+            "seam-review-repair-applied",
+            t!("seam_review.repair.applied.title"),
+        )
+        .tone(StatusTone::Success)
+        .detail(detail);
+        if applied.receipt.transaction().recorded_in_history() {
+            alert = alert.action(
+                action_button_sized(
+                    "seam-review-repair-undo",
+                    self.applying.is_none(),
+                    ControlSize::Small,
+                    cx,
+                )
+                .label(t!("seam_review.repair.undo"))
+                .on_click(cx.listener(|review, _, window, cx| review.undo_repair(window, cx))),
+            );
+        }
+        let writes_prompt = match applied.route {
+            app::SeamRepairRoute::ReferenceTail | app::SeamRepairRoute::GuideFrame => true,
+            app::SeamRepairRoute::ContinueFrame | app::SeamRepairRoute::BridgeFrame => false,
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(alert)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(theme.style.space.control_gap)
+                    .children(still.map(|still| {
+                        action_button_sized(
+                            "seam-review-locate-still",
+                            true,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .icon(Icon::new(concept(Concept::Focus)))
+                        .label(t!("seam_review.repair.locate_still"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SeamReviewEvent::LocateNode(still.clone()));
+                        }))
+                    }))
+                    .when(writes_prompt, |actions| {
+                        actions.child(
+                            action_button_sized(
+                                "seam-review-reference-prompt",
+                                true,
+                                ControlSize::Small,
+                                cx,
+                            )
+                            .label(t!("seam_review.repair.write_prompt"))
+                            .on_click(cx.listener(|review, _, _, cx| {
+                                let Some(applied) = &review.applied else {
+                                    return;
+                                };
+                                let title = review
+                                    .seams
+                                    .iter()
+                                    .map(app::VideoSeam::incoming)
+                                    .find(|shot| shot.node() == applied.plan.incoming())
+                                    .map_or_else(
+                                        || applied.plan.incoming().id().as_str(),
+                                        app::SeamShot::title,
+                                    );
+                                cx.emit(SeamReviewEvent::WriteReferencePrompt {
+                                    prompt: reference_prompt(
+                                        &applied.plan,
+                                        title,
+                                        applied.receipt.still(),
+                                    ),
+                                });
+                            })),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_option(
+        &self,
+        option: &app::SeamRepairOption,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let route = option.route();
+        let blocked = option.blocked().map(|block| block_text(route, block));
+        let chosen = self
+            .choice
+            .as_ref()
+            .is_some_and(|choice| choice.route == route);
+        let enabled = blocked.is_none() && self.applying.is_none();
+        let mut choose = action_button_sized(
+            SharedString::from(format!("seam-review-repair-{}", route_key(route))),
+            enabled,
+            ControlSize::Small,
+            cx,
+        )
+        .label(t!("seam_review.repair.choose"))
+        .accessibility_label(route_label(route))
+        .on_click(cx.listener(move |review, _, _, cx| review.choose(route, cx)));
+        if let Some(reason) = &blocked {
+            choose = choose.tooltip(reason.clone());
+        }
+        let caption = |text: String, color: Hsla, cx: &App| {
+            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                .text_color(color)
+                .child(SharedString::from(text))
+        };
+        let heading = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap(theme.style.space.section_gap)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        typography(div(), TypographyRole::Body, theme.style.default_size, cx)
+                            .child(SharedString::from(route_label(route))),
+                    )
+                    .child(caption(
+                        route_detail(route),
+                        theme.colors.text.secondary,
+                        cx,
+                    ))
+                    .children(blocked.map(|reason| {
+                        caption(
+                            t!("seam_review.repair.unavailable", reason = reason).into_owned(),
+                            theme.colors.text.muted,
+                            cx,
+                        )
+                    })),
+            )
+            .when(!chosen, |row| row.child(choose));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(heading)
+            .when(chosen, |row| row.child(self.render_confirmation(option, cx)))
+            .into_any_element()
+    }
+
+    fn render_confirmation(
+        &self,
+        option: &app::SeamRepairOption,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let route = option.route();
+        let role = role_label(route.role().as_str());
+        let adds = if route.creates_still() {
+            t!("seam_review.repair.adds_still", role = role)
+        } else {
+            t!("seam_review.repair.adds_tail", role = role)
+        };
+        let mut lines = vec![adds.into_owned()];
+        if !option.replaces().is_empty() {
+            lines.push(
+                t!(
+                    "seam_review.repair.replaces",
+                    inputs = input_list(option.replaces())
+                )
+                .into_owned(),
+            );
+        }
+        if let Some(plan) = self.plan().filter(|_| route.creates_still()) {
+            if plan.looks().is_empty() {
+                lines.push(t!("seam_review.repair.no_looks").into_owned());
+            }
+            if !plan.missing_looks().is_empty() {
+                lines.push(
+                    t!(
+                        "seam_review.repair.missing_looks",
+                        names = plan.missing_looks().join(" · ")
+                    )
+                    .into_owned(),
+                );
+            }
+        }
+        lines.push(t!("seam_review.repair.nothing_generated").into_owned());
+        let confirmed = self.choice.as_ref().is_some_and(|choice| choice.confirmed);
+        let applying = self.applying.is_some();
+        let mut apply = action_button_sized(
+            "seam-review-repair-apply",
+            confirmed && !applying,
+            ControlSize::Small,
+            cx,
+        )
+        .primary()
+        .label(if applying {
+            t!("seam_review.repair.applying")
+        } else {
+            t!("seam_review.repair.apply")
+        })
+        .on_click(cx.listener(|review, _, window, cx| review.apply_repair(window, cx)));
+        if !confirmed {
+            apply = apply.tooltip(t!("seam_review.repair.confirm_first"));
+        }
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .children(lines.into_iter().map(|line| {
+                typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(SharedString::from(line))
+            }))
+            .when(route == app::SeamRepairRoute::ContinueFrame, |body| {
+                body.child(
+                    CheckboxField::new("seam-review-repair-confirm", confirmed)
+                        .label(t!("seam_review.repair.continue_confirm"))
+                        .with_size(ControlSize::Small)
+                        .on_change(cx.listener(|review, checked: &bool, _, cx| {
+                            if let Some(choice) = &mut review.choice {
+                                choice.confirmed = *checked;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(theme.style.space.control_gap)
+                    .child(apply)
+                    .child(
+                        action_button_sized(
+                            "seam-review-repair-cancel",
+                            !applying,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .ghost()
+                        .label(t!("seam_review.repair.cancel"))
+                        .on_click(cx.listener(|review, _, _, cx| {
+                            review.choice = None;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_repair(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let body = v_flex()
+            .id("seam-review-repair")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::PanelTitle,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .child(SharedString::from(t!("seam_review.repair.title").into_owned())),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(
+                                t!("seam_review.repair.detail").into_owned(),
+                            )),
+                    ),
+            )
+            .children(
+                self.applied
+                    .as_ref()
+                    .map(|applied| self.render_applied(applied, cx)),
+            )
+            .children(self.repair_error.clone().map(|error| {
+                InlineAlert::new(
+                    "seam-review-repair-error",
+                    t!("seam_review.repair.failed"),
+                )
+                .tone(StatusTone::Danger)
+                .detail(error)
+            }));
+        match &self.repair {
+            RepairState::Idle | RepairState::Loading => body
+                .child(
+                    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(
+                            t!("seam_review.repair.loading").into_owned(),
+                        )),
+                )
+                .into_any_element(),
+            RepairState::Failed(error) => body
+                .child(
+                    InlineAlert::new(
+                        "seam-review-repair-unavailable",
+                        t!("seam_review.repair.load_failed"),
+                    )
+                    .tone(StatusTone::Danger)
+                    .detail(error.clone())
+                    .action(
+                        action_button_sized(
+                            "seam-review-repair-retry",
+                            true,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .label(t!("seam_review.retry"))
+                        .on_click(cx.listener(|review, _, window, cx| {
+                            review.select(review.selected, window, cx);
+                        })),
+                    ),
+                )
+                .into_any_element(),
+            RepairState::Ready(plan) => {
+                let issues = plan.issues().iter().filter_map(issue_text).collect::<Vec<_>>();
+                body.when(!issues.is_empty(), |body| {
+                    body.child(
+                        InlineAlert::new(
+                            "seam-review-continuity",
+                            t!("seam_review.repair.issues"),
+                        )
+                        .tone(StatusTone::Warning)
+                        .detail(issues.join("\n")),
+                    )
+                })
+                .children(
+                    plan.options()
+                        .iter()
+                        .map(|option| self.render_option(option, cx)),
+                )
+                .into_any_element()
+            }
+        }
     }
 }
 
@@ -823,6 +1564,7 @@ impl Render for SeamReview {
             .map(|pane| self.render_caption(pane, cx))
             .collect::<Vec<_>>();
         let actions = self.render_actions(seam, cx);
+        let repair = self.render_repair(cx);
         body.child(header)
             .child(media)
             .when(self.playback_error, |body| {
@@ -843,6 +1585,7 @@ impl Render for SeamReview {
                     .children(captions),
             )
             .child(actions)
+            .child(repair)
     }
 }
 
@@ -872,37 +1615,82 @@ mod tests {
     use app::SeamEdge;
     use app::playback::PlaybackStatus;
 
-    use super::{PlaybackStage, PlaybackStep, playback_step, vlm_check_prompt};
+    use super::{
+        PlaybackStage, PlaybackStep, SeamCheck, block_text, playback_step, vlm_check_prompt,
+    };
     use crate::i18n::{LocalePreference, scope_locale};
+
+    fn node(id: &str) -> app::NodeKey {
+        app::NodeKey::new(
+            app::SymbolScope::Canvas(app::SymbolId::parse("ep01").expect("canvas")),
+            app::SymbolId::parse(id).expect("node"),
+        )
+    }
 
     #[test]
     fn vlm_check_names_the_seam_frames_and_stays_read_only() {
-        let canvas = app::SymbolId::parse("ep01").expect("canvas");
-        let node = |id: &str| {
-            app::NodeKey::new(
-                app::SymbolScope::Canvas(canvas.clone()),
-                app::SymbolId::parse(id).expect("node"),
-            )
-        };
         for (locale, read_only) in [
             (LocalePreference::En, "do not edit files"),
             (LocalePreference::ZhCn, "不要修改文件"),
         ] {
             let _locale = scope_locale(locale, None);
-            let prompt = vlm_check_prompt((&node("shot01"), "Rain"), (&node("shot02"), "Door"));
-            for expected in [
-                r##"["shot01#last","shot02#first","shot02#at=50%","shot02#last"]"##,
-                r#""canvas":"ep01""#,
-                "Rain",
-                "Door",
-                "visual-review",
-                "crop",
-                "Uncertain",
-                read_only,
+            for (incoming_ready, references) in [
+                (
+                    true,
+                    r##"["shot01#last","shot02#first","shot02#at=50%","shot02#last"]"##,
+                ),
+                (false, r##"["shot01#at=50%","shot01#last"]"##),
             ] {
-                assert!(prompt.contains(expected), "{expected} missing in {prompt}");
+                let prompt = vlm_check_prompt(&SeamCheck {
+                    outgoing: (&node("shot01"), "Rain"),
+                    incoming: (&node("shot02"), "Door"),
+                    incoming_ready,
+                    planned_ending: Some("Lin holds the cup"),
+                    planned_opening: None,
+                });
+                for expected in [
+                    references,
+                    r#""canvas":"ep01""#,
+                    "Rain",
+                    "Door",
+                    "visual-review",
+                    "crop",
+                    "Uncertain",
+                    "continuity_state_at",
+                    "Lin holds the cup",
+                    read_only,
+                ] {
+                    assert!(prompt.contains(expected), "{expected} missing in {prompt}");
+                }
+                assert!(!prompt.contains("%{"));
             }
-            assert!(!prompt.contains("%{"));
+        }
+    }
+
+    #[test]
+    fn every_blocked_repair_explains_itself_in_both_languages() {
+        for locale in [LocalePreference::En, LocalePreference::ZhCn] {
+            let _locale = scope_locale(locale, None);
+            for route in app::SeamRepairRoute::ALL {
+                for block in [
+                    app::SeamRepairBlock::ClipMissing,
+                    app::SeamRepairBlock::Locked,
+                    app::SeamRepairBlock::AlreadyApplied,
+                    app::SeamRepairBlock::StoryCut,
+                    app::SeamRepairBlock::StateConflict,
+                    app::SeamRepairBlock::FramingDiffers {
+                        clip: (720, 1280),
+                        shot: "16:9".to_owned(),
+                    },
+                    app::SeamRepairBlock::Unsupported,
+                    app::SeamRepairBlock::Excluded(Vec::new()),
+                    app::SeamRepairBlock::Full { maximum: 9 },
+                ] {
+                    let text = block_text(route, &block);
+                    assert!(!text.contains("%{"), "{text}");
+                    assert!(!text.starts_with("seam_review."), "{text}");
+                }
+            }
         }
     }
 

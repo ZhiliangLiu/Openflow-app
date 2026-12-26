@@ -26,6 +26,12 @@ error.app.invalid_project_location:
 error.app.node_locked:
   en: 'This node is locked. Unlock it before adopting a result.'
   zh-CN: '该节点已锁定。请先解锁再采纳结果。'
+error.app.seam_repair_stale:
+  en: 'The shots changed while you were deciding. Check the repair options again.'
+  zh-CN: '在你选择期间镜头已有变化，请重新查看修复选项。'
+error.app.seam_repair_blocked:
+  en: 'This repair is not available for these shots. Choose another option.'
+  zh-CN: '这两个镜头不能使用该修复方式，请选择其他选项。'
 error.app.invalid_utf8:
   en: 'The file is not valid UTF-8 text.'
   zh-CN: '该文件不是有效的 UTF-8 文本。'

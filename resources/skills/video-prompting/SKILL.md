@@ -50,13 +50,21 @@ Read the format file that matches the node's model before writing (load `workflo
 | Gemini Omni | `references/methods/formatRules/geminiOmni.md` |
 | Any other or plugin model | `references/methods/formatRules/generic.md` |
 
-Each node follows its own model's format, so one film may mix them. A new prompt uses the full format even when the neighboring prompts are shorter or in another language: take people, place and state from them, not their style. Write in the language the format file sets (English for MiniMax H3 and Gemini Omni), otherwise in the project content language; spoken lines and on-screen text keep their original language, and a small edit keeps the language the prompt already has.
+Each node follows its own model's format, so one film may mix them. A new prompt uses the full format even when the neighboring prompts are shorter or in another language: take the state from their actual frames, not their style. Take each person's, prop's and place's look from the image or English anchor of the variant this shot references, never from a neighbor's wording; when both are missing, say so instead of using another variant.
+
+**Language**, first match wins:
+
+1. The language the user asks for, or has deliberately kept in this prompt.
+2. The language the format file sets (English for MiniMax H3 and Gemini Omni).
+3. The project content language.
+
+Dialogue, lyrics and on-screen text always keep their original language. A small edit changes only the words it is about and leaves every other part in the language it has. Do not translate a whole prompt as a side effect: when its language differs from the format file, mention it once and let the user choose. An English anchor that is missing for a model that needs one is still reported, whatever the prompt's language.
 
 ## Writing a prompt for a dependent shot
 
 Camera, lighting, blocking, performance and motion belong to `shot-craft`; prompt syntax is the last step.
 
-1. **Recover the story.** Read the storyboard row with its opening and ending state, the neighboring beats, and the last relevant appearance of each character and prop even when nonadjacent (`getCanvas` for same-canvas nodes, `semantic_query` for script, storyboard, entity and node IDs, `read` for files). Use `continuity` while drafting when lasting states, flashbacks or approved changes affect the shot.
+1. **Recover the story.** Read the storyboard row with its opening and ending state, the neighboring beats, and the last relevant appearance of each character and prop even when nonadjacent (`getCanvas` for same-canvas nodes, `semantic_query` for script, storyboard, entity and node IDs, `read` for files). Use `continuity` while drafting when lasting states, flashbacks or approved changes affect the shot; it also says how to query the continuity ledger by story time.
 2. **Look at the actual frames.** View the relevant adopted clips and the adopted opening still with `view_reference`, as `visual-review` describes; never claim inspection from text or metadata. Match contacts and grip, direction and velocity, camera framing and axis, gaze, and the ending the next shot assumes.
 3. **Reconcile intent with footage.** Write from what was actually filmed when it is valid. When it differs from the storyboard, let the user choose between matching it and an approved repair; an identity drift, extra prop or plot mistake never becomes canon by itself (`continuity`).
 4. **Write a sealed prompt.** Restate state, action, contacts, camera, light and sound in full, except what a bound frame already shows; "continue from the previous clip" and "same as above" mean nothing to a model that sees one prompt.

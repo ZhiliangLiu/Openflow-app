@@ -2585,7 +2585,8 @@ impl WorkspaceShell {
                             inspector.open_prompt_help(address, window, cx);
                         });
                     }
-                    SeamReviewEvent::RunVlmCheck { prompt } => {
+                    SeamReviewEvent::RunVlmCheck { prompt }
+                    | SeamReviewEvent::WriteReferencePrompt { prompt } => {
                         workspace.send_prompt_to_assistant(prompt.clone(), cx);
                     }
                 }

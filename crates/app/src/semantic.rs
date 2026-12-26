@@ -5470,7 +5470,7 @@ fn row_node<'a>(
     }
 }
 
-fn derive_continuity(
+pub(crate) fn derive_continuity(
     snapshot: &SemanticSnapshot,
     shot_rows: &[&project_model::SymbolRow],
 ) -> ContinuityView {
