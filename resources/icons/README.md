@@ -13,7 +13,7 @@ At window creation and whenever the macOS system appearance changes, the app map
 
 ## Bundle icon
 
-`scripts/build-app.sh` builds the whole bundle in `dist/.Openflow.app.staging` on the same filesystem, copying `openflow.icns` to `Contents/Resources/openflow.icns` and setting `CFBundleIconFile` to `openflow`. Only after the bundle is complete and signed does it replace `dist/Openflow.app`, touch the bundle and, when available, run `lsregister -f` on it so Finder refreshes the icon instead of keeping a placeholder cached from a half-built bundle. The script ships only the `.icns`; a dark bundle icon for Finder and Launchpad is not supported yet ([issue](../../issues/ui-macos-dark-bundle-icon.md)).
+`scripts/build-app.sh` makes a release build by default (`--debug` for a debug build) and assembles the whole bundle in `dist/.Openflow.app.staging` on the same filesystem, copying `openflow.icns` to `Contents/Resources/openflow.icns` and setting `CFBundleIconFile` to `openflow`. Only after the bundle is complete and signed does it replace `dist/Openflow.app`, touch the bundle and, when available, run `lsregister -f` on it so Finder refreshes the icon instead of keeping a placeholder cached from a half-built bundle. The script ships only the `.icns`; a dark bundle icon for Finder and Launchpad is not supported yet ([issue](../../issues/ui-macos-dark-bundle-icon.md)).
 
 Regenerate the icns from that iconset on macOS with:
 

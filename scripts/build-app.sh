@@ -6,14 +6,14 @@ if [ ! -f crates/ui/Cargo.toml ]; then
     exit 1
 fi
 
-profile=debug
-if [ "$#" -eq 0 ]; then
-    cargo build -p ui --bin openflow
-elif [ "$#" -eq 1 ] && [ "$1" = "--release" ]; then
-    profile=release
+profile=release
+if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--release" ]; }; then
     cargo build -p ui --bin openflow --release
+elif [ "$#" -eq 1 ] && [ "$1" = "--debug" ]; then
+    profile=debug
+    cargo build -p ui --bin openflow
 else
-    echo "usage: scripts/build-app.sh [--release]" >&2
+    echo "usage: scripts/build-app.sh [--debug|--release]" >&2
     exit 2
 fi
 
