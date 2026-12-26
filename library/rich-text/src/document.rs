@@ -64,6 +64,7 @@ pub(crate) struct SourceDocument {
     pub(crate) blocks: Vec<Block>,
     pub(crate) trailing: String,
     pub(crate) line_ending: LineEnding,
+    pub(crate) plain: bool,
     block_index: HashMap<BlockId, usize>,
 }
 
@@ -1357,6 +1358,7 @@ impl SourceDocument {
             blocks,
             trailing,
             line_ending,
+            plain: false,
             block_index: HashMap::new(),
         };
         document.reindex();

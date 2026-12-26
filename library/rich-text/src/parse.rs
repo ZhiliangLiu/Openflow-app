@@ -18,12 +18,98 @@ use crate::table;
 type Definitions = HashMap<String, (String, Option<String>)>;
 
 pub(crate) fn parse_document(source: &str) -> Result<SourceDocument, EditError> {
-    let started = Instant::now();
-    let options = ParseOptions {
-        constructs: Constructs {
+    parse_document_with(
+        source,
+        Constructs {
             frontmatter: true,
             ..Constructs::gfm()
         },
+    )
+}
+
+pub(crate) fn parse_plain_document(source: &str) -> Result<SourceDocument, EditError> {
+    let started = Instant::now();
+    let line_ending = if source.contains("\r\n") {
+        LineEnding::CrLf
+    } else {
+        LineEnding::Lf
+    };
+    let mut blocks = Vec::new();
+    let mut previous_end = 0usize;
+    let mut paragraph_start = None;
+    let mut paragraph_end = 0usize;
+    let mut line_start = 0usize;
+    while line_start < source.len() {
+        let line_end = source[line_start..]
+            .find('\n')
+            .map_or(source.len(), |index| line_start + index + 1);
+        let content = source
+            .get(line_start..line_end)
+            .ok_or_else(|| refuse("parse_failed"))?
+            .trim_end_matches(['\n', '\r']);
+        let content_end = line_start + content.len();
+        if content.trim_matches([' ', '\t']).is_empty() {
+            if let Some(start) = paragraph_start.take() {
+                push_plain_paragraph(
+                    source,
+                    start,
+                    paragraph_end,
+                    &mut previous_end,
+                    &mut blocks,
+                )?;
+            }
+        } else {
+            paragraph_start.get_or_insert(line_start);
+            paragraph_end = content_end;
+        }
+        line_start = line_end;
+    }
+    if let Some(start) = paragraph_start {
+        push_plain_paragraph(source, start, paragraph_end, &mut previous_end, &mut blocks)?;
+    }
+    let trailing = source
+        .get(previous_end..)
+        .ok_or_else(|| refuse("parse_failed"))?
+        .to_string();
+    let mut document = SourceDocument::new(source.to_string(), blocks, trailing, line_ending);
+    document.plain = true;
+    tracing::debug!(
+        blocks = document.blocks.len(),
+        bytes = source.len(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "plain text parsed"
+    );
+    Ok(document)
+}
+
+fn push_plain_paragraph(
+    source: &str,
+    start: usize,
+    end: usize,
+    previous_end: &mut usize,
+    blocks: &mut Vec<Block>,
+) -> Result<(), EditError> {
+    let gap = source
+        .get(*previous_end..start)
+        .ok_or_else(|| refuse("overlapping_blocks"))?;
+    let raw = source
+        .get(start..end)
+        .ok_or_else(|| refuse("overlapping_blocks"))?;
+    let text = raw.replace("\r\n", "\n");
+    let content = BlockContent::Paragraph(Leaf::plain(&text));
+    blocks.push(Block::from_parsed(
+        Arc::new(content),
+        Arc::from(gap),
+        Some(start..end),
+    ));
+    *previous_end = end;
+    Ok(())
+}
+
+fn parse_document_with(source: &str, constructs: Constructs) -> Result<SourceDocument, EditError> {
+    let started = Instant::now();
+    let options = ParseOptions {
+        constructs,
         ..ParseOptions::gfm()
     };
     let root = match markdown::to_mdast(source, &options) {
@@ -94,7 +180,14 @@ pub(crate) fn parse_document(source: &str) -> Result<SourceDocument, EditError> 
 }
 
 pub(crate) fn parse_fragment(text: &str) -> Result<Vec<BlockContent>, EditError> {
-    let document = parse_document(text)?;
+    fragment_blocks(parse_document(text)?)
+}
+
+pub(crate) fn parse_plain_fragment(text: &str) -> Result<Vec<BlockContent>, EditError> {
+    fragment_blocks(parse_plain_document(text)?)
+}
+
+fn fragment_blocks(document: SourceDocument) -> Result<Vec<BlockContent>, EditError> {
     Ok(document
         .blocks
         .into_iter()

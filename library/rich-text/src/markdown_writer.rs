@@ -95,8 +95,31 @@ pub(crate) fn write_block(
     })
 }
 
+pub(crate) fn write_plain_block(
+    content: &BlockContent,
+    line_ending: LineEnding,
+) -> Result<String, EditError> {
+    let BlockContent::Paragraph(leaf) = content else {
+        return Err(EditError::UnsupportedStructure);
+    };
+    if !leaf.marks.is_empty() || !leaf.atoms.is_empty() || leaf.align.is_some() {
+        return Err(EditError::UnsupportedStructure);
+    }
+    let text = leaf.text.clone();
+    Ok(match line_ending {
+        LineEnding::Lf => text,
+        LineEnding::CrLf => text.replace('\n', "\r\n"),
+    })
+}
+
 pub(crate) fn serialize(document: &SourceDocument) -> Result<String, EditError> {
-    document.reassemble(|content| write_block(content, document.line_ending))
+    document.reassemble(|content| {
+        if document.plain {
+            write_plain_block(content, document.line_ending)
+        } else {
+            write_block(content, document.line_ending)
+        }
+    })
 }
 
 fn write_content(content: &BlockContent) -> String {

@@ -44,7 +44,7 @@ use crate::editing::{
     selection_ranges, word_selection,
 };
 use crate::markdown_writer::needs_html;
-use crate::parse::parse_document;
+use crate::parse::{parse_document, parse_plain_document};
 use crate::search::{SearchMatch, SearchQuery};
 use crate::session::{EditSession, SessionChange, Splice};
 use crate::table;
@@ -311,8 +311,29 @@ impl RichTextSession {
         references: ReferenceCatalog,
         project_id: Option<String>,
     ) -> Result<RichTextSession, EditError> {
+        Self::prepare_with(source, references, project_id, false)
+    }
+
+    pub(crate) fn prepare_plain(
+        source: &str,
+        references: ReferenceCatalog,
+        project_id: Option<String>,
+    ) -> Result<RichTextSession, EditError> {
+        Self::prepare_with(source, references, project_id, true)
+    }
+
+    fn prepare_with(
+        source: &str,
+        references: ReferenceCatalog,
+        project_id: Option<String>,
+        plain: bool,
+    ) -> Result<RichTextSession, EditError> {
         let started = Instant::now();
-        let document = parse_document(source)?;
+        let document = if plain {
+            parse_plain_document(source)?
+        } else {
+            parse_document(source)?
+        };
         let block_count = document.blocks.len();
         if document.has_legacy_table() {
             tracing::debug!(reason = "legacy_table", "rich text open refused");
@@ -338,6 +359,15 @@ impl RichTextEditor {
         cx: &mut App,
     ) -> Result<Entity<Self>, EditError> {
         let session = RichTextSession::prepare(source, ReferenceCatalog::default(), None)?;
+        Ok(Self::open_session(session, window, cx))
+    }
+
+    pub fn open_plain(
+        source: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, EditError> {
+        let session = RichTextSession::prepare_plain(source, ReferenceCatalog::default(), None)?;
         Ok(Self::open_session(session, window, cx))
     }
 
@@ -561,7 +591,11 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), EditError> {
-        let document = parse_document(source)?;
+        let document = if self.session.document().plain {
+            parse_plain_document(source)?
+        } else {
+            parse_document(source)?
+        };
         if document.has_legacy_table() {
             return Err(EditError::UnsupportedStructure);
         }
@@ -1292,6 +1326,9 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), EditError> {
+        if self.session.document().plain && plain_rejects(&command) {
+            return Err(EditError::InvalidEdit);
+        }
         match command {
             EditorCommand::Undo => {
                 let change = self.session.undo()?;
@@ -2137,7 +2174,12 @@ impl RichTextEditor {
             },
             EditorCommand::InsertText(text) => EditOperation::InsertText(text),
             EditorCommand::InsertMarkdown(text) => {
-                EditOperation::InsertFragment(crate::parse::parse_fragment(&text)?)
+                let fragment = if self.session.document().plain {
+                    crate::parse::parse_plain_fragment(&text)?
+                } else {
+                    crate::parse::parse_fragment(&text)?
+                };
+                EditOperation::InsertFragment(fragment)
             }
             EditorCommand::InsertImage { source, alt } => {
                 EditOperation::InsertFragment(vec![BlockContent::Paragraph(Leaf {
@@ -2371,7 +2413,7 @@ impl RichTextEditor {
                     cx.emit(EditorEvent::ReferenceActivated(source));
                     return true;
                 }
-                let operation = if shift || secondary {
+                let operation = if shift || secondary || self.session.document().plain {
                     EditOperation::InsertHardBreak
                 } else {
                     EditOperation::SplitBlock
@@ -5004,6 +5046,21 @@ fn render_task_item(
     row.child(children).into_any_element()
 }
 
+fn plain_rejects(command: &EditorCommand) -> bool {
+    matches!(
+        command,
+        EditorCommand::ToggleMark(_)
+            | EditorCommand::SetBlockType(_)
+            | EditorCommand::ToggleQuote
+            | EditorCommand::ToggleList(_)
+            | EditorCommand::SetAlignment(_)
+            | EditorCommand::ToggleTask
+            | EditorCommand::InsertImage { .. }
+            | EditorCommand::InsertTable { .. }
+            | EditorCommand::Table(_)
+    )
+}
+
 fn mark_of(mark: InlineMark) -> Mark {
     match mark {
         InlineMark::Bold => Mark::Bold,
@@ -5093,6 +5150,30 @@ mod tests {
     use super::*;
 
     const COMPLEX: &str = include_str!("../tests/fixtures/complex-html-table.md");
+
+    #[test]
+    fn plain_documents_reject_rich_formatting_commands() {
+        assert!(plain_rejects(&EditorCommand::ToggleMark(InlineMark::Bold)));
+        assert!(plain_rejects(&EditorCommand::SetBlockType(
+            BlockStyle::Heading(1)
+        )));
+        assert!(plain_rejects(&EditorCommand::ToggleQuote));
+        assert!(plain_rejects(&EditorCommand::ToggleList(ListStyle::Bullet)));
+        assert!(plain_rejects(&EditorCommand::SetAlignment(None)));
+        assert!(plain_rejects(&EditorCommand::ToggleTask));
+        assert!(plain_rejects(&EditorCommand::InsertImage {
+            source: "image.png".to_string(),
+            alt: String::new(),
+        }));
+        assert!(plain_rejects(&EditorCommand::InsertTable {
+            rows: 1,
+            columns: 1,
+        }));
+        assert!(!plain_rejects(&EditorCommand::InsertText("x".to_string())));
+        assert!(!plain_rejects(&EditorCommand::InsertMarkdown(
+            "x".to_string()
+        )));
+    }
 
     #[test]
     fn rectangular_table_selection_decorates_only_rectangle() {

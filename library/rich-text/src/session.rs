@@ -17,7 +17,7 @@ use crate::document::{
 use crate::editing::{
     self, BlockSplice, Direction, EditOperation, Granularity, Transaction, move_position,
 };
-use crate::markdown_writer::{serialize, write_block};
+use crate::markdown_writer::{serialize, write_block, write_plain_block};
 use crate::search::{self, PreparedSearchQuery, SearchMatch, SearchQuery};
 
 const MAX_PROJECTION_CACHE_ENTRIES: usize = 2048;
@@ -130,12 +130,17 @@ impl EditSession {
             .map(Selection::caret)
             .ok_or(EditError::InvalidEdit)?;
         let line_ending = document.line_ending;
+        let plain = document.plain;
         for block in &mut document.blocks {
             if !block.is_pristine()
                 && !block.is_empty_paragraph()
                 && block.serialized_cache.is_none()
             {
-                let written = write_block(&block.content, line_ending)?;
+                let written = if plain {
+                    write_plain_block(&block.content, line_ending)?
+                } else {
+                    write_block(&block.content, line_ending)?
+                };
                 block.set_serialized_cache(written);
             }
         }
@@ -957,6 +962,9 @@ impl EditSession {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
+        if self.document.plain && plain_rejects_operation(&operation) {
+            return Err(EditError::InvalidEdit);
+        }
         let committed = if self.composition.is_some() {
             self.commit_composition(None)?
         } else {
@@ -1057,6 +1065,9 @@ impl EditSession {
     ) -> Result<SessionChange, EditError> {
         if self.read_only {
             return Err(EditError::ReadOnly);
+        }
+        if self.document.plain && plain_rejects_transaction(&transaction) {
+            return Err(EditError::InvalidEdit);
         }
         let discarded = self
             .composition
@@ -1361,6 +1372,9 @@ impl EditSession {
         mut transaction: Transaction,
         coalesce: bool,
     ) -> Result<SessionChange, EditError> {
+        if self.document.plain && plain_rejects_transaction(&transaction) {
+            return Err(EditError::InvalidEdit);
+        }
         if is_noop(&transaction) {
             if transaction.selection_after == self.selection {
                 return Ok(SessionChange::Unchanged);
@@ -1372,9 +1386,12 @@ impl EditSession {
             preserve_heading_anchors(&mut transaction)?;
         }
         let line_ending = self.document.line_ending;
-        if let Err(error) =
-            populate_transaction_caches(&mut transaction, &self.document.original, line_ending)
-        {
+        if let Err(error) = populate_transaction_caches(
+            &mut transaction,
+            &self.document.original,
+            line_ending,
+            self.document.plain,
+        ) {
             tracing::warn!(
                 error.code = "rich_text.serialize_failed",
                 "rich text edit rolled back"
@@ -1542,10 +1559,42 @@ fn atomic_replace_range(projection: &LeafProjection, range: &Range<usize>) -> Ra
     start..end
 }
 
+fn plain_rejects_operation(operation: &EditOperation) -> bool {
+    matches!(
+        operation,
+        EditOperation::ToggleMark(_)
+            | EditOperation::SetBlockType(_)
+            | EditOperation::ToggleQuote
+            | EditOperation::ToggleList(_)
+            | EditOperation::SetAlign(_)
+            | EditOperation::ToggleTask { .. }
+    )
+}
+
+fn plain_rejects_transaction(transaction: &Transaction) -> bool {
+    transaction
+        .inserted
+        .iter()
+        .chain(
+            transaction
+                .extra_splices
+                .iter()
+                .flat_map(|splice| splice.inserted.iter()),
+        )
+        .any(|block| {
+            !matches!(
+                block.content(),
+                BlockContent::Paragraph(leaf)
+                    if leaf.marks.is_empty() && leaf.atoms.is_empty() && leaf.align.is_none()
+            )
+        })
+}
+
 fn populate_block_cache(
     block: &mut Block,
     original: &str,
     line_ending: crate::document::LineEnding,
+    plain: bool,
 ) -> Result<(), EditError> {
     if block.is_empty_paragraph() {
         return Ok(());
@@ -1556,7 +1605,11 @@ fn populate_block_cache(
         return Ok(());
     }
     if block.serialized_cache.is_none() {
-        let written = write_block(&block.content, line_ending)?;
+        let written = if plain {
+            write_plain_block(&block.content, line_ending)?
+        } else {
+            write_block(&block.content, line_ending)?
+        };
         block.set_serialized_cache(written);
     }
     Ok(())
@@ -1566,13 +1619,14 @@ fn populate_transaction_caches(
     transaction: &mut Transaction,
     original: &str,
     line_ending: crate::document::LineEnding,
+    plain: bool,
 ) -> Result<(), EditError> {
     for block in &mut transaction.inserted {
-        populate_block_cache(block, original, line_ending)?;
+        populate_block_cache(block, original, line_ending, plain)?;
     }
     for extra in &mut transaction.extra_splices {
         for block in &mut extra.inserted {
-            populate_block_cache(block, original, line_ending)?;
+            populate_block_cache(block, original, line_ending, plain)?;
         }
     }
     Ok(())
@@ -1655,7 +1709,11 @@ fn document_equals_original(document: &SourceDocument) -> Result<bool, EditError
             }
             cursor += slice.len();
         } else {
-            let written = write_block(&block.content, document.line_ending)?;
+            let written = if document.plain {
+                write_plain_block(&block.content, document.line_ending)?
+            } else {
+                write_block(&block.content, document.line_ending)?
+            };
             let slice = written.as_bytes();
             if original.get(cursor..cursor + slice.len()) != Some(slice) {
                 return Ok(false);
@@ -2437,5 +2495,77 @@ beta
             .plan_replace(&query, &[], "replacement")
             .expect("empty source matches return ok");
         assert!(planned.is_none());
+    }
+
+    #[test]
+    fn plain_session_edits_prompt_tags_and_serializes_them_verbatim() {
+        let mut session = EditSession::new(
+            crate::parse::parse_plain_document(
+                "说，<d>[Chinese] 你好。</d> 继续。\n\n<Subject 1> 走来。",
+            )
+            .expect("document parses"),
+        )
+        .expect("session opens");
+        session
+            .edit(EditOperation::InsertText("好".to_string()))
+            .expect("edit succeeds");
+        assert_eq!(
+            session.serialized(),
+            "好说，<d>[Chinese] 你好。</d> 继续。\n\n<Subject 1> 走来。"
+        );
+    }
+
+    #[test]
+    fn plain_session_preserves_line_indentation_and_trailing_spaces() {
+        let source = "first\n  indented  \nsecond\n";
+        let mut session = EditSession::new(
+            crate::parse::parse_plain_document(source).expect("document parses"),
+        )
+        .expect("session opens");
+        session
+            .edit(EditOperation::InsertText("x".to_string()))
+            .expect("edit succeeds");
+        assert_eq!(session.serialized(), format!("x{source}"));
+    }
+
+    #[test]
+    fn plain_session_rejects_formatting_operations() {
+        let mut session = EditSession::new(
+            crate::parse::parse_plain_document("prompt").expect("document parses"),
+        )
+        .expect("session opens");
+        assert_eq!(
+            session
+                .edit(EditOperation::ToggleMark(Mark::Bold))
+                .expect_err("bold rejected"),
+            EditError::InvalidEdit
+        );
+        assert_eq!(
+            session
+                .edit(EditOperation::SetBlockType(BlockType::Heading(1)))
+                .expect_err("heading rejected"),
+            EditError::InvalidEdit
+        );
+        assert_eq!(
+            session
+                .edit(EditOperation::SetAlign(Some(Align::Center)))
+                .expect_err("alignment rejected"),
+            EditError::InvalidEdit
+        );
+        let marked = BlockContent::Paragraph(Leaf {
+            text: "x".to_string(),
+            marks: vec![MarkSpan {
+                range: 0..1,
+                mark: Mark::Bold,
+            }],
+            ..Leaf::default()
+        });
+        assert_eq!(
+            session
+                .edit(EditOperation::InsertFragment(vec![marked]))
+                .expect_err("marked fragment rejected"),
+            EditError::InvalidEdit
+        );
+        assert_eq!(session.serialized(), "prompt");
     }
 }
