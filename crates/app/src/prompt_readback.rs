@@ -489,6 +489,7 @@ impl AppHandle {
                     TextEvent::TextDelta { text, .. } => reply.push_str(&text),
                     TextEvent::Finished { reason } => {
                         return match reason {
+                            FinishReason::Stop => Ok(reply),
                             FinishReason::Length => Err(app_error(truncated_code)),
                             FinishReason::ContentFilter | FinishReason::ToolCalls => {
                                 Err(app_error(invalid_code))
@@ -499,7 +500,7 @@ impl AppHandle {
                     _ => {}
                 }
             }
-            Ok::<String, AppError>(reply)
+            Err::<String, AppError>(app_error(invalid_code))
         };
         let result = tokio::select! {
             biased;
@@ -777,6 +778,8 @@ fn find_mismatches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "test-support")]
+    use crate::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
 
     const REPLY: &str = r#"{"join":null,"opening":"她坐着","action":"她抬头","ending":"unknown","contact":" ","speaker":"红衣女子","dialogue":[{"speaker":"红衣女子","line":"别走"}],"onScreenText":["EXIT"]}"#;
 
@@ -787,6 +790,52 @@ mod tests {
         storyboard_clip_rows(&markdown, &SymbolId::parse("shot").expect("node"))
             .pop()
             .expect("storyboard row")
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn a_text_reply_needs_an_explicit_and_complete_finish() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let scripted = Arc::new(ScriptedTextProvider::new());
+        harness.install_text_provider(scripted.clone());
+        for (reason, expected) in [
+            (Some(FinishReason::Stop), Ok("Rain.")),
+            (Some(FinishReason::Length), Err("app.truncated")),
+            (Some(FinishReason::ContentFilter), Err("app.invalid")),
+            (Some(FinishReason::ToolCalls), Err("app.invalid")),
+            (None, Err("app.invalid")),
+        ] {
+            let label = format!("{reason:?}");
+            let mut events = vec![TextEvent::TextDelta {
+                block_id: "text".to_owned(),
+                text: "Rain.".to_owned(),
+            }];
+            events.extend(reason.map(|reason| TextEvent::Finished { reason }));
+            scripted.push_step(ScriptedTextStep::events(events));
+            let reply = harness
+                .handle()
+                .stream_text_reply(
+                    ModelSelection::new(
+                        "local-test",
+                        providers::Protocol::OpenAiCompletions,
+                        "test-model",
+                        128_000,
+                        4_096,
+                    ),
+                    TextRequest::new("test-model", Vec::new()),
+                    "app.invalid",
+                    "app.truncated",
+                    &CancellationToken::new(),
+                )
+                .await
+                .map_err(|error| error.code().as_str().to_owned());
+            assert_eq!(
+                reply,
+                expected.map(str::to_owned).map_err(str::to_owned),
+                "{label}"
+            );
+        }
+        harness.shutdown().await.expect("shutdown");
     }
 
     #[test]
