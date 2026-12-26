@@ -267,7 +267,7 @@ Plugins can add skills to this tab. Plugin skills appear like other skills and a
 
 When the Assistant writes generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. A video prompt states where each person stands, which way they face and what touches what in the first second, and the pose held in the last second, so the next shot can open from it.
 
-A recurring person's, prop's or place's look comes from the image of its Library variant, or from the variant's [English visual anchor](03-semantic-library-and-entities.md), and not from a neighboring prompt. The Assistant tells you when both are missing. When a neighboring clip shows something the storyboard does not plan, it names the conflict and does not carry it on.
+A recurring person's, prop's or place's look comes from the image of its Library variant, or from the variant's [English visual anchor](03-semantic-library-and-entities.md#english-visual-anchor), and not from a neighboring prompt. The Assistant tells you when both are missing. When a neighboring clip shows something the storyboard does not plan, it names the conflict and does not carry it on.
 
 When a story time is recorded for a shot, the Assistant can look up injuries, held items and other states from any earlier scene in the continuity ledger. It does not guess story time from shot numbers, reports missing states as unknown, and adds ledger entries only after you confirm them. After a change it lists the affected shots it knows of and reruns none of them.
 
@@ -280,7 +280,7 @@ The Assistant writes each video prompt in the format of the node's model:
 | Gemini Omni | Plain English with time spans. Omni cuts between shots by default, so a one-take says `In a single continuous shot, no scene cuts.` Prompts with spoken lines ask for no subtitles, because Omni may draw them into the picture. Google has not evaluated Chinese dialogue, so listen to the result |
 | Any other model, including plugin models | A generic format: plain sentences from the opening to the held ending, within the limits the model declares. The Assistant tells you that the model has no format of its own and suggests trying one clip first |
 
-You can keep a prompt in your own language: say so, and the Assistant leaves it that way and mentions once that the model is documented for English. A small edit changes only the words you asked about. Dialogue, lyrics, and on-screen text are never translated.
+You can keep a prompt in your own language: say so, and the Assistant leaves it that way and mentions once that the model is documented for English. A small edit changes only the words you asked about. Dialogue, lyrics, and on-screen text are never translated. For an English-only video model, also turn on [`Keep my wording in its original language`](03-semantic-library-and-entities.md#prompt-rules-of-the-selected-video-model): while it is off, `AI help` cannot offer a prompt in another language and asks you to choose.
 
 When a node has a first frame, the prompt does not describe the people and the place in the picture again; it covers the motion, camera, sound, ending, and anything that newly enters. With a first and a last frame it describes the path between them. The Assistant checks each prompt itself and mentions only what failed or could not be checked.
 

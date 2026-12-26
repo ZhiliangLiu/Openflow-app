@@ -1387,11 +1387,18 @@ async fn prompt_help_injects_the_format_rules_of_the_node_model() {
     prepare_project(&handle, &temp).await;
     for (id, model) in [
         ("minimax", "MiniMax-H3"),
-        ("omni", "gemini-omni-1.2-flash"),
         ("other", "video-preview"),
     ] {
         write_video_node(&handle, id, "studio", model).await;
     }
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("canvases/main/nodes/omni.xml").expect("node path"),
+            "<video-gen id=\"omni\" name=\"omni\">\n  <params provider=\"studio\" model=\"gemini-omni-1.2-flash\" />\n  <prompt keep-language-for=\"studio/gemini-omni-1.2-flash\">Rain.</prompt>\n</video-gen>\n",
+            None,
+        )
+        .await
+        .expect("write kept node");
     handle
         .refresh_semantic_snapshot()
         .await
@@ -1420,6 +1427,8 @@ async fn prompt_help_injects_the_format_rules_of_the_node_model() {
     assert_eq!(reference, "references/methods/formatRules/generic.md");
     assert_eq!(format_rules(&requests[3]), None);
     assert!(request_text(&requests[0]).contains("do not call read_skill to read that file again"));
+    assert!(request_text(&requests[0]).contains("keeps_prompt_language=\"false\""));
+    assert!(request_text(&requests[1]).contains("keeps_prompt_language=\"true\""));
     app.shutdown().await.expect("shutdown");
 }
 

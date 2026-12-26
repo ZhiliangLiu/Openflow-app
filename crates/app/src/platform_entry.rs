@@ -1353,7 +1353,7 @@ pub struct SemanticModelSchema {
 }
 
 impl SemanticModelSchema {
-    fn from_provider(schema: &ModelParameterSchema) -> Self {
+    pub(crate) fn from_provider(schema: &ModelParameterSchema) -> Self {
         Self {
             provider: schema.provider_id.clone(),
             model: schema.model.clone(),

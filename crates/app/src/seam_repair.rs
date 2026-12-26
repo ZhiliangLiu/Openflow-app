@@ -527,7 +527,9 @@ impl AppHandle {
         let limits = RoleLimits::new(schema.as_ref());
         let bound = bound_media(core, scope, &video);
         let references = keyframe_references(core, scope, &video);
-        let continuity = derive_continuity(&snapshot, &[outgoing_row, incoming_row]);
+        let media = self.media_snapshot().await.ok();
+        let continuity =
+            derive_continuity(&snapshot, &[outgoing_row, incoming_row], media.as_deref());
         let mut issues = continuity
             .issues()
             .iter()
@@ -707,6 +709,10 @@ impl AppHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use providers::{
+        MediaType, ModelParameterSchema, PromptLanguage, PromptPolicy, ReferenceExpansion,
+        ServerRewrite, VideoPromptFormat,
+    };
 
     fn limits(maximum: u16) -> RoleLimits {
         RoleLimits {
@@ -779,6 +785,23 @@ mod tests {
                 assert_eq!(blocked(|state| state.state_conflict = true, route), None);
             }
         }
+    }
+
+    #[test]
+    fn a_declared_policy_decides_frame_exclusions_under_any_model_name() {
+        let excludes_audio = |model: &str, format: VideoPromptFormat| {
+            let schema = ModelParameterSchema::new("studio", model, "", MediaType::Video)
+                .with_prompt_policy(PromptPolicy::new(
+                    format,
+                    PromptLanguage::English,
+                    ReferenceExpansion::EnglishAnchor,
+                    ServerRewrite::None,
+                ));
+            let exclusive = exclusive_roles(&SemanticModelSchema::from_provider(&schema));
+            excluded_roles(InputRole::FirstFrame, &exclusive).contains(&InputRole::AudioReference)
+        };
+        assert!(excludes_audio("night-shift", VideoPromptFormat::MinimaxH3));
+        assert!(!excludes_audio("minimax-h3", VideoPromptFormat::Generic));
     }
 
     #[test]

@@ -2480,6 +2480,9 @@ pub(crate) async fn build_turn_context(
     let node_key = project_model::NodeKey::new(row.scope().clone(), node.clone());
     let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
     let schema_details = render_schema_details(schema.as_ref());
+    let keeps_prompt_language = row
+        .generation_prompt_metadata()
+        .keeps_language_for(&provider, &model);
     let family = schema
         .as_ref()
         .map(|schema| schema.family().to_owned())
@@ -2894,7 +2897,7 @@ pub(crate) async fn build_turn_context(
     }
     let mut node_section = String::new();
     node_section.push_str(&format!(
-        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
+        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" keeps_prompt_language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
         escape_attr(&node_id),
         node_canvas_attr,
         escape_attr(&row_name),
@@ -2907,6 +2910,7 @@ pub(crate) async fn build_turn_context(
         escape_attr(&resolution),
         fps,
         escape_attr(&language),
+        keeps_prompt_language,
         row_locked,
         schema_available
     ));

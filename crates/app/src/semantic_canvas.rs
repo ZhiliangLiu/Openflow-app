@@ -3600,8 +3600,10 @@ pub(crate) fn frames_exclude_all_media() -> ExclusiveRolePair {
 
 pub(crate) fn exclusive_roles(schema: &SemanticModelSchema) -> Vec<ExclusiveRolePair> {
     let mut groups = schema.exclusive_role_groups().to_vec();
-    let format = VideoPromptFormat::for_model(schema.family(), schema.model(), schema.provider());
-    if format == VideoPromptFormat::MinimaxH3 && !schema.declares_exclusive_roles() {
+    let is_minimax_h3 = schema
+        .prompt_policy()
+        .is_some_and(|effective| effective.policy.format == VideoPromptFormat::MinimaxH3);
+    if is_minimax_h3 && !schema.declares_exclusive_roles() {
         groups.push(frames_exclude_all_media());
     }
     groups
