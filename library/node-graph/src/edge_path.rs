@@ -1066,7 +1066,7 @@ fn bezier_samples(points: &[Point]) -> Vec<Point> {
     samples
 }
 
-fn cubic_point(start: Point, control_a: Point, control_b: Point, end: Point, t: f32) -> Point {
+pub(crate) fn cubic_point(start: Point, control_a: Point, control_b: Point, end: Point, t: f32) -> Point {
     let inverse = 1.0 - t;
     let inverse_squared = inverse * inverse;
     let t_squared = t * t;

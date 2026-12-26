@@ -2161,6 +2161,16 @@ fn draw_software_segment(
         if (last - first) * direction < 0 {
             last = first;
         }
+    } else {
+        let [center, next, ..] = recent;
+        let turned = if is_flat {
+            center.0 != next.0
+        } else {
+            center.1 != next.1
+        };
+        if turned {
+            first -= direction;
+        }
     }
     let slope = if run == 0.0 { 0.0 } else { rise / run };
     for step in 0..=(last - first) * direction {
@@ -3540,6 +3550,46 @@ mod tests {
                 assert!((center - x).abs() < 0.8, "row {y}: {center} instead of {x}");
             }
         }
+    }
+
+    #[test]
+    fn software_curve_has_no_gap_at_any_offset() {
+        let mut weakest = [f32::INFINITY; 2];
+        for case in 0..64 {
+            let shift = |step: usize| (step % 4) as f32 * 0.25;
+            let mut curve = STEEP_CURVE.map(|(x, y)| (x + shift(case), y * 0.9 + shift(case / 4)));
+            if case / 16 % 2 == 1 {
+                curve.reverse();
+            }
+            let mut edges = joined_translucent_pieces(curve, (1 + case / 32) as f32);
+            for edge in &mut edges {
+                edge.color[3] = 1.0;
+            }
+            let image = render_software_canvas(&WgpuCanvasFrameInput {
+                width: 320,
+                height: 320,
+                scene_key: 1,
+                uniforms: joined_pieces_uniforms(320.0),
+                edges: &edges,
+                cards: &[],
+                circles: &[],
+            })
+            .expect("software image");
+            let bytes = image.as_bytes(0).expect("frame bytes");
+            let light = |x: usize, y: usize| f32::from(bytes[(y * 320 + x) * 4]) / 255.0;
+            let [start, control_a, control_b, end] =
+                curve.map(|(x, y)| crate::contracts::Point::new(x, y));
+            for step in 5..=995 {
+                let t = step as f32 / 1000.0;
+                let at = crate::edge_path::cubic_point(start, control_a, control_b, end, t);
+                let (x, y) = (at.x as usize, at.y as usize);
+                let (right, below) = (at.x.fract(), at.y.fract());
+                let seen = (light(x, y) * (1.0 - right) + light(x + 1, y) * right) * (1.0 - below)
+                    + (light(x, y + 1) * (1.0 - right) + light(x + 1, y + 1) * right) * below;
+                weakest[case / 32] = weakest[case / 32].min(seen);
+            }
+        }
+        assert!(weakest[0] > 0.4 && weakest[1] > 0.7, "{weakest:?}");
     }
 
     #[test]
