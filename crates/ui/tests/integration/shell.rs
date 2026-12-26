@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use app::test_support::TestAppHarness;
@@ -8,7 +9,7 @@ use app::{
 };
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{AppContext as _, ElementId, Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use theme::{ThemePreference, ThemeRegistry};
 
@@ -841,7 +842,23 @@ fn error_toast_copies_the_full_report(cx: &mut TestAppContext) {
     window.run_until_parked();
     window.update(|window, cx| {
         window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedChild(
+                    Arc::new(ElementId::NamedInteger("toast".into(), 0)),
+                    "toast-copy".into(),
+                ))
+                .is_none()
+        );
         window.click(format!("error-toast-copy-{key}"), cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedChild(
+                    Arc::new(ElementId::NamedInteger("toast".into(), 0)),
+                    "toast-copy".into(),
+                ))
+                .is_none()
+        );
     });
     assert_eq!(
         window.read_from_clipboard().and_then(|item| item.text()),

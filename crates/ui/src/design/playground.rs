@@ -890,6 +890,7 @@ struct PlaygroundProps {
     toast_tone: ToastToneKind,
     toast_autohide: bool,
     toast_action: bool,
+    toast_custom_copy: bool,
     dialog_variant: DialogVariant,
     dialog_size: DialogSize,
     dialog_primary_disabled: bool,
@@ -1030,6 +1031,7 @@ impl Default for PlaygroundProps {
             toast_tone: ToastToneKind::Success,
             toast_autohide: true,
             toast_action: true,
+            toast_custom_copy: false,
             dialog_variant: DialogVariant::Form,
             dialog_size: DialogSize::Medium,
             dialog_primary_disabled: true,
@@ -3464,6 +3466,7 @@ impl ComponentGalleryView {
                 let tone = p.toast_tone;
                 let autohide = p.toast_autohide;
                 let with_action = p.toast_action;
+                let custom_copy = p.toast_custom_copy;
                 let toast_view = cx.entity().downgrade();
                 action_button("demo-toast-trigger", true, cx)
                     .primary()
@@ -3478,6 +3481,13 @@ impl ComponentGalleryView {
                             ToastToneKind::Error => Toast::error("Failed to reach model provider."),
                         }
                         .autohide(autohide);
+                        if tone == ToastToneKind::Error && custom_copy {
+                            toast = toast
+                                .copy_text(
+                                    "Failed to reach model provider.\nproviders.unreachable\nERR-DEMO-01",
+                                )
+                                .copy_button_id("demo-toast-copy");
+                        }
                         if with_action {
                             let undo_view = toast_view.clone();
                             toast = toast.action("Undo", move |_, cx| {
@@ -5068,6 +5078,15 @@ impl ComponentGalleryView {
                     cx,
                     |p, v| {
                         p.toast_action = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Custom copy report",
+                    "prop-toast-custom-copy",
+                    p.toast_custom_copy,
+                    cx,
+                    |p, v| {
+                        p.toast_custom_copy = v;
                     },
                 ),
             ],
