@@ -59,10 +59,10 @@ SIX_KEYS = ["subject_definitions", "summary", "retention_analysis", "detailed_de
 FRAME_LINE = re.compile(r"(For|How the reference pictures align with) the target video.*\n\n")
 CLOCK = re.compile(r"\d+(?:\.\d+)?\s?(?:seconds|秒)|(?<!\] )\b[Aa]t \d\d:\d\d\.\d+")
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
-QUOTED = re.compile(r'<d>.*?</d>|“[^”]*”|「[^」]*」|『[^』\n]*』|"[^"\n]*"', re.S)
-SIGN_CUES = (
-    "read", "reads", "reading", "sign", "text", "caption", "title", "titled", "label", "labeled", "written",
-    "写着", "写有", "印着", "标着", "刻着", "字样", "灯牌", "招牌", "牌子", "标语", "字幕", "标题", "文字",
+QUOTED = re.compile(r'<d>.*?</d>|“[^”]*”|「[^」]*」|『[^』\n]*』|(?<!\d)"[^"\n]*"', re.S)
+SIGN_CUES = re.compile(
+    r"(?:(?<![a-z])(?:reads?|reading|sign|text|caption|(?:sub)?title|titled|label|labeled|(?:hand)?written)"
+    r"|写着|写有|印着|标着|刻着|字样|灯牌|招牌|牌子|标语|字幕|标题|文字)[ :：,，]*$"
 )
 ENGLISH_FORMATS = ("minimax-h3", "gemini-omni")
 NATIVE_MARKER = re.compile(
@@ -279,7 +279,7 @@ def measure(case: dict, project: Path) -> str:
 
 def speaks_cjk(prompt: str) -> bool:
     return any(
-        CJK.search(quote.group()) and not prompt[: quote.start()].lower().rstrip(" :：,，").endswith(SIGN_CUES)
+        CJK.search(quote.group()) and not SIGN_CUES.search(prompt[: quote.start()].lower())
         for quote in QUOTED.finditer(prompt)
     )
 
@@ -375,6 +375,7 @@ def check_measurements() -> None:
     assert "NO NATIVE PROSE" in measure_prompt("She waves.", "generic", set(), expect_english=False)
     assert "NO NATIVE PROSE" not in measure_prompt("She waves.", "generic", set())
     assert "NON-QUOTED CJK 3" in measure_prompt('A 6" pipe.\n她挥手。\nHe says, "Stay."', "generic", set(), expect_english=True)
+    assert "NON-QUOTED CJK" not in measure_prompt('A 6" pipe under a sign reading "营业中".', "generic", set(), expect_english=True)
     assert "NON-QUOTED CJK" not in measure_prompt("A sign reading 『营业中』.", "generic", set(), expect_english=True)
     assert "NON-QUOTED CJK 1" in measure_prompt("\uf900 waves.", "generic", set(), expect_english=True)
     frame = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
@@ -387,6 +388,7 @@ def check_measurements() -> None:
     assert "GUARD" not in measure_prompt(spoken + " No subtitles, no on-screen text.", "gemini-omni", set())
     assert "GUARD" not in measure_prompt('He says, "Stay." A sign reading "营业中".', "gemini-omni", set())
     assert "NO SUBTITLES GUARD" in measure_prompt("他说：『别走了。』", "gemini-omni", set())
+    assert "NO SUBTITLES GUARD" in measure_prompt('She holds out the bread: "吃吧。"', "gemini-omni", set())
     for sign in ('写着"营业中"', "写着：“营业中”", "写着，“候车室”", "印着『营业中』", '的灯牌："营业中"', '. Reads "营业中"', ', labeled "营业中"'):
         assert "GUARD" not in measure_prompt(f"牌子上{sign}。门开着。", "gemini-omni", set())
 
