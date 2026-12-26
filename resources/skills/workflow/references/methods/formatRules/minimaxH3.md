@@ -2,9 +2,11 @@
 
 H3 reads the prompt as one timeline and generates picture and audio together. Settle the shot first with skill `video-prompting`.
 
-**Write every key in English, whatever the project language,** unless the user deliberately chose another language for this prompt; then keep the key names, tags and fixed sentences in English and say that H3 is documented for English descriptions. MiniMax's hosted service can turn free text into the structured English H3 expects; a self-hosted or third-party H3 has no auto-rewrite. Only dialogue and lyrics inside `<d>` and text visible in the picture keep their original language. Copy key names, tags, camera words, and fixed sentences exactly.
+**Fixed syntax in English, prose in the language skill `video-prompting` chooses.** Fixed in every language, copied exactly: key names, `N/A`, frame lines (section 6), `[Shot 2] At 00:03.500, the camera cuts to`, `<Subject N>`, `<Picture N>`, `(S1)`, `<d>[Chinese] ...</d>`, style words, and the camera names, task types and retention words of section 4. Dialogue and lyrics inside `<d>` and visible text in quotation marks keep their original wording. H3 reads English and a self-hosted H3 has no rewrite of its own, so non-English prose relies on Openflow's send-time translation. The examples here are in English; Chinese prose looks like this:
 
-**References and hand-typed tags.** Write every bound image, video, or audio reference as `@{...}`; Openflow compiles it to `<Picture N>` / `<Video N>` / `<Audio N>`. For a person use `@{<id>#image}`, because a bare reference pastes the Library description in the Library's language. Type only `<Subject N>`, the dialogue tags, and the `<Picture N>` of a frame input (section 6) yourself; a frame input has no inline reference, and an extra `@{...}` would bind another image. In a node XML file escape `<` as `&lt;`; `propose_prompt` takes the plain characters.
+`[Shot 1] Live-action，阴天自然光，正面中景，镜头 Static Shot。<Subject 1>，穿灰色羊毛大衣的女人，坐在画面左侧，双手捧着纸杯。<Subject 1> (S1) 用疲惫的低声说，<d>[Chinese] 末班车走了。</d> 她合上嘴唇，保持这个姿势直到视频结束。`
+
+**References and hand-typed tags.** Write every bound image, video, or audio reference as `@{...}`; Openflow compiles it to `<Picture N>` / `<Video N>` / `<Audio N>`. For a person use `@{<id>#image}`, because a bare reference also pastes the Library text. Type only `<Subject N>`, the dialogue tags, and the `<Picture N>` of a frame input (section 6) yourself; a frame input has no inline reference, and an extra `@{...}` would bind another image. In a node XML file escape `<` as `&lt;`; `propose_prompt` takes the plain characters.
 
 ## 1. Keys
 
@@ -44,9 +46,9 @@ non_diegetic_music:
 N/A
 ```
 
-- The description carries composition, positions, light, action, camera, and sound, each fact once, in about 280 English words, which keeps the prompt near 3,500 characters. If longer, cut repeated appearance, background, and light, never the opening, the touch, or the ending.
+- The description carries composition, positions, light, action, camera, and sound, each fact once, in about 280 English words or 450 Chinese characters, which keeps the prompt sent to H3 near 3,500 characters. If longer, cut repeated appearance, background, and light, never the opening, the touch, or the ending.
 - The first shot opens with the style word of the approved art style (`Live-action`, `2D-animated`, `3D CG`) and the opening pose. The last shot closes on a pose held "through the end of the video", because H3 otherwise keeps people moving.
-- Name a person by the tag plus one English anchor phrase (hair, outfit, build), the same words in every shot, never a character name outside `<d>`.
+- Name a person by the tag plus one anchor phrase (hair, outfit, build), the same words in every shot, never a character name outside `<d>`.
 - Write literal visual language only (skill `video-prompting`). Quoted dialogue and H3's own style words (`Cinematic`, `Live-action`, `2D-animated`, `3D CG`, `claymation`, `watercolor`, `vintage film`) are exempt.
 - `overall_soundscape` is `N/A` only for a completely silent video. Neither sound key repeats dialogue.
 - There is no negative prompt. Write what is visible; a short negation goes at the end of the description, only for what a positive sentence cannot exclude.
@@ -161,7 +163,7 @@ Triage and repair order belong to `references/methods/generationAndRevision.md`;
 Check every item yourself before handing off, and fix what fails. In the reply name only the items that still fail or could not be checked, each with its reason; when there are none, add nothing. Keep the check out of the prompt body.
 
 - [ ] The key set matches the inputs, in fixed order with verbatim names, and has no unused `<Video N>` / `<Audio N>` lines
-- [ ] Only `<d>` content, quoted on-screen text and parts the user deliberately keeps use a language other than English
+- [ ] Fixed syntax is verbatim English, the prose keeps to one language, and `<d>` content and quoted on-screen text have their original wording
 - [ ] No reference image, video or audio is bound next to a frame input, inline references included
 - [ ] The frame line is present exactly when a frame input is bound, with the right final shot number and duration
 - [ ] The first shot states every person's position, facing, and hands; the last shot ends on a held pose

@@ -15,7 +15,7 @@ Write or minimally edit the prompt of one generation node. The node kind, provid
 
 - In prompt-help, call `propose_prompt` once per turn with the complete proposed prompt and a one-sentence summary; it validates and returns a proposal. In ordinary chat prompt-only requests, return text without calling `propose_prompt` (available only in prompt-help) or mutating anything; other node edits keep their own flow, and questions are answered conversationally.
 - In prompt-help and prompt-only work, use read-only context and visual lookup; never write files, call mutation tools, generate or auto-adopt. Only the user's Accept writes the prompt; only the user adopts a result; the model proposes.
-- Write in the project content language, the node's `language` parameter when set, or the language a video format file sets; keep `@{...}` addresses and reference text in the prompt's language.
+- Write in the project content language, the node's `language` parameter when set, or, for a video node, the language `video-prompting` chooses; keep `@{...}` addresses and reference text in the prompt's language.
 - Inspect attached or named references: reuse a visible unambiguous image (`image_id` in prompt-help); else call read-only `view_reference` with unbraced semantic addresses for the selected variant, media or frame, including missing `image_id` or `lookup="view_reference"`.
 - Viewing never binds slots, generates or authorizes retries; a filename or description never proves what an image shows. Never claim inspection from names/metadata/unviewed candidates; re-inspect only if changed/ambiguous; check selectors/variants before requesting a missing picture.
 
