@@ -1734,10 +1734,10 @@ fn blend_pixel_clipped(
         return;
     }
     let inv = 1.0 - alpha;
-    dst[0] = (f32::from(color[0]) * alpha + f32::from(dst[0]) * inv).round() as u8;
-    dst[1] = (f32::from(color[1]) * alpha + f32::from(dst[1]) * inv).round() as u8;
-    dst[2] = (f32::from(color[2]) * alpha + f32::from(dst[2]) * inv).round() as u8;
-    dst[3] = (255.0 * alpha + f32::from(dst[3]) * inv).min(255.0).round() as u8;
+    dst[0] = (f32::from(color[0]) * alpha + f32::from(dst[0]) * inv + 0.5) as u8;
+    dst[1] = (f32::from(color[1]) * alpha + f32::from(dst[1]) * inv + 0.5) as u8;
+    dst[2] = (f32::from(color[2]) * alpha + f32::from(dst[2]) * inv + 0.5) as u8;
+    dst[3] = (255.0 * alpha + f32::from(dst[3]) * inv + 0.5) as u8;
 }
 
 fn composite_over_bgra(top: [u8; 4], bottom: [u8; 4]) -> [u8; 4] {
