@@ -9,7 +9,7 @@ use providers::{
     PromptSlotSyntax, TextEvent, TextRequest,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use types::{CancellationToken, ErrorCode};
 
 use crate::adapters::model_stream::AppModelStream;
@@ -650,10 +650,10 @@ impl AppHandle {
     }
 }
 
-fn ui_setting<'a>(snapshot: &'a Value, key: &str) -> Option<&'a Value> {
+fn ui_setting<'a>(snapshot: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     snapshot
         .get("settings")
-        .filter(|settings| settings.is_object())
+        .and_then(Value::as_object)
         .unwrap_or(snapshot)
         .get("ui")?
         .get(key)
