@@ -36,6 +36,7 @@ impl MediaPreviewMode {
 }
 
 const PREFERENCES_FLUSH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+const PROMPT_TRANSLATION_SAVE_ATTEMPTS: u32 = 3;
 const AGENT_THINKING_LEVEL_CAPACITY: usize = 64;
 
 pub const AGENT_DEFAULT_MODEL_KEY: &str = "default";
@@ -332,6 +333,17 @@ impl UiPreferences {
                         error.id = %error.id(),
                         "settings unavailable for ui preferences"
                     );
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |preferences, cx| {
+                            if preferences.refresh_generation == generation
+                                && preferences.revision.is_none()
+                                && preferences.abandon_prompt_translation()
+                            {
+                                crate::state::ErrorCenter::report("state.preferences", error, cx);
+                                cx.notify();
+                            }
+                        });
+                    }
                     return;
                 }
             };
@@ -994,9 +1006,19 @@ impl UiPreferences {
 
     pub fn prompt_translation_saving(&self) -> bool {
         let path = prompt_translation_path();
-        self.pending.contains_key(&path)
-            || self.in_flight.contains_key(&path)
-            || self.prompt_translation != self.stored_prompt_translation
+        self.pending.contains_key(&path) || self.in_flight.contains_key(&path)
+    }
+
+    fn show_stored_prompt_translation_unless_saving(&mut self) {
+        if !self.prompt_translation_saving() {
+            self.prompt_translation = self.stored_prompt_translation.clone();
+        }
+    }
+
+    fn abandon_prompt_translation(&mut self) -> bool {
+        let abandoned = self.pending.remove(&prompt_translation_path()).is_some();
+        self.show_stored_prompt_translation_unless_saving();
+        abandoned
     }
 
     pub fn set_prompt_translation(
@@ -1291,6 +1313,7 @@ impl UiPreferences {
                                 preferences.flush_retries = 0;
                                 preferences.flushing = false;
                                 preferences.in_flight.clear();
+                                preferences.show_stored_prompt_translation_unless_saving();
                                 if !preferences.pending.is_empty() {
                                     preferences.flush(cx);
                                 }
@@ -1308,6 +1331,8 @@ impl UiPreferences {
                             if let Some(this) = this.upgrade() {
                                 this.update(cx, |preferences, cx| {
                                     preferences.revision = Some(revision.clone());
+                                    preferences.stored_prompt_translation =
+                                        stored_prompt_translation(&settings);
                                     cx.notify();
                                 });
                             }
@@ -1332,8 +1357,19 @@ impl UiPreferences {
                                     }
                                     preferences.flush_retries =
                                         preferences.flush_retries.saturating_add(1);
+                                    if preferences.flush_retries
+                                        >= PROMPT_TRANSLATION_SAVE_ATTEMPTS
+                                        && preferences.abandon_prompt_translation()
+                                    {
+                                        crate::state::ErrorCenter::report(
+                                            "state.preferences",
+                                            error,
+                                            cx,
+                                        );
+                                    }
                                     preferences.schedule_flush(cx);
                                 } else {
+                                    preferences.show_stored_prompt_translation_unless_saving();
                                     crate::state::ErrorCenter::report(
                                         "state.preferences",
                                         error,
@@ -1552,6 +1588,86 @@ mod tests {
         }
         drop(prefs);
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    fn wait_until_prompt_translation_settles(
+        prefs: &gpui_kit::Entity<UiPreferences>,
+        runtime: &tokio::runtime::Runtime,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        for _ in 0..600 {
+            cx.run_until_parked();
+            if !cx.update(|cx| prefs.read(cx).prompt_translation_saving()) {
+                return;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+        }
+        panic!("the translation setting never settled");
+    }
+
+    #[gpui_kit::test]
+    fn a_translation_change_that_cannot_be_stored_returns_to_the_stored_setting(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let settings = runtime.block_on(handle.settings()).expect("settings");
+        let prefs =
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx)));
+        let translator = PromptTranslator::from_selection(
+            &ModelSelection::new("local", Protocol::OpenAiCompletions, "qwen", 8_192, 1_024)
+                .with_connection_revision("revision-1"),
+        );
+        let change = |prefs: &gpui_kit::Entity<UiPreferences>,
+                      next: Option<PromptTranslator>,
+                      cx: &mut gpui_kit::TestAppContext| {
+            cx.update(|cx| {
+                prefs.update(cx, |prefs, cx| {
+                    prefs.set_prompt_translation(next, cx);
+                    assert!(prefs.prompt_translation_saving());
+                });
+            });
+            wait_until_prompt_translation_settles(prefs, &runtime, cx);
+        };
+        change(&prefs, Some(translator.clone()), cx);
+
+        let settings_file = harness.data_directory().join("settings.json");
+        let stored = std::fs::read(&settings_file).expect("stored settings");
+        let mut edited = stored.clone();
+        edited.push(b'\n');
+        std::fs::write(&settings_file, edited).expect("conflicting settings");
+        change(&prefs, None, cx);
+        cx.update(|cx| {
+            assert_eq!(prefs.read(cx).prompt_translation(), Some(&translator));
+        });
+        std::fs::write(&settings_file, stored).expect("restored settings");
+
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+        assert!(runtime.block_on(handle.settings()).is_err());
+        change(&prefs, None, cx);
+        cx.update(|cx| {
+            assert_eq!(prefs.read(cx).prompt_translation(), Some(&translator));
+        });
+
+        let unread = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
+        change(&unread, Some(translator), cx);
+        cx.update(|cx| assert_eq!(unread.read(cx).prompt_translation(), None));
     }
 
     #[test]

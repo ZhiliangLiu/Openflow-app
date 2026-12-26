@@ -1490,6 +1490,7 @@ impl SemanticInspector {
             return;
         }
         let committed = self.prompt_translation.saving && !settings.saving;
+        let reverted = committed && self.prompt_translation.translator != settings.translator;
         self.prompt_translation = settings;
         if committed {
             if self.generation_preview_expanded {
@@ -1499,11 +1500,39 @@ impl SemanticInspector {
                 self.generation_preview = None;
             }
             let queued = self.app_state.read(cx).queued_generation_nodes();
-            for node in queued {
+            let (dropped, resumed) = queued
+                .into_iter()
+                .partition::<Vec<_>, _>(|node| reverted && self.node_may_generate_video(node, cx));
+            if !dropped.is_empty() {
+                self.app_state.update(cx, |state, cx| {
+                    for node in &dropped {
+                        state.clear_queued_generations(node, cx);
+                    }
+                });
+                Toast::error(
+                    t!("workspace.inspector.generation.translate_queue_cleared").into_owned(),
+                )
+                .push(window, cx);
+            }
+            for node in resumed {
                 self.resume_queued_generation(node, window, cx);
             }
         }
         cx.notify();
+    }
+
+    fn node_may_generate_video(&self, node: &app::SymbolId, cx: &App) -> bool {
+        let state = self.app_state.read(cx);
+        let node_key = state.node_key(node);
+        state
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(node_key.scope(), node_key.id().as_str())
+            })
+            .and_then(|row| row.generation_kind())
+            .is_none_or(|kind| kind == GenerationKind::Video)
     }
 
     pub(crate) fn refresh_prompt_help_session(&mut self, cx: &mut Context<Self>) {
@@ -25253,6 +25282,57 @@ summary: First episode
         cx.update(|cx| {
             assert!(!prefs.read(cx).prompt_translation_saving());
             assert!(run_bar.read(cx).quote().is_some());
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_translation_change_that_is_not_stored_clears_queued_generations(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        let node = SymbolId::parse("clip").expect("node");
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.apply_prompt_translation_settings(
+                    PromptTranslationSettings {
+                        saving: true,
+                        ..PromptTranslationSettings::default()
+                    },
+                    window,
+                    cx,
+                );
+                inspector.enqueue_generation_for_node(node.clone(), window, cx);
+                assert_eq!(
+                    inspector.app_state.read(cx).queued_generation_nodes(),
+                    vec![node.clone()]
+                );
+                inspector.apply_prompt_translation_settings(
+                    PromptTranslationSettings {
+                        translator: Some(app::PromptTranslator::from_selection(
+                            &app::ModelSelection::new(
+                                "local",
+                                app::Protocol::OpenAiCompletions,
+                                "qwen",
+                                8_192,
+                                1_024,
+                            ),
+                        )),
+                        ..PromptTranslationSettings::default()
+                    },
+                    window,
+                    cx,
+                );
+                let state = inspector.app_state.read(cx);
+                assert!(state.queued_generation_nodes().is_empty());
+                assert!(!state.any_node_is_starting_generation());
+            });
         });
         project
             .runtime

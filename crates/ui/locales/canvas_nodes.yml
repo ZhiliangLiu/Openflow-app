@@ -347,6 +347,9 @@ workspace.inspector.generation.translate_kept:
 workspace.inspector.generation.translate_unchecked:
   en: 'This prompt is from before prompt checks were added, so it is sent without translation until you change its text and save, or accept an AI help proposal.'
   zh-CN: '此提示词写于提示词检查功能加入之前，因此不经翻译直接发送。修改文字并保存，或采纳 AI 帮写的建议后，才会翻译。'
+workspace.inspector.generation.translate_queue_cleared:
+  en: 'The translation setting could not be saved, so queued videos were removed. Check the switch, then generate them again.'
+  zh-CN: '翻译设置未能保存，已移除排队中的视频。请检查开关状态，再重新生成。'
 workspace.inspector.generation.translate_settling:
   en: 'Preparing the translation setting…'
   zh-CN: '正在准备翻译设置…'
