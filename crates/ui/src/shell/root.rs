@@ -1323,13 +1323,17 @@ impl AppShell {
         let mut toast = Toast::error(title)
             .id1::<ErrorCenter>(ElementId::from(key as usize))
             .autohide(false)
+            .copy_text(report)
+            .copy_button_id(format!("error-toast-copy-{key}"))
             .content(move |cx| {
                 v_flex()
                     .gap_1()
                     .when_some(details.external_quote.clone(), |content, quote| {
                         content.child(
                             typography(
-                                Label::new(quote),
+                                Label::new(quote)
+                                    .id(("error-toast-external", key))
+                                    .selectable(true),
                                 TypographyRole::Caption,
                                 ControlSize::Small,
                                 cx,
@@ -1345,7 +1349,9 @@ impl AppShell {
                             .gap(cx.global::<AppTheme>().style.space.control_gap)
                             .child(
                                 typography(
-                                    Label::new(t!("shell.error.id", id = details.error_id.clone())),
+                                    Label::new(t!("shell.error.id", id = details.error_id.clone()))
+                                        .id(("error-toast-id", key))
+                                        .selectable(true),
                                     TypographyRole::Caption,
                                     ControlSize::Small,
                                     cx,
@@ -1353,11 +1359,7 @@ impl AppShell {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(cx.global::<AppTheme>().colors.text.muted),
-                            )
-                            .child(div().flex_shrink_0().child(error_copy_button(
-                                format!("error-toast-copy-{key}"),
-                                report.clone(),
-                            ))),
+                            ),
                     )
                     .into_any_element()
             })
