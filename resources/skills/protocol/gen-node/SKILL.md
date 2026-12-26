@@ -28,6 +28,8 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
      - `<inputs>` is for structured slots. `sequence` is ordering only: it passes no media slot or prompt text, creates no execution dependency, conflicts with no model role rule, and drives storyboard/canvas order. Keep narrative references inline in `<prompt>` instead of duplicating them in `<inputs>`.
      - Some models reject combining `first-frame`/`last-frame` with `reference-image`/`reference-video`/`audio-reference` on the same node; role exclusivity is declared by the active model schema and Inspector capability strip.
   4. Required `<prompt>...</prompt>` with semantic `@{...}` references only; never hand-write model-native markers, except a literal tag that the model's format file tells you to type (for example MiniMax H3's frame line). Escape `&` as `&amp;` and `<` as `&lt;`. The one literal-text exception is the local title-card model: with `<params provider="openflow-local" model="title-card" />`, `<prompt>` is the exact on-screen text and must not contain `@{...}` references.
+     - On every new `<video-gen>` except a title card, write `<prompt checks="1">`: a prompt that breaks the format its model declares then blocks generation instead of only warning. Do not add it to an existing node unless you rewrite the whole prompt.
+     - `keep-language-for="<provider>/<model>"` records the user's own choice in the Inspector to send non-English text. Keep it when you edit the file; never add it yourself.
   5. Optional `<markers>` on `<video-gen>` and `<audio-gen>` only.
      - Point marker: `<marker id="<id>" name="<label>" t="3800ms" />`.
      - Interval marker: `<marker id="<id>" name="<label>" start="500ms" end="2000ms" />`; `start` and `end` are paired and `start < end`.
@@ -60,7 +62,7 @@ Saving a generated result back to an entity is always an explicit user action (S
   <inputs>
     <ref role="first-frame" target="shot01-keyframe" />
   </inputs>
-  <prompt>@{linxiao/elder} turns slowly &amp; looks back.</prompt>
+  <prompt checks="1">@{linxiao/elder} turns slowly &amp; looks back.</prompt>
   <markers>
     <marker id="turn-end" name="Turn hold" t="3800ms" />
     <marker id="turn-clip" name="Turn span" start="500ms" end="2000ms" />

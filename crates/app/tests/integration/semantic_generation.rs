@@ -20,9 +20,9 @@ use media::playback::{PixelSize, PlaybackError};
 use providers::{
     CreativeField, InputRoleSpec, KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin,
     MediaRequest, MediaSubmission, MediaType, ModelParameterSchema, ParameterSpec,
-    ParameterValueType, PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor,
-    ProviderError, ProviderModel, ProviderModelType, ProviderPrice, ProviderTaskData,
-    ReferenceRole,
+    ParameterValueType, PluginContext, PriceRequest, PromptLanguage, PromptPolicy, ProviderBalance,
+    ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType, ProviderPrice,
+    ProviderTaskData, ReferenceExpansion, ReferenceRole, ServerRewrite, VideoPromptFormat,
 };
 use serde_json::Value;
 use types::{CancellationToken, TaskId};
@@ -393,6 +393,11 @@ impl TestProvider {
             "Video",
             ProviderModelType::Video,
         ));
+        descriptor.models.push(ProviderModel::new(
+            "night-shift",
+            "Night Shift",
+            ProviderModelType::Video,
+        ));
         Self {
             descriptor,
             actions: Mutex::new(Vec::new()),
@@ -578,6 +583,15 @@ impl MediaProviderPlugin for TestProvider {
             "video-preview" => Some(
                 ModelParameterSchema::new("studio", "video-preview", "fake", MediaType::Video)
                     .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
+            ),
+            "night-shift" => Some(
+                ModelParameterSchema::new("studio", "night-shift", "fake", MediaType::Video)
+                    .with_prompt_policy(PromptPolicy::new(
+                        VideoPromptFormat::MinimaxH3,
+                        PromptLanguage::English,
+                        ReferenceExpansion::EnglishAnchor,
+                        ServerRewrite::None,
+                    )),
             ),
             _ => None,
         }
@@ -1369,6 +1383,88 @@ async fn automatic_cascade_fails_a_schema_blocked_node_with_its_diagnostic() {
     assert_eq!(bad.diagnostics()[0].value(), Some("768p"));
     assert_eq!(outcome("child").disposition(), RunDisposition::Blocked);
     assert_eq!(provider.generate_calls(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "batch-policy").await;
+    for (id, attributes, prompt) in [
+        ("legacy", "", "NODE_LEGACY rain falls."),
+        ("chinese", "", "NODE_CHINESE 雨夜。"),
+        (
+            "kept",
+            " keep-language-for=\"studio/night-shift\"",
+            "NODE_KEPT 雨夜。",
+        ),
+        ("draft", " checks=\"1\"", "NODE_DRAFT rain falls."),
+    ] {
+        write_text(
+            &handle,
+            &format!("canvases/main/nodes/{id}.xml"),
+            &format!(
+                "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"studio\" model=\"night-shift\" />\n  <prompt{attributes}>{prompt}</prompt>\n</video-gen>\n"
+            ),
+        )
+        .await;
+    }
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory);
+    provider.push_complete("NODE_LEGACY", b"legacy-bytes");
+    provider.push_complete("NODE_KEPT", b"kept-bytes");
+    let quote = plan(
+        &handle,
+        ["legacy", "chinese", "kept", "draft"]
+            .map(node_key)
+            .to_vec(),
+    )
+    .await
+    .expect("plan batch");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    for (id, disposition, code) in [
+        ("legacy", RunDisposition::Adopted, None),
+        ("kept", RunDisposition::Adopted, None),
+        (
+            "chinese",
+            RunDisposition::Failed,
+            Some("project_model.prompt.language"),
+        ),
+        (
+            "draft",
+            RunDisposition::Failed,
+            Some("project_model.prompt.key_order"),
+        ),
+    ] {
+        let outcome = summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &node_key(id))
+            .expect("outcome");
+        assert_eq!(outcome.disposition(), disposition, "{id}");
+        if let Some(code) = code {
+            assert!(
+                outcome
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| diagnostic.has_error() && diagnostic.code().as_str() == code),
+                "{id}: {:?}",
+                outcome.diagnostics()
+            );
+        }
+    }
+    assert_eq!(provider.generate_calls(), 2);
     app.shutdown().await.expect("shutdown");
 }
 

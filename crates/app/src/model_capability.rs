@@ -5,8 +5,9 @@ use project_model::{
     SymbolScope, parse_target, scan_references, selector_text,
 };
 
+pub use providers::VideoPromptFormat;
+
 use crate::SemanticSnapshot;
-use crate::builtin_assets::video_format_reference_for_model;
 use crate::platform_entry::{SemanticModelParameter, SemanticModelSchema};
 
 const FIRST_FRAME: &str = "first-frame";
@@ -22,27 +23,6 @@ const SPEECH_CUES: [&str; 13] = [
 ];
 
 pub type ShotInputCounts = BTreeMap<String, usize>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum VideoPromptFormat {
-    MinimaxH3,
-    GeminiOmni,
-    Seedance,
-    Generic,
-}
-
-impl VideoPromptFormat {
-    pub fn for_model(family: &str, model: &str, provider: &str) -> Self {
-        let reference = video_format_reference_for_model(family, model, provider);
-        match reference.rsplit('/').next() {
-            Some("minimaxH3.md") => Self::MinimaxH3,
-            Some("geminiOmni.md") => Self::GeminiOmni,
-            Some("seedance.md") => Self::Seedance,
-            Some(_) | None => Self::Generic,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -401,7 +381,10 @@ fn slot_key(resolved: &ResolvedTarget) -> String {
 }
 
 fn prompt_format(schema: &SemanticModelSchema) -> VideoPromptFormat {
-    VideoPromptFormat::for_model(schema.family(), schema.model(), schema.provider())
+    schema
+        .prompt_policy()
+        .map(|effective| effective.policy.format)
+        .unwrap_or_default()
 }
 
 fn input_limit(schema: &SemanticModelSchema, role: &str) -> Option<usize> {
@@ -711,6 +694,44 @@ mod tests {
             ]
         );
         assert!(diff_model_switch(Some(&minimax), &minimax, &shot, &duration("12")).is_empty());
+        harness.install_media_provider(Arc::new(
+            ScriptedMediaProvider::new({
+                let mut descriptor = ProviderDescriptor::new("studio", "studio", "1.0.0");
+                descriptor.requires_secret = false;
+                descriptor.models = vec![ProviderModel::new(
+                    "night-shift",
+                    "night-shift",
+                    ProviderModelType::Video,
+                )];
+                descriptor
+            })
+            .with_schema(
+                video_schema("studio", "night-shift", &[], 15).with_prompt_policy(
+                    providers::PromptPolicy::new(
+                        VideoPromptFormat::GeminiOmni,
+                        providers::PromptLanguage::English,
+                        providers::ReferenceExpansion::EnglishAnchor,
+                        providers::ServerRewrite::Unknown,
+                    ),
+                ),
+            ),
+        ));
+        let alias = harness
+            .handle()
+            .semantic_model_schema_for(
+                NodeKey::new(scope(), SymbolId::parse("shot").expect("shot")),
+                "studio".to_owned(),
+                "night-shift".to_owned(),
+            )
+            .await
+            .expect("alias schema");
+        assert_eq!(
+            diff_model_switch(Some(&minimax), &alias, &counts(&[]), &duration("12")),
+            [ModelSwitchLoss::PromptFormatChanged {
+                from: Some(VideoPromptFormat::MinimaxH3),
+                to: VideoPromptFormat::GeminiOmni,
+            }]
+        );
         assert_eq!(
             diff_model_switch(
                 Some(&omni),

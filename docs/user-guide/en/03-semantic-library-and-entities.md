@@ -85,7 +85,7 @@ Characters, locations, props, and styles show an `English visual anchor (optiona
 ```
 
 - Video models with an English prompt body, such as MiniMax H3 and Gemini Omni, receive the anchor verbatim wherever the prompt references the entity or variant (`@{lin}` or `@{lin/raincoat}`). Reference images are still attached as usual.
-- Without an anchor, these models receive the description instead. Other video models, and image models, always use the description.
+- Without an anchor, these models receive the description instead. If that puts non-English text into an English prompt, Openflow [reports it before generating](#prompt-rules-of-the-selected-video-model). Other video models, and image models, always use the description.
 - Each variant has its own anchor. Clear the field to remove it.
 
 #### Style cue and art bible
@@ -154,11 +154,28 @@ If the AI Assistant or an external editor modifies the entity file while you hav
 
 ### Checking a Video Shot Before Generating
 
-For a video generation node, the Inspector compares the shot with the selected model and with the shots around it. These checks are advice: they never change the shot, choose a model, or block generation.
+For a video generation node, the Inspector compares the shot with the selected model and with the shots around it. The checks in this list are advice: they never change the shot, choose a model, or block generation.
 
 - **Model fit**: Below `Model`, a status reads `Fits this shot`, `Partly fits this shot`, or `Doesn’t fit this shot`. The lines under it give the reasons, such as an unsupported input, too many reference images, an unsupported duration, or unverified Chinese dialogue.
 - **Switching models**: If the new model can't use something in the shot or expects a different prompt format, `The new model handles this shot differently` appears with each difference. Your prompt and inputs stay as they are, and you can undo the switch on the canvas. Click `Rewrite with AI help` to open `AI help`, then ask it to rewrite the prompt from the storyboard. The notice stays until you accept a rewritten prompt, close it, or select another object.
 - **`Continuity`**: Expand this read-only section to see the shot's opening and ending states from the storyboard table, how it joins the previous shot, and the entity variants it uses. It lists an issue when one shot's ending state doesn't match the next shot's opening state, when an entity changes variant between neighboring shots, or when a variant has no English visual anchor for a model that uses one. The section is recalculated from the project files and stores nothing.
+
+#### Prompt rules of the selected video model
+
+Before a video is generated, alone or in a batch, Openflow also checks the compiled prompt against the rules that the model's plugin declares:
+
+| Check | What it reports |
+| :--- | :--- |
+| Language | Text that is not English in a prompt for an English-only model. Spoken lines (`<d>...</d>` for MiniMax H3, quotation marks for Gemini Omni) and quoted on-screen text may stay in their own language. |
+| References | An entity whose non-English description would enter the prompt because it has no English visual anchor. |
+| Structure | For MiniMax H3, the fixed first line for first and last frames and the required sections in order. |
+| Marks | A dialogue tag or quotation mark without its partner, in the prompt or in the text of a referenced entity. |
+| Length and inputs | A compiled prompt above the 4,000 characters of self-hosted MiniMax H3, or more reference inputs than the model accepts. |
+
+- An error blocks generation and a warning does not. Videos made before these checks existed only get warnings about structure, marks, and references; editing their prompt does not change that. New videos, and prompts accepted from `AI help`, are checked in full.
+- To send your own non-English text to an English-only model, turn on `Keep my wording in its original language` below the prompt. The choice is saved with this video for the selected model only. After you switch models, the prompt is checked again until you turn the switch on for the new model. It never hides a missing English visual anchor.
+- When a plugin declares no rules for a model, Openflow infers them from the model name. The switch then says `Unverified`, and the checks before generation only warn.
+- The language check recognizes Chinese, Japanese, and Korean characters. It does not notice other languages, such as French.
 
 ### Inspecting Media Cards
 

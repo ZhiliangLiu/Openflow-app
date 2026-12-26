@@ -133,6 +133,12 @@ The status column and the details pane use the same states:
 
 Disabling, revoking, or uninstalling a plugin removes its providers from new tasks and shows **Source disabled**, while keeping their saved settings and API keys. Reinstalling the same plugin restores them, and **Use {plugin name}** can bind them to another installed plugin that contributes the same provider id. A generation that is still polling keeps retrying while its plugin is disabled until the provider returns a terminal result or you cancel it; after the app restarts, a generation that may already have been submitted remains **result unknown** and Openflow does not submit it again.
 
+### Prompt Rules Declared by a Plugin
+
+A plugin can declare which prompt format and language each of its video models takes. Openflow uses the declaration for `AI help`, for the text that references expand to, and for the [checks before generating a video](03-semantic-library-and-entities.md#prompt-rules-of-the-selected-video-model). Models without a declaration keep working, with rules inferred from the model name and marked as unverified.
+
+Upgrade Openflow before you install a plugin version that declares prompt rules. Openflow versions without this support can't read the model schema of such a plugin, so its models can't be used. They also can't open video nodes that were created or marked with the new checks.
+
 ### Balance, Cost Reminders, and Duplicate-Charge Protection
 
 - **Balance**: Click **Refresh balance** to fetch your current provider credit balance (`{amount} {unit}`). When the provider declares no balance API, the button is disabled and provider and model details show **This provider has no balance API.** Refreshed balances appear in both provider and model details, and a failed refresh keeps the last confirmed value there and marks it **Showing the last confirmed balance**.

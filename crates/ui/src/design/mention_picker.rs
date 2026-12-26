@@ -4252,6 +4252,12 @@ mod tests {
             "providers.slot_media_type",
             "providers.negative_prompt_unsupported",
             "providers.mutually_exclusive_roles",
+            "project_model.prompt.language",
+            "project_model.prompt.asset_language",
+            "project_model.prompt.frame_line",
+            "project_model.prompt.key_order",
+            "project_model.prompt.markup",
+            "project_model.prompt.too_long",
         ] {
             let diagnostic = Diagnostic::new(
                 DiagnosticCode::new(code),
@@ -4412,6 +4418,12 @@ mod tests {
             "providers.slot_media_type",
             "providers.negative_prompt_unsupported",
             "providers.mutually_exclusive_roles",
+            "project_model.prompt.language",
+            "project_model.prompt.asset_language",
+            "project_model.prompt.frame_line",
+            "project_model.prompt.key_order",
+            "project_model.prompt.markup",
+            "project_model.prompt.too_long",
         ] {
             let message = diagnostic_message(code);
             assert!(!message.contains("%{"), "{code}: {message}");

@@ -59,6 +59,9 @@ use workspace::WorkspacePath;
 use workspace::WorkspaceRoot;
 use workspace::WriteMode;
 
+use crate::adapters::media_provider_plugin::MediaSnapshot;
+use crate::local_compositor::TITLE_CARD_MODEL_ID;
+use crate::platform_entry::prefers_english_anchor;
 use crate::project_transaction::AgentEditError;
 use crate::project_transaction::AgentTurnKey;
 use crate::project_trash::journal_pending;
@@ -2687,7 +2690,8 @@ impl AppHandle {
             let (workspace, semantic) = handle.semantic_workspace()?;
             let snapshot = semantic.snapshot();
             let shots = film_ordered_shots(&workspace, snapshot.core(), &scope).await?;
-            Ok(derive_continuity(&snapshot, &shots))
+            let media = handle.media_snapshot().await.ok();
+            Ok(derive_continuity(&snapshot, &shots, media.as_deref()))
         })
         .await
     }
@@ -5473,6 +5477,7 @@ fn row_node<'a>(
 fn derive_continuity(
     snapshot: &SemanticSnapshot,
     shot_rows: &[&project_model::SymbolRow],
+    media: Option<&MediaSnapshot>,
 ) -> ContinuityView {
     let core = snapshot.core();
     let tables = core
@@ -5546,7 +5551,7 @@ fn derive_continuity(
         {
             issues.extend(changed_variants(previous, &shot));
         }
-        if expects_english_anchor(snapshot, row) {
+        if expects_english_anchor(snapshot, row, media) {
             issues.extend(
                 shot.variants
                     .iter()
@@ -5622,7 +5627,11 @@ fn changed_variants(outgoing: &ContinuityShot, incoming: &ContinuityShot) -> Vec
         .collect()
 }
 
-fn expects_english_anchor(snapshot: &SemanticSnapshot, row: &project_model::SymbolRow) -> bool {
+fn expects_english_anchor(
+    snapshot: &SemanticSnapshot,
+    row: &project_model::SymbolRow,
+    media: Option<&MediaSnapshot>,
+) -> bool {
     let explicit = row
         .generation_params()
         .and_then(|params| Some((params.provider()?, params.model()?)));
@@ -5632,16 +5641,18 @@ fn expects_english_anchor(snapshot: &SemanticSnapshot, row: &project_model::Symb
         .get(project_model::ModelTask::Video)
         .map(|selection| (selection.provider(), selection.model()));
     explicit.or(inherited).is_some_and(|(provider, model)| {
-        prefers_english_anchor(provider, model)
+        let schema = media
+            .and_then(|media| media.schema(provider, model))
+            .unwrap_or_else(|| {
+                providers::ModelParameterSchema::new(
+                    provider,
+                    model,
+                    model,
+                    providers::MediaType::Video,
+                )
+            });
+        prefers_english_anchor(&schema)
     })
-}
-
-fn prefers_english_anchor(provider: &str, model: &str) -> bool {
-    let schema =
-        providers::ModelParameterSchema::new(provider, model, model, providers::MediaType::Video);
-    let syntax = schema.effective_prompt_slot_syntax();
-    syntax == providers::PromptSlotSyntax::picture_tag()
-        || syntax == providers::PromptSlotSyntax::semantic_omit()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5930,6 +5941,7 @@ fn build_generation_node_xml(
             .with_attribute("provider", provider.trim())
             .with_attribute("model", model.trim());
     }
+    let is_title_card = params.model() == Some(TITLE_CARD_MODEL_ID);
     let mut node = project_model::GenerationNode::new(
         id.clone(),
         request.kind(),
@@ -5937,6 +5949,9 @@ fn build_generation_node_xml(
         params,
         request.prompt(),
     );
+    if request.kind() == GenerationKind::Video && !is_title_card {
+        node = node.with_prompt_metadata(project_model::PromptMetadata::default().with_checked());
+    }
     for input in request.inputs() {
         node = node.with_input(input.clone());
     }
@@ -6009,8 +6024,27 @@ mod continuity_tests {
             ("volcengine", "seedance-2.0", false),
             ("kling", "kling-v3", false),
         ] {
-            assert_eq!(prefers_english_anchor(provider, model), expected, "{model}");
+            let schema = providers::ModelParameterSchema::new(
+                provider,
+                model,
+                model,
+                providers::MediaType::Video,
+            );
+            assert_eq!(prefers_english_anchor(&schema), expected, "{model}");
         }
+        let declared = providers::ModelParameterSchema::new(
+            "studio",
+            "night-shift",
+            "studio-video",
+            providers::MediaType::Video,
+        )
+        .with_prompt_policy(providers::PromptPolicy::new(
+            providers::VideoPromptFormat::MinimaxH3,
+            providers::PromptLanguage::English,
+            providers::ReferenceExpansion::EnglishAnchor,
+            providers::ServerRewrite::None,
+        ));
+        assert!(prefers_english_anchor(&declared));
     }
 
     #[tokio::test]

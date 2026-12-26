@@ -110,6 +110,42 @@ semantic_diagnostics.project_model.implicit_slot_dropped:
 semantic_diagnostics.project_model.prompt.character_name:
   en: 'The prompt uses the character name "%{value}" directly; image and video models do not recognize names and may read them literally. Use @{…#image} with a look description instead'
   zh-CN: '提示词里直接写了角色名「%{value}」，图片/视频模型认不出名字，还可能按字面理解。改用 @{…#image} 加外貌描述'
+semantic_diagnostics.project_model.prompt.language:
+  en: 'This model needs an English prompt, but "%{value}" is not English. Translate it, put spoken lines in dialogue marks and visible text in quotation marks, or turn on "Keep my wording in its original language" for this video'
+  zh-CN: '此模型需要英文提示词，但“%{value}”不是英文。请改成英文，把台词写进对白标记、画面文字写进引号，或为此视频打开“保留我写的原文语言”'
+semantic_diagnostics.project_model.prompt.language_generic:
+  en: 'This model needs an English prompt, but part of it is not English. Translate it, or keep only spoken lines and visible text in their language'
+  zh-CN: '此模型需要英文提示词，但其中有非英文内容。请改成英文，只让台词和画面文字保留原语言'
+semantic_diagnostics.project_model.prompt.asset_language:
+  en: 'The reference to "%{field}" adds a non-English description to an English prompt. Fill in its English anchor in the library, or use @{…#image} with an English phrase'
+  zh-CN: '引用“%{field}”会把非英文描述写进英文提示词。请在素材库中填写它的英文锚点，或改用 @{…#image} 加英文短语'
+semantic_diagnostics.project_model.prompt.asset_language_generic:
+  en: 'A reference adds a non-English description to an English prompt. Fill in its English anchor in the library, or use @{…#image} with an English phrase'
+  zh-CN: '有引用会把非英文描述写进英文提示词。请在素材库中填写它的英文锚点，或改用 @{…#image} 加英文短语'
+semantic_diagnostics.project_model.prompt.frame_line:
+  en: 'The first line of the prompt does not match the first and last frame inputs. Expected: %{expected}'
+  zh-CN: '提示词的第一行与首帧、尾帧输入不匹配。应为：%{expected}'
+semantic_diagnostics.project_model.prompt.frame_line_generic:
+  en: 'The first line of the prompt does not match the first and last frame inputs'
+  zh-CN: '提示词的第一行与首帧、尾帧输入不匹配'
+semantic_diagnostics.project_model.prompt.key_order:
+  en: 'The sections of the prompt do not match the inputs of this video. Expected in this order: %{expected}'
+  zh-CN: '提示词的分段与此视频的输入不匹配。应依次为：%{expected}'
+semantic_diagnostics.project_model.prompt.key_order_generic:
+  en: 'The sections of the prompt do not match the inputs of this video'
+  zh-CN: '提示词的分段与此视频的输入不匹配'
+semantic_diagnostics.project_model.prompt.markup:
+  en: 'The mark %{value} in "%{field}" is unpaired or not supported by this model. Close or remove it, and write spoken lines the way the model expects'
+  zh-CN: '“%{field}”中的标记 %{value} 没有成对，或此模型不支持。请补全或删除它，并按模型要求书写台词'
+semantic_diagnostics.project_model.prompt.markup_generic:
+  en: 'A dialogue tag or quotation mark is unpaired or not supported by this model'
+  zh-CN: '有对白标记或引号没有成对，或此模型不支持'
+semantic_diagnostics.project_model.prompt.too_long:
+  en: 'The compiled prompt has %{value} characters; this model accepts at most %{expected}. Shorten it'
+  zh-CN: '编译后的提示词有 %{value} 个字符，此模型最多接受 %{expected} 个。请缩短'
+semantic_diagnostics.project_model.prompt.too_long_generic:
+  en: 'The compiled prompt is longer than this model accepts. Shorten it'
+  zh-CN: '编译后的提示词超过此模型的上限，请缩短'
 semantic_diagnostics.project_model.no_variant_media:
   en: 'The variant has no media'
   zh-CN: '该变体没有媒体'

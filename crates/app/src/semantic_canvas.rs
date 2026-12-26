@@ -2417,7 +2417,8 @@ impl AppHandle {
                 generation.prompt(),
             )
             .with_aliases(generation.aliases().to_vec())
-            .with_locked(generation.locked());
+            .with_locked(generation.locked())
+            .with_prompt_metadata(generation.prompt_metadata().clone());
             for input in generation.inputs() {
                 moved = moved.with_input(input.clone());
             }
@@ -2598,7 +2599,8 @@ async fn clone_generation_layouts(
             generation.prompt(),
         )
         .with_aliases(generation.aliases().to_vec())
-        .with_locked(generation.locked());
+        .with_locked(generation.locked())
+        .with_prompt_metadata(generation.prompt_metadata().clone());
         for input in generation.inputs() {
             cloned = cloned.with_input(input.clone());
         }

@@ -8,7 +8,7 @@ use project_model::{
     CompileResult, CreativeDefaults, Diagnostic, DiagnosticCode, Entity, EntityKind,
     GenerationKind, GenerationNode, GenerationParams, IdLocation, InputBinding, MarkerTime,
     MediaBinding, MediaFacts, MediaOutput, ModelSchema, NameEntry, OutputRecordRef, ParameterRule,
-    ParameterValueType, Parsed, PromptPart, SemanticUpdate, SourceFile, SymbolId, SymbolScope,
+    ParameterValueType, Parsed, PromptMetadata, PromptPart, SemanticUpdate, SourceFile, SymbolId, SymbolScope,
     TimeMarker, TimeMilliseconds, Variant, ascii_short_name, check_duplicate_ids, compile,
     duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
     is_generation_parameter_name, is_object_file_name, normalize_search_text,
@@ -547,6 +547,45 @@ fn generation_recipe_source_reports_a_self_closing_prompt() -> TestResult {
     assert!(recipe.prompt_self_closing());
     assert_eq!(source_slice(source, recipe.prompt().range())?, "<prompt />");
     assert!(recipe.attributes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn video_prompts_carry_their_metadata_and_reject_unknown_values() -> TestResult {
+    let video = |attributes: &str| {
+        format!(
+            "<video-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt{attributes}>Rain.</prompt>\n</video-gen>\n"
+        )
+    };
+    let legacy = parse_generation_node(&video(""), "revision-1");
+    let legacy = legacy.value().ok_or("legacy node missing")?;
+    assert_eq!(legacy.prompt_metadata(), &PromptMetadata::default());
+    assert_eq!(legacy.to_xml(), video(""));
+
+    let source = video(" checks=\"1\" keep-language-for=\"studio/night-shift\"");
+    let parsed = parse_generation_node(&source, "revision-1");
+    let node = parsed.value().ok_or("node missing")?;
+    assert!(node.prompt_metadata().is_checked());
+    assert!(node.prompt_metadata().keeps_language_for("studio", "night-shift"));
+    assert!(!node.prompt_metadata().keeps_language_for("studio", "day-shift"));
+    assert_eq!(node.to_xml(), source);
+    let recipe = parse_generation_recipe_source("canvases/main/nodes/a.xml", &source, "revision-1");
+    let recipe = recipe.value().ok_or("recipe missing")?;
+    assert_eq!(recipe.prompt_metadata(), node.prompt_metadata());
+
+    for (attributes, field) in [
+        (" checks=\"2\"", "prompt.checks"),
+        (" keep-language-for=\"night-shift\"", "prompt.keep-language-for"),
+        (" language=\"en\"", "prompt"),
+    ] {
+        let parsed = parse_generation_node(&video(attributes), "revision-1");
+        let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
+        assert_eq!(field_of(&diagnostic)?, field, "{attributes}");
+    }
+    let image = video(" checks=\"1\"").replace("video-gen", "image-gen");
+    let parsed = parse_generation_node(&image, "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
+    assert_eq!(field_of(&diagnostic)?, "prompt");
     Ok(())
 }
 

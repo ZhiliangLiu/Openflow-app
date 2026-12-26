@@ -11,12 +11,12 @@ use agent::{
 use project_model::{
     CompilePlan, CompileResult, CreativeLintFinding, Diagnostic, DiagnosticCode, EntityKind,
     GenerationKind, GenerationParams, InputRole, MAX_PROMPT_CHARACTERS, MediaType, ModelTask,
-    NodeKey, PromptLintOptions, PromptPart, ResolvedMedia, STYLE_DEFAULT_MAX_CHARS, SelectorValue,
-    SlotSource, StoryboardRow, SymbolCategory, SymbolId, SymbolRow, Target, escape_xml_attribute,
-    escape_xml_text, lint_prompt_with_scripts, parse_generation_node, parse_target, resolve,
-    resolve_in_scope, scan_references, selector_text, storyboard_clip_rows,
+    NodeKey, PromptLintOptions, PromptReferenceText, ResolvedMedia, STYLE_DEFAULT_MAX_CHARS,
+    SelectorValue, SlotSource, StoryboardRow, SymbolCategory, SymbolId, SymbolRow, Target,
+    escape_xml_attribute, escape_xml_text, lint_prompt_with_scripts, parse_generation_node,
+    parse_target, resolve, resolve_in_scope, scan_references, selector_text, storyboard_clip_rows,
 };
-use providers::{ModelParameterSchema, PromptSlotSyntax};
+use providers::{EffectivePromptPolicy, ModelParameterSchema, PromptSlotSyntax};
 use serde_json::Value;
 use types::CancellationToken;
 use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
@@ -27,11 +27,15 @@ use crate::adapters::run_admission::AgentManager;
 use crate::agent_queries::{
     CHEAT_SHEET, agent_cards, annotate_media_cards, diagnostic_message, project_overview_value,
 };
-use crate::builtin_assets::{format_rule_for_prompt_help, video_format_reference_for_model};
+use crate::builtin_assets::{format_rule_for_prompt_help, video_format_reference};
 use crate::local_compositor::TITLE_CARD_MODEL_ID;
 use crate::platform_entry::{
     extract_reference_video_frame, model_task, probe_reference_video_facts,
     select_reference_video_frame,
+};
+use crate::prompt_policy::{
+    PromptOrigin, PromptPolicyInput, check_prompt_policy, is_cjk, is_frame_role,
+    is_prompt_policy_code, is_quoted, plan_has_references, unquoted_prose, uses_frame_sentences,
 };
 use crate::semantic_canvas::{film_ordered_shots, result_path_for_key};
 use crate::semantic_recipe::{
@@ -48,40 +52,10 @@ pub(crate) const PROMPT_HELP_CONTEXT_BYTE_LIMIT: usize = 65_536;
 pub(crate) const PROMPT_HELP_IMAGE_LIMIT: usize = 20;
 const PROMPT_HELP_OMISSION_RESERVE: usize = 512;
 const NEWER_CLIP_TOLERANCE: Duration = Duration::from_secs(5);
-const MINIMAX_H3_FORMAT: &str = "references/methods/formatRules/minimaxH3.md";
-const GEMINI_OMNI_FORMAT: &str = "references/methods/formatRules/geminiOmni.md";
 const CONTROL_STRINGS: [&str; 3] = ["<first_frame>", "<last_frame>", "<image_ref_{n}>"];
-const FIRST_FRAME_SENTENCE: &str = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.";
-const BOTH_FRAMES_SENTENCE: &str = "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.";
-const LAST_FRAME_SENTENCE: &str = "How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the S.SS-second mark of the target video.";
-const FRAME_SENTENCE_OPENINGS: [&str; 2] = [
-    "For the target video, at 0.00 seconds into the target video",
-    "How the reference pictures align with the target video",
-];
-const REFERENCE_KEYS: [&str; 6] = [
-    "subject_definitions",
-    "summary",
-    "retention_analysis",
-    "detailed_description",
-    "overall_soundscape",
-    "non_diegetic_music",
-];
-const PLAIN_KEYS: [&str; 3] = [
-    "integrated_multimodal_description",
-    "overall_soundscape",
-    "non_diegetic_music",
-];
 const ORDINALS: [&str; 9] = [
     "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
 ];
-const QUOTATION_MARKS: [(&str, &str); 5] = [
-    ("<d>", "</d>"),
-    ("\"", "\""),
-    ("“", "”"),
-    ("「", "」"),
-    ("『", "』"),
-];
-const FRAME_SENTENCE_PLACEHOLDERS: [&str; 2] = ["Shot N", "S.SS"];
 const SHORT_VISUAL_TASK_LENGTH: usize = 4;
 
 pub(crate) fn prompt_help_row<'a>(
@@ -1530,15 +1504,13 @@ fn selected_model(
 }
 
 fn format_rules_section(
-    kind: GenerationKind,
-    family: &str,
     model: &str,
-    provider: &str,
+    policy: Option<EffectivePromptPolicy>,
 ) -> Option<FormatRulesSection> {
-    if kind != GenerationKind::Video || model == TITLE_CARD_MODEL_ID {
+    if model == TITLE_CARD_MODEL_ID {
         return None;
     }
-    let reference = video_format_reference_for_model(family, model, provider);
+    let reference = video_format_reference(policy?.policy.format);
     Some(FormatRulesSection {
         reference,
         body: format_rule_for_prompt_help(reference)?,
@@ -1654,6 +1626,16 @@ fn render_schema_details(schema: Option<&SemanticModelSchema>) -> Vec<String> {
         return Vec::new();
     };
     let mut lines = Vec::new();
+    if let Some(effective) = schema.prompt_policy() {
+        lines.push(format!(
+            "<prompt_policy declared=\"{}\" format=\"{}\" language=\"{}\" reference_expansion=\"{}\" server_rewrite=\"{}\"/>",
+            effective.declared,
+            effective.policy.format.as_str(),
+            effective.policy.language.as_str(),
+            effective.policy.reference_expansion.as_str(),
+            effective.policy.server_rewrite.as_str()
+        ));
+    }
     lines.push(format!(
         "<model_schema family=\"{}\" media_type=\"{}\" supports_vision=\"{}\" requires_prompt=\"{}\" supports_negative_prompt=\"{}\" allow_unknown_parameters=\"{}\"/>",
         escape_attr(schema.family()),
@@ -2766,7 +2748,12 @@ pub(crate) async fn build_turn_context(
     let skill_body = skill
         .map(|skill| skill.content.to_owned())
         .unwrap_or_default();
-    let format_rules = format_rules_section(kind, &family, &model, &provider);
+    let format_rules = format_rules_section(
+        &model,
+        (kind == GenerationKind::Video)
+            .then(|| effective_prompt_policy(schema.as_ref(), &provider, &model))
+            .flatten(),
+    );
     let storyboard = (kind == GenerationKind::Video)
         .then(|| storyboard_section(core, node))
         .flatten();
@@ -3073,9 +3060,8 @@ fn push_unique_diagnostic(
 #[derive(Clone, Debug)]
 struct PromptRules {
     syntax: PromptSlotSyntax,
-    minimax_format: bool,
-    minimax_h3: bool,
-    english_body: bool,
+    policy: Option<EffectivePromptPolicy>,
+    keeps_language: bool,
     video: bool,
     first_frame: bool,
     last_frame: bool,
@@ -3085,38 +3071,37 @@ struct PromptRules {
 
 #[derive(Clone, Debug)]
 struct CompiledPromptFacts {
-    text: String,
+    rendered: Option<String>,
+    reference_texts: Vec<PromptReferenceText>,
     image_roles: Vec<InputRole>,
     has_references: bool,
 }
 
 impl CompiledPromptFacts {
     fn from_plan(plan: &CompilePlan) -> Self {
-        let mut text = String::new();
-        for part in plan.prompt() {
-            match part {
-                PromptPart::Text(value) => text.push_str(value),
-                _ => text.push(' '),
-            }
-        }
         Self {
-            text,
+            rendered: plan.rendered_prompt().map(str::to_owned),
+            reference_texts: plan.reference_texts().to_vec(),
             image_roles: plan
                 .ordered_image_slots()
                 .into_iter()
                 .map(|slot| slot.role())
                 .collect(),
-            has_references: plan.slots().iter().any(|slot| !is_frame_role(slot.role())),
+            has_references: plan_has_references(plan),
         }
     }
 }
 
-fn is_frame_role(role: InputRole) -> bool {
-    matches!(role, InputRole::FirstFrame | InputRole::LastFrame)
-}
-
-fn is_minimax_h3(format: &str, family: &str, model: &str) -> bool {
-    format == MINIMAX_H3_FORMAT && format!("{family} {model}").to_lowercase().contains("h3")
+fn effective_prompt_policy(
+    schema: Option<&SemanticModelSchema>,
+    provider: &str,
+    model: &str,
+) -> Option<EffectivePromptPolicy> {
+    match schema {
+        Some(schema) => schema.prompt_policy(),
+        None => ModelParameterSchema::new(provider, model, "", providers::MediaType::Video)
+            .effective_prompt_policy(),
+    }
 }
 
 fn collect_prompt_rules(
@@ -3143,12 +3128,6 @@ fn collect_prompt_rules(
                 .effective_prompt_slot_syntax()
         });
     let video = kind == GenerationKind::Video;
-    let format = if video {
-        video_format_reference_for_model(family, &model, &provider)
-    } else {
-        ""
-    };
-    let minimax_h3 = is_minimax_h3(format, family, &model);
     let node = parse_generation_node(
         snapshot.text(row.file()).unwrap_or_default(),
         row.revision(),
@@ -3164,9 +3143,12 @@ fn collect_prompt_rules(
         .unwrap_or_default();
     Some(PromptRules {
         syntax,
-        minimax_format: format == MINIMAX_H3_FORMAT,
-        minimax_h3,
-        english_body: minimax_h3 || format == GEMINI_OMNI_FORMAT,
+        policy: video
+            .then(|| effective_prompt_policy(schema, &provider, &model))
+            .flatten(),
+        keeps_language: row
+            .generation_prompt_metadata()
+            .keeps_language_for(&provider, &model),
         video,
         first_frame: roles.contains(&InputRole::FirstFrame),
         last_frame: roles.contains(&InputRole::LastFrame),
@@ -3198,83 +3180,6 @@ fn prompt_rule_diagnostic(
     )
 }
 
-fn blank_range(text: &mut String, range: Range<usize>) {
-    let blanks = " ".repeat(range.len());
-    text.replace_range(range, &blanks);
-}
-
-fn unquoted_prose(text: &str) -> String {
-    let mut prose = text.to_owned();
-    let range = 0..text.len();
-    for reference in scan_references(text, std::slice::from_ref(&range)) {
-        blank_range(&mut prose, reference.span());
-    }
-    blank_quotations(&mut prose);
-    prose
-}
-
-fn blank_quotations(prose: &mut String) {
-    for (open, close) in QUOTATION_MARKS {
-        let mut cursor = 0;
-        while let Some(start) = prose
-            .get(cursor..)
-            .and_then(|rest| rest.find(open))
-            .map(|offset| cursor + offset)
-        {
-            let body = start + open.len();
-            let Some(end) = prose
-                .get(body..)
-                .and_then(|rest| rest.find(close))
-                .map(|offset| body + offset)
-            else {
-                break;
-            };
-            let spans_lines = prose
-                .get(body..end)
-                .is_some_and(|quoted| quoted.contains('\n'));
-            let follows_digit = prose.get(..start).is_some_and(|before| {
-                before.ends_with(|character: char| character.is_ascii_digit())
-            });
-            if open == close && (spans_lines || follows_digit) {
-                cursor = body;
-                continue;
-            }
-            cursor = end + close.len();
-            blank_range(prose, start..cursor);
-        }
-    }
-}
-
-fn is_quoted(prompt: &str, range: Range<usize>) -> bool {
-    let mut prose = prompt.to_owned();
-    blank_quotations(&mut prose);
-    prose
-        .get(range)
-        .is_some_and(|text| !text.is_empty() && text.trim().is_empty())
-}
-
-fn is_cjk(character: char) -> bool {
-    matches!(
-        character,
-        '\u{3040}'..='\u{30FF}'
-            | '\u{3400}'..='\u{4DBF}'
-            | '\u{4E00}'..='\u{9FFF}'
-            | '\u{AC00}'..='\u{D7AF}'
-            | '\u{F900}'..='\u{FAFF}'
-    )
-}
-
-fn first_cjk_run(prose: &str) -> Option<Range<usize>> {
-    let start = prose.find(is_cjk)?;
-    let length = prose
-        .get(start..)?
-        .chars()
-        .take_while(|character| is_cjk(*character))
-        .map(char::len_utf8)
-        .sum::<usize>();
-    Some(start..start + length)
-}
-
 fn native_marker_ranges(prompt: &str, rules: &PromptRules) -> Vec<Range<usize>> {
     let lowered = prompt.to_ascii_lowercase();
     let templates = [
@@ -3290,7 +3195,9 @@ fn native_marker_ranges(prompt: &str, rules: &PromptRules) -> Vec<Range<usize>> 
     .filter(|template| template.starts_with(['<', '{']))
     .chain(CONTROL_STRINGS.map(str::to_owned))
     .collect::<BTreeSet<_>>();
-    let frame_pictures = if rules.minimax_h3 || rules.syntax == PromptSlotSyntax::picture_tag() {
+    let frame_pictures = if rules.policy.is_some_and(uses_frame_sentences)
+        || rules.syntax == PromptSlotSyntax::picture_tag()
+    {
         usize::from(rules.first_frame) + usize::from(rules.last_frame)
     } else {
         0
@@ -3326,131 +3233,6 @@ fn native_marker_ranges(prompt: &str, rules: &PromptRules) -> Vec<Range<usize>> 
     }
     ranges.sort_by_key(|range| range.start);
     ranges
-}
-
-fn frame_sentence_diagnostic(
-    prompt: &str,
-    rules: &PromptRules,
-) -> Option<PromptProposalDiagnostic> {
-    let sentence = match (rules.first_frame, rules.last_frame) {
-        (true, true) => BOTH_FRAMES_SENTENCE,
-        (true, false) => FIRST_FRAME_SENTENCE,
-        (false, true) => LAST_FRAME_SENTENCE,
-        (false, false) => {
-            let (start, opening) = FRAME_SENTENCE_OPENINGS
-                .iter()
-                .find_map(|opening| prompt.find(opening).map(|start| (start, opening)))?;
-            return Some(prompt_rule_diagnostic(
-                "app.prompt_help_frame_line",
-                "error",
-                "The prompt has a frame alignment line, but the node has no first-frame or last-frame input. Remove the line.",
-                "no frame alignment line",
-                Some(start..start + opening.len()),
-            ));
-        }
-    };
-    let opening = sentence
-        .split_once(" (from")
-        .map_or(sentence, |(opening, _)| opening);
-    let followed_by_blank_line = prompt
-        .lines()
-        .nth(1)
-        .is_some_and(|line| line.trim().is_empty());
-    let first_line = prompt.lines().next().unwrap_or_default();
-    let has_placeholder = FRAME_SENTENCE_PLACEHOLDERS
-        .iter()
-        .any(|placeholder| first_line.contains(placeholder));
-    if prompt.starts_with(opening) && followed_by_blank_line && !has_placeholder {
-        return None;
-    }
-    let replacement = if sentence.contains("S.SS") {
-        " Replace N with the number of the final shot and S.SS with the exact duration in seconds."
-    } else {
-        ""
-    };
-    Some(prompt_rule_diagnostic(
-        "app.prompt_help_frame_line",
-        "error",
-        format!(
-            "The node has a frame input, so the prompt must start with this sentence, followed by one empty line: {sentence}{replacement}"
-        ),
-        sentence,
-        None,
-    ))
-}
-
-fn english_body_diagnostic(
-    prompt: &str,
-    prose: &str,
-    compiled: Option<&CompiledPromptFacts>,
-) -> Option<PromptProposalDiagnostic> {
-    const EXPECTED: &str = "English prose, with other languages only in <d>[Chinese] ...</d> or quoted dialogue and on-screen text";
-    if let Some(range) = first_cjk_run(prose) {
-        let text = prompt.get(range.clone()).unwrap_or_default();
-        return Some(prompt_rule_diagnostic(
-            "app.prompt_help_english_body",
-            "error",
-            format!(
-                "This model needs an English prompt body, but \"{text}\" is outside dialogue and quoted on-screen text. Self-hosted H3 and Gemini Omni do not translate it. Write it in English."
-            ),
-            EXPECTED,
-            Some(range),
-        ));
-    }
-    let compiled = compiled?;
-    let range = first_cjk_run(&unquoted_prose(&compiled.text))?;
-    let text = compiled.text.get(range).unwrap_or_default();
-    Some(prompt_rule_diagnostic(
-        "app.prompt_help_english_body",
-        "error",
-        format!(
-            "This model needs an English prompt body, but a reference expands to \"{text}\" in the compiled prompt. Replace the bare reference with @{{entity#image}} plus an English anchor phrase, or with @{{entity#anchor}} when the entity has an English anchor."
-        ),
-        EXPECTED,
-        None,
-    ))
-}
-
-fn key_order_diagnostic(
-    prompt: &str,
-    rules: &PromptRules,
-    compiled: Option<&CompiledPromptFacts>,
-) -> Option<PromptProposalDiagnostic> {
-    let range = 0..prompt.len();
-    let has_references = compiled.map_or_else(
-        || {
-            rules.reference_inputs
-                || scan_references(prompt, std::slice::from_ref(&range))
-                    .next()
-                    .is_some()
-        },
-        |compiled| compiled.has_references,
-    );
-    let expected: &[&str] = if has_references && !rules.first_frame && !rules.last_frame {
-        &REFERENCE_KEYS
-    } else {
-        &PLAIN_KEYS
-    };
-    let found = prompt
-        .lines()
-        .filter_map(|line| {
-            let (key, _) = line.split_once(':')?;
-            REFERENCE_KEYS
-                .iter()
-                .chain(&PLAIN_KEYS)
-                .copied()
-                .find(|known| *known == key.trim())
-        })
-        .collect::<Vec<_>>();
-    (found != expected).then(|| {
-        prompt_rule_diagnostic(
-            "app.prompt_help_key_order",
-            "warning",
-            "The top-level keys do not match the node's inputs: reference inputs take six keys; no references, or a frame input, take three.",
-            expected.join(", "),
-            None,
-        )
-    })
 }
 
 fn reference_order_diagnostics(
@@ -3526,6 +3308,51 @@ fn visual_task_diagnostics(
         .collect()
 }
 
+fn prompt_policy_diagnostics(
+    prompt: &str,
+    rules: &PromptRules,
+    compiled: Option<&CompiledPromptFacts>,
+) -> Vec<PromptProposalDiagnostic> {
+    let Some(effective) = rules.policy else {
+        return Vec::new();
+    };
+    let range = 0..prompt.len();
+    let has_references = compiled.map_or_else(
+        || {
+            rules.reference_inputs
+                || scan_references(prompt, std::slice::from_ref(&range))
+                    .next()
+                    .is_some()
+        },
+        |compiled| compiled.has_references,
+    );
+    check_prompt_policy(&PromptPolicyInput {
+        effective,
+        origin: PromptOrigin::Proposal,
+        keeps_language: rules.keeps_language,
+        prompt,
+        first_frame: rules.first_frame,
+        last_frame: rules.last_frame,
+        has_references,
+        reference_texts: compiled
+            .map(|compiled| compiled.reference_texts.as_slice())
+            .unwrap_or_default(),
+        rendered: compiled.and_then(|compiled| compiled.rendered.as_deref()),
+    })
+    .into_iter()
+    .map(|finding| {
+        PromptProposalDiagnostic::new(
+            finding.code.as_str(),
+            finding.severity.as_str(),
+            finding.message,
+            Some(finding.field),
+            Some(finding.expected),
+            finding.prompt_range.or(finding.reference_range),
+        )
+    })
+    .collect()
+}
+
 fn check_prompt_rules(
     prompt: &str,
     rules: &PromptRules,
@@ -3547,15 +3374,7 @@ fn check_prompt_rules(
             )
         })
         .collect::<Vec<_>>();
-    if rules.minimax_h3 {
-        diagnostics.extend(frame_sentence_diagnostic(prompt, rules));
-    }
-    if rules.english_body {
-        diagnostics.extend(english_body_diagnostic(prompt, &prose, compiled));
-    }
-    if rules.minimax_format {
-        diagnostics.extend(key_order_diagnostic(prompt, rules, compiled));
-    }
+    diagnostics.extend(prompt_policy_diagnostics(prompt, rules, compiled));
     if rules.video
         && rules.syntax == PromptSlotSyntax::semantic_omit()
         && let Some(compiled) = compiled
@@ -3837,7 +3656,11 @@ pub(crate) async fn validate_proposed_prompt(
             ));
         }
         Ok(CompileResult::Ready(plan)) => {
-            for diagnostic in plan.diagnostics() {
+            for diagnostic in plan
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| !is_prompt_policy_code(diagnostic.code()))
+            {
                 validation.push(compile_diagnostic(diagnostic, prompt, rules.is_some()));
             }
             if schema.is_some() {
@@ -4116,10 +3939,14 @@ impl AppHandle {
                 let source = semantic_snapshot.text(row.file()).unwrap_or_default();
                 let expected_revision = workspace::FileRevision::from_bytes(source.as_bytes());
                 let node_key = project_model::NodeKey::new(row.scope().clone(), node.clone());
+                let mut edit = SemanticGenerationRecipeEdit::new().with_prompt(proposed_prompt);
+                if row.generation_kind() == Some(GenerationKind::Video) {
+                    edit = edit.with_checked_prompt();
+                }
                 update_semantic_generation_recipe_in_runtime(
                     &handle,
                     node_key,
-                    SemanticGenerationRecipeEdit::new().with_prompt(proposed_prompt),
+                    edit,
                     expected_revision,
                 )
                 .await?;
@@ -4459,7 +4286,13 @@ pub(crate) async fn freeze_prompt_help_context(
 mod tests {
     use super::*;
     use crate::builtin_assets::find_builtin_skill;
+    use crate::prompt_policy::{
+        BOTH_FRAMES_SENTENCE, FIRST_FRAME_SENTENCE, LAST_FRAME_SENTENCE, REFERENCE_KEYS,
+    };
     use agent::{PromptDecision, PromptDecisionView, SessionMessage, ToolCallView};
+    use providers::{
+        PromptLanguage, PromptPolicy, ReferenceExpansion, ServerRewrite, VideoPromptFormat,
+    };
 
     fn pack_input() -> PromptHelpPackInput {
         PromptHelpPackInput {
@@ -5192,17 +5025,22 @@ mod tests {
 
     #[test]
     fn video_nodes_receive_the_format_rules_of_their_model() {
-        let section = |family: &str, model: &str, provider: &str| {
-            format_rules_section(GenerationKind::Video, family, model, provider)
-                .expect("format rules")
+        let section = |model: &str| {
+            format_rules_section(model, undeclared_policy(model)).expect("format rules")
         };
-        let minimax = section("minimax-h3", "MiniMax-H3", "studio");
-        assert_eq!(minimax.reference, MINIMAX_H3_FORMAT);
+        let minimax = section("MiniMax-H3");
+        assert_eq!(
+            minimax.reference,
+            video_format_reference(VideoPromptFormat::MinimaxH3)
+        );
         assert!(minimax.body.len() <= 10_240);
         assert!(minimax.body.contains("## 7. From the storyboard row"));
         assert!(!minimax.body.contains("## 8. Capacity"));
-        let omni = section("", "gemini-omni-1.2-flash", "google");
-        assert_eq!(omni.reference, GEMINI_OMNI_FORMAT);
+        let omni = section("gemini-omni-1.2-flash");
+        assert_eq!(
+            omni.reference,
+            video_format_reference(VideoPromptFormat::GeminiOmni)
+        );
         assert_eq!(
             omni.body,
             include_str!(
@@ -5210,21 +5048,37 @@ mod tests {
             )
         );
         assert_eq!(
-            section("", "video-preview", "studio").reference,
+            section("video-preview").reference,
             "references/methods/formatRules/generic.md"
         );
-        assert!(
-            format_rules_section(
-                GenerationKind::Video,
-                "",
-                TITLE_CARD_MODEL_ID,
-                "openflow-local"
-            )
-            .is_none()
+        let declared = ModelParameterSchema::new(
+            "studio",
+            "night-shift",
+            "seedance-2.0",
+            providers::MediaType::Video,
+        )
+        .with_prompt_policy(PromptPolicy::new(
+            VideoPromptFormat::MinimaxH3,
+            PromptLanguage::English,
+            ReferenceExpansion::EnglishAnchor,
+            ServerRewrite::None,
+        ));
+        assert_eq!(
+            format_rules_section("night-shift", declared.effective_prompt_policy())
+                .expect("format rules")
+                .reference,
+            minimax.reference
         );
-        for kind in [GenerationKind::Image, GenerationKind::Audio] {
-            assert!(format_rules_section(kind, "minimax-h3", "MiniMax-H3", "studio").is_none());
-        }
+        assert!(
+            format_rules_section(TITLE_CARD_MODEL_ID, undeclared_policy(TITLE_CARD_MODEL_ID))
+                .is_none()
+        );
+        assert!(format_rules_section("MiniMax-H3", None).is_none());
+    }
+
+    fn undeclared_policy(model: &str) -> Option<EffectivePromptPolicy> {
+        ModelParameterSchema::new("studio", model, "", providers::MediaType::Video)
+            .effective_prompt_policy()
     }
 
     #[test]
@@ -5235,7 +5089,7 @@ mod tests {
                 .expect("video prompting skill")
                 .content
                 .to_owned();
-            input.format_rules = format_rules_section(GenerationKind::Video, "", model, "studio");
+            input.format_rules = format_rules_section(model, undeclared_policy(model));
             let rules = input.format_rules.expect("format rules");
             let section = format!(
                 "</skill>\n<format_rules reference=\"{}\" scope=\"builtin\">\n{}\n</format_rules>\n",
@@ -5282,14 +5136,11 @@ mod tests {
     }
 
     fn prompt_rules(model: &str, first_frame: bool, last_frame: bool) -> PromptRules {
-        let format = video_format_reference_for_model("", model, "studio");
-        let minimax_h3 = is_minimax_h3(format, "", model);
         PromptRules {
             syntax: ModelParameterSchema::new("studio", model, "", providers::MediaType::Video)
                 .effective_prompt_slot_syntax(),
-            minimax_format: format == MINIMAX_H3_FORMAT,
-            minimax_h3,
-            english_body: minimax_h3 || format == GEMINI_OMNI_FORMAT,
+            policy: undeclared_policy(model),
+            keeps_language: false,
             video: true,
             first_frame,
             last_frame,
@@ -5298,9 +5149,10 @@ mod tests {
         }
     }
 
-    fn compiled_facts(text: &str, image_roles: &[InputRole]) -> CompiledPromptFacts {
+    fn compiled_facts(image_roles: &[InputRole]) -> CompiledPromptFacts {
         CompiledPromptFacts {
-            text: text.to_owned(),
+            rendered: None,
+            reference_texts: Vec::new(),
             image_roles: image_roles.to_vec(),
             has_references: image_roles.iter().any(|role| !is_frame_role(*role)),
         }
@@ -5318,6 +5170,7 @@ mod tests {
                     diagnostic
                         .code()
                         .trim_start_matches("app.prompt_help_")
+                        .trim_start_matches("project_model.prompt.")
                         .to_owned(),
                     diagnostic.severity().to_owned(),
                 )
@@ -5408,7 +5261,10 @@ mod tests {
 
     #[test]
     fn frame_sentences_match_the_format_file_and_the_bound_frames() {
-        let format = format_rule_for_prompt_help(MINIMAX_H3_FORMAT).expect("format rules");
+        let format = format_rule_for_prompt_help(video_format_reference(
+            VideoPromptFormat::MinimaxH3,
+        ))
+        .expect("format rules");
         for (first_frame, last_frame, sentence) in [
             (true, false, FIRST_FRAME_SENTENCE),
             (true, true, BOTH_FRAMES_SENTENCE),
@@ -5449,7 +5305,7 @@ mod tests {
                 let diagnostics =
                     check_prompt_rules(&format!("{unfilled}\n\n{PLAIN_BODY}"), &rules, None);
                 assert_eq!(diagnostics.len(), 1, "{unfilled}");
-                assert_eq!(diagnostics[0].code(), "app.prompt_help_frame_line");
+                assert_eq!(diagnostics[0].code(), "project_model.prompt.frame_line");
                 assert!(diagnostics[0].message().contains("Replace N"));
             }
         }
@@ -5475,28 +5331,36 @@ mod tests {
         );
         let h3 = prompt_rules("MiniMax-H3", false, false);
         let omni = prompt_rules("gemini-omni-1.2-flash", false, false);
+        let quoted = spoken.replace(
+            "<d>[Chinese] 末班车走了。</d>",
+            "\"末班车走了。\"",
+        );
         assert_eq!(found_codes(&spoken, &h3, None), no_findings());
-        assert_eq!(found_codes(&spoken, &omni, None), no_findings());
+        assert_eq!(found_codes(&quoted, &omni, None), no_findings());
+        assert_eq!(
+            found_codes(&spoken, &omni, None),
+            [finding("markup", "error")]
+        );
 
-        let prompt = format!("{spoken} 她站着 still.");
-        for rules in [&h3, &omni] {
+        for (rules, prompt) in [(&h3, &spoken), (&omni, &quoted)] {
+            let prompt = format!("{prompt} 她站着 still.");
             let diagnostics = check_prompt_rules(&prompt, rules, None);
             assert_eq!(diagnostics.len(), 1);
-            assert_eq!(diagnostics[0].code(), "app.prompt_help_english_body");
+            assert_eq!(diagnostics[0].code(), "project_model.prompt.language");
             assert_eq!(diagnostics[0].severity(), "error");
             let range = diagnostics[0].range().expect("range").clone();
             assert_eq!(&prompt[range], "她站着");
         }
         for model in ["hailuo-02", "Seedance-2.0", "video-preview"] {
             assert!(
-                !found_codes(&prompt, &prompt_rules(model, false, false), None)
-                    .contains(&finding("english_body", "error")),
+                !found_codes("她站着。", &prompt_rules(model, false, false), None)
+                    .contains(&finding("language", "error")),
                 "{model}"
             );
         }
         assert_eq!(
             found_codes("a 5\" gap\n她站着 \"still\"", &omni, None),
-            [finding("english_body", "error")]
+            [finding("language", "error")]
         );
         assert_eq!(
             found_codes("A 5\" tall sign reads \"营业中\".", &omni, None),
@@ -5507,14 +5371,19 @@ mod tests {
     #[test]
     fn chinese_descriptions_expanded_by_a_bare_reference_are_blocked() {
         let omni = prompt_rules("gemini-omni-1.2-flash", false, false);
-        let compiled = |text: &str| compiled_facts(text, &[InputRole::ReferenceImage]);
-        let bare = compiled(" 黑发微乱，穿青色布衣。 waits.");
+        let compiled = |range: Range<usize>, text: &str, chosen: bool| {
+            let mut facts = compiled_facts(&[InputRole::ReferenceImage]);
+            facts.reference_texts = vec![PromptReferenceText::new("linxiao", range, text, chosen)];
+            facts
+        };
+        let bare = compiled(0..10, "黑发微乱，穿青色布衣。", false);
         let diagnostics = check_prompt_rules("@{linxiao} waits.", &omni, Some(&bare));
         assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].code(), "app.prompt_help_english_body");
+        assert_eq!(diagnostics[0].code(), "project_model.prompt.asset_language");
+        assert_eq!(diagnostics[0].field(), Some("linxiao"));
         assert!(diagnostics[0].message().contains("@{entity#image}"));
-        assert!(diagnostics[0].range().is_none());
-        let quoted = compiled("She says \"林霄\".");
+        assert_eq!(diagnostics[0].range(), Some(&(0..10)));
+        let quoted = compiled(10..25, "林霄", true);
         assert_eq!(
             found_codes("She says \"@{linxiao#name}\".", &omni, Some(&quoted)),
             no_findings()
@@ -5528,8 +5397,8 @@ mod tests {
             .join("\n\n");
         let h3 = prompt_rules("MiniMax-H3", false, false);
         let warning = [finding("key_order", "warning")];
-        let referenced = compiled_facts("Rain.", &[InputRole::ReferenceImage]);
-        let text_only = compiled_facts("Rain.", &[]);
+        let referenced = compiled_facts(&[InputRole::ReferenceImage]);
+        let text_only = compiled_facts(&[]);
         assert_eq!(found_codes(&six, &h3, Some(&referenced)), no_findings());
         assert_eq!(
             found_codes(PLAIN_BODY, &h3, Some(&text_only)),
@@ -5557,24 +5426,15 @@ mod tests {
         let warning = finding("reference_order", "warning");
         let reference = InputRole::ReferenceImage;
         assert_eq!(
-            found_codes(
-                prompt,
-                &omni,
-                Some(&compiled_facts(prompt, &[reference; 3]))
-            ),
+            found_codes(prompt, &omni, Some(&compiled_facts(&[reference; 3]))),
             no_findings()
         );
         assert_eq!(
-            found_codes(
-                prompt,
-                &omni,
-                Some(&compiled_facts(prompt, &[reference; 2]))
-            ),
+            found_codes(prompt, &omni, Some(&compiled_facts(&[reference; 2]))),
             [warning]
         );
         let with_frames = [InputRole::FirstFrame, InputRole::LastFrame, reference];
-        let diagnostics =
-            check_prompt_rules(prompt, &omni, Some(&compiled_facts(prompt, &with_frames)));
+        let diagnostics = check_prompt_rules(prompt, &omni, Some(&compiled_facts(&with_frames)));
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].message().contains("first-frame"));
         assert_eq!(found_codes(prompt, &omni, None), no_findings());

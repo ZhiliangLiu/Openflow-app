@@ -35,7 +35,9 @@ use app::model_capability::{
     ModelFit, ModelFitReason, ModelSwitchLoss, ShotCapabilityRequirements, ShotInputCounts,
     VideoPromptFormat, diff_model_switch, explain_model_fit, shot_input_counts,
 };
-use app::{CanvasDocument, CancellationToken, escape_xml_attribute, escape_xml_text};
+use app::{
+    CanvasDocument, CancellationToken, PromptLanguage, escape_xml_attribute, escape_xml_text,
+};
 
 use crate::canvas::candidate_strip::{
     CandidateStrip, ScratchEntityTarget, ScratchNewVariantTarget,
@@ -7695,7 +7697,7 @@ fn prompt_format_label(format: VideoPromptFormat) -> String {
         VideoPromptFormat::MinimaxH3 => t!("design.prompt_format.minimax_h3"),
         VideoPromptFormat::GeminiOmni => t!("design.prompt_format.gemini_omni"),
         VideoPromptFormat::Seedance => t!("design.prompt_format.seedance"),
-        _ => t!("design.prompt_format.generic"),
+        VideoPromptFormat::Generic => t!("design.prompt_format.generic"),
     }
     .into_owned()
 }
@@ -12402,6 +12404,43 @@ impl SemanticInspector {
         )
     }
 
+    fn prompt_language_control(
+        &self,
+        row: &app::SymbolRow,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let schema = self.generation_schema.as_ref()?;
+        let effective = schema
+            .prompt_policy()
+            .filter(|effective| effective.policy.language == PromptLanguage::English)?;
+        let kept = row
+            .generation_prompt_metadata()
+            .keeps_language_for(schema.provider(), schema.model());
+        let description = if effective.declared {
+            t!(
+                "workspace.inspector.generation.keep_language_detail",
+                model = schema.model()
+            )
+        } else {
+            t!(
+                "workspace.inspector.generation.keep_language_unverified",
+                model = schema.model()
+            )
+        };
+        Some(
+            SwitchField::new("generation-keep-prompt-language", kept)
+                .label(t!("workspace.inspector.generation.keep_language").into_owned())
+                .description(description.into_owned())
+                .with_size(ComponentSize::Small)
+                .divider(false)
+                .disabled(self.saving || self.generation_busy)
+                .on_change(cx.listener(|inspector, kept: &bool, window, cx| {
+                    inspector.set_prompt_language_kept(*kept, window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn model_fit_summary(
         &self,
         inputs: &ShotInputCounts,
@@ -13959,10 +13998,52 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(node) = self.generation_node_id() else {
+        let edit = self
+            .generation_recipe
+            .as_ref()
+            .and_then(|current| generation_recipe_edit(current, &recipe));
+        if let Some(edit) = edit {
+            let title_card = local_title_card_model(recipe.provider(), recipe.model());
+            self.commit_generation_edit(edit, title_card, notice, window, cx);
+        }
+    }
+
+    fn set_prompt_language_kept(
+        &mut self,
+        kept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.generation_busy {
+            return;
+        }
+        let (Some(current), Some(schema)) = (
+            self.generation_recipe.clone(),
+            self.generation_schema.clone(),
+        ) else {
             return;
         };
-        let Some(current) = self.generation_recipe.clone() else {
+        let next = current
+            .with_params(self.schema_params(cx))
+            .with_prompt(&self.live_prompt(cx));
+        let edit = generation_recipe_edit(&current, &next).unwrap_or_default();
+        let edit = if kept {
+            edit.with_kept_language(schema.provider(), schema.model())
+        } else {
+            edit.without_kept_language()
+        };
+        self.commit_generation_edit(edit, false, None, window, cx);
+    }
+
+    fn commit_generation_edit(
+        &mut self,
+        edit: app::SemanticGenerationRecipeEdit,
+        title_card: bool,
+        notice: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.generation_node_id() else {
             return;
         };
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
@@ -13985,10 +14066,6 @@ impl SemanticInspector {
         let Some(source) = snapshot.text(row.file()) else {
             return;
         };
-        let Some(edit) = generation_recipe_edit(&current, &recipe) else {
-            return;
-        };
-        let title_card = local_title_card_model(recipe.provider(), recipe.model());
         if title_card {
             self.title_card_preview_after_save = true;
         }
@@ -17097,6 +17174,10 @@ impl SemanticInspector {
         )
         .into_owned();
         let recipe_dirty = self.generation_recipe_dirty(cx);
+        let prompt_language = self
+            .is_video_shot()
+            .then(|| self.prompt_language_control(row, cx))
+            .flatten();
         let (model_switch_banner, model_fit, continuity) = if self.is_video_shot() {
             let prompt = self.live_prompt(cx);
             let inputs = shot_input_counts(
@@ -17276,6 +17357,7 @@ impl SemanticInspector {
                                         ),
                                 ),
                         )
+                        .when_some(prompt_language, |panel, control| panel.child(control))
                         .when_some(self.prompt_help_bar.clone(), |panel, bar| {
                             panel.child(self.revealed_prompt_help(bar))
                         })

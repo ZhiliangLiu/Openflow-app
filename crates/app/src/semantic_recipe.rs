@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use project_model::{
     Diagnostic, DiagnosticCode, FileDelta, GenerationRecipeAttribute, GenerationRecipeSource,
-    NodeKey, Severity, SourceFile, SymbolCategory, escape_xml_attribute, escape_xml_text,
-    is_generation_parameter_name, parse_generation_recipe_source, parse_source,
+    NodeKey, PromptMetadata, Severity, SourceFile, SymbolCategory, escape_xml_attribute,
+    escape_xml_text, is_generation_parameter_name, parse_generation_recipe_source, parse_source,
 };
 use types::CancellationToken;
 use workspace::{FileRevision, WorkspacePath};
@@ -44,6 +44,14 @@ pub struct SemanticGenerationRecipeEdit {
     model: Option<SemanticGenerationModel>,
     parameters: Vec<ParameterChange>,
     prompt: Option<String>,
+    checked_prompt: bool,
+    language_choice: Option<LanguageChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LanguageChoice {
+    Keep { provider: String, model: String },
+    Follow,
 }
 
 impl SemanticGenerationRecipeEdit {
@@ -73,6 +81,42 @@ impl SemanticGenerationRecipeEdit {
     pub fn with_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.prompt = Some(prompt.into());
         self
+    }
+
+    pub fn with_checked_prompt(mut self) -> Self {
+        self.checked_prompt = true;
+        self
+    }
+
+    pub fn with_kept_language(
+        mut self,
+        provider: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        self.language_choice = Some(LanguageChoice::Keep {
+            provider: provider.into(),
+            model: model.into(),
+        });
+        self
+    }
+
+    pub fn without_kept_language(mut self) -> Self {
+        self.language_choice = Some(LanguageChoice::Follow);
+        self
+    }
+
+    fn prompt_metadata(&self, current: &PromptMetadata) -> PromptMetadata {
+        let mut metadata = current.clone();
+        if self.checked_prompt {
+            metadata = metadata.with_checked();
+        }
+        match &self.language_choice {
+            Some(LanguageChoice::Keep { provider, model }) => {
+                metadata.with_kept_language(provider, model)
+            }
+            Some(LanguageChoice::Follow) => metadata.without_kept_language(),
+            None => metadata,
+        }
     }
 }
 
@@ -313,9 +357,7 @@ fn recipe_edits(
             replacement,
         });
     }
-    if let Some(prompt) = edit.prompt.as_ref() {
-        edits.push(prompt_edit(source, recipe, prompt)?);
-    }
+    edits.extend(prompt_edits(source, recipe, edit)?);
     edits.retain(|edit| edit.replacement != edit.expected);
     Ok(edits)
 }
@@ -408,20 +450,59 @@ pub(crate) fn prompt_edit(
     prompt: &str,
 ) -> Result<RecipeTextEdit, AppError> {
     let escaped = escape_xml_text(prompt);
-    let range = if recipe.prompt_self_closing() {
-        recipe.prompt().range().clone()
-    } else {
-        recipe.prompt_content().range().clone()
-    };
+    let element = recipe.prompt().range().clone();
+    match (recipe.prompt_self_closing(), escaped.is_empty()) {
+        (true, false) => replacement_edit(
+            source,
+            element,
+            format!("{}{escaped}</prompt>", recipe.prompt_metadata().start_tag()),
+        ),
+        (true, true) => {
+            let unchanged = source.get(element.clone()).unwrap_or_default().to_owned();
+            replacement_edit(source, element, unchanged)
+        }
+        (false, _) => {
+            replacement_edit(source, recipe.prompt_content().range().clone(), escaped)
+        }
+    }
+}
+
+fn prompt_edits(
+    source: &str,
+    recipe: &GenerationRecipeSource,
+    edit: &SemanticGenerationRecipeEdit,
+) -> Result<Vec<RecipeTextEdit>, AppError> {
+    let metadata = edit.prompt_metadata(recipe.prompt_metadata());
+    let metadata_changed = &metadata != recipe.prompt_metadata();
+    let element = recipe.prompt().range().clone();
+    if metadata_changed && recipe.prompt_self_closing() {
+        let content = escape_xml_text(edit.prompt.as_deref().unwrap_or_default());
+        let replacement = format!("{}{content}</prompt>", metadata.start_tag());
+        return Ok(vec![replacement_edit(source, element, replacement)?]);
+    }
+    let mut edits = Vec::new();
+    if metadata_changed {
+        edits.push(replacement_edit(
+            source,
+            element.start..recipe.prompt_content().range().start,
+            metadata.start_tag(),
+        )?);
+    }
+    if let Some(prompt) = &edit.prompt {
+        edits.push(prompt_edit(source, recipe, prompt)?);
+    }
+    Ok(edits)
+}
+
+fn replacement_edit(
+    source: &str,
+    range: Range<usize>,
+    replacement: String,
+) -> Result<RecipeTextEdit, AppError> {
     let expected = source
         .get(range.clone())
         .ok_or_else(|| app_error("project_model.invalid_schema"))?
         .to_owned();
-    let replacement = match (recipe.prompt_self_closing(), escaped.is_empty()) {
-        (true, false) => format!("<prompt>{escaped}</prompt>"),
-        (true, true) => expected.clone(),
-        (false, _) => escaped,
-    };
     Ok(RecipeTextEdit {
         range,
         expected,

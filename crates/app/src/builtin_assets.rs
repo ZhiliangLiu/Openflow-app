@@ -1,3 +1,5 @@
+use providers::VideoPromptFormat;
+
 use crate::template_catalog::TemplateKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,10 +459,8 @@ pub(crate) fn find_builtin_skill_reference(
         .find(|reference| reference.skill == skill && reference.path == path)
 }
 
-/// Ends the part of a format file that prompt help injects. Chat sessions read the whole file.
 pub(crate) const PROMPT_HELP_FORMAT_CUTOFF: &str = "<!-- openflow:prompt-help-cutoff -->";
 
-/// A format file up to this many bytes is injected whole and needs no cutoff marker.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "only tests compare format file sizes with it")
@@ -476,30 +476,13 @@ pub(crate) fn format_rule_for_prompt_help(reference_path: &str) -> Option<&'stat
     )
 }
 
-pub(crate) fn video_format_reference_for_model(
-    family: &str,
-    model: &str,
-    provider: &str,
-) -> &'static str {
-    // The model decides first, because a provider named after one model can also host others.
-    for name in [format!("{family} {model}"), provider.to_owned()] {
-        let name = name.to_lowercase();
-        let matches = |needles: &[&str]| needles.iter().any(|needle| name.contains(needle));
-        if matches(&["gemini-omni", "gemini_omni"]) {
-            return "references/methods/formatRules/geminiOmni.md";
-        }
-        if matches(&["seedance"]) {
-            return "references/methods/formatRules/seedance.md";
-        }
-        if matches(&["minimax", "hailuo", "h3"]) {
-            return "references/methods/formatRules/minimaxH3.md";
-        }
-        // A known model without a format file must not take its format from the provider name.
-        if matches(&["veo", "kling"]) {
-            break;
-        }
+pub(crate) fn video_format_reference(format: VideoPromptFormat) -> &'static str {
+    match format {
+        VideoPromptFormat::MinimaxH3 => "references/methods/formatRules/minimaxH3.md",
+        VideoPromptFormat::GeminiOmni => "references/methods/formatRules/geminiOmni.md",
+        VideoPromptFormat::Seedance => "references/methods/formatRules/seedance.md",
+        VideoPromptFormat::Generic => "references/methods/formatRules/generic.md",
     }
-    "references/methods/formatRules/generic.md"
 }
 
 pub(crate) fn find_builtin_skill(name: &str) -> Option<&'static BuiltinSkill> {
@@ -523,8 +506,9 @@ mod tests {
     use super::{
         BuiltinSkillCategory, PROMPT_HELP_FORMAT_CUTOFF, PROMPT_HELP_FORMAT_SPLIT_THRESHOLD,
         find_builtin_skill, find_builtin_skill_reference, format_rule_for_prompt_help,
-        video_format_reference_for_model,
+        video_format_reference,
     };
+    use providers::VideoPromptFormat;
 
     const GENERIC: &str = "references/methods/formatRules/generic.md";
     const GEMINI_OMNI: &str = "references/methods/formatRules/geminiOmni.md";
@@ -567,24 +551,15 @@ mod tests {
     }
 
     #[test]
-    fn video_models_map_to_their_format_file() {
-        for (family, model, provider, expected) in [
-            ("minimax-h3", "MiniMax-H3", "studio", MINIMAX_H3),
-            ("", "hailuo-02", "studio", MINIMAX_H3),
-            ("", "video-01", "minimax", MINIMAX_H3),
-            ("", "gemini-omni-1.2-flash", "google", GEMINI_OMNI),
-            ("gemini_omni", "omni", "minimax-gateway", GEMINI_OMNI),
-            ("", "Seedance-2.0", "studio", SEEDANCE),
-            ("veo", "veo-3.1", "google", GENERIC),
-            ("veo", "veo-3.1", "minimax-gateway", GENERIC),
-            ("", "kling-v3", "seedance-studio", GENERIC),
-            ("", "", "", GENERIC),
+    fn every_prompt_format_has_its_format_file() {
+        for (format, expected) in [
+            (VideoPromptFormat::MinimaxH3, MINIMAX_H3),
+            (VideoPromptFormat::GeminiOmni, GEMINI_OMNI),
+            (VideoPromptFormat::Seedance, SEEDANCE),
+            (VideoPromptFormat::Generic, GENERIC),
         ] {
-            assert_eq!(
-                video_format_reference_for_model(family, model, provider),
-                expected,
-                "{family} {model} {provider}"
-            );
+            assert_eq!(video_format_reference(format), expected);
+            assert!(find_builtin_skill_reference("workflow", expected).is_some());
         }
     }
 
