@@ -966,12 +966,16 @@ fn policy_findings(diagnostics: &[app::Diagnostic]) -> Vec<(&'static str, bool)>
 #[tokio::test]
 async fn saved_video_prompts_are_checked_against_the_declared_policy_before_generation() {
     let checked = " checks=\"1\"";
-    let kept = " keep-language-for=\"fake/night-shift\"";
-    let kept_elsewhere = " keep-language-for=\"fake/day-shift\"";
+    let kept = " checks=\"1\" keep-language-for=\"fake/night-shift\"";
+    let kept_elsewhere = " checks=\"1\" keep-language-for=\"fake/day-shift\"";
     let chinese = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", "[Shot 1] 雨夜。");
     let dialogue = PLAIN_H3_PROMPT.replace(
         "[Shot 1] Rain.",
         "[Shot 1] She says, &lt;d>[Chinese] 走吧。&lt;/d> under a sign reading “出口”.",
+    );
+    let quoted_dialogue = PLAIN_H3_PROMPT.replace(
+        "[Shot 1] Rain.",
+        "[Shot 1] The woman (S1) says in a low voice, “走吧。”",
     );
     let long = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", &format!("[Shot 1] {}", "a".repeat(4_000)));
     let bare = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", "[Shot 1] @{linxiao} waits.");
@@ -996,12 +1000,28 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
             vec![("project_model.prompt.key_order", false)],
         ),
         (
-            "chinese",
+            "legacy-chinese",
             true,
             "",
             chinese.clone(),
+            true,
+            vec![("project_model.prompt.language", false)],
+        ),
+        (
+            "chinese",
+            true,
+            checked,
+            chinese.clone(),
             false,
             vec![("project_model.prompt.language", true)],
+        ),
+        (
+            "quoted-dialogue",
+            true,
+            checked,
+            quoted_dialogue,
+            false,
+            vec![("project_model.prompt.markup", true)],
         ),
         (
             "kept",
@@ -1019,8 +1039,9 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
             false,
             vec![("project_model.prompt.language", true)],
         ),
+        ("long", true, checked, long.clone(), true, vec![]),
         (
-            "too-long",
+            "long-on-colab",
             true,
             "",
             long,
@@ -1030,7 +1051,7 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
         (
             "asset-fallback",
             true,
-            " checks=\"1\" keep-language-for=\"fake/night-shift\"",
+            kept,
             bare,
             false,
             vec![("project_model.prompt.asset_language", true)],
@@ -1039,20 +1060,25 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
     ];
     for (name, declared, attributes, prompt, is_ready, expected) in cases {
         let temp = tempfile::tempdir().expect("temp");
+        let provider = if name == "long-on-colab" {
+            "colab"
+        } else {
+            "fake"
+        };
         let mut schema =
-            ModelParameterSchema::new("fake", "night-shift", "fake", providers::MediaType::Video);
+            ModelParameterSchema::new(provider, "night-shift", "fake", providers::MediaType::Video);
         if declared {
             schema = schema.with_prompt_policy(self_hosted_h3_policy());
         }
         let ports = PlatformPorts::default()
             .with_semantic_media_facts(Arc::new(FakeFacts::new()) as Arc<dyn MediaFactsBackend>)
             .with_semantic_media_provider(Arc::new(FakeProvider::video(
-                "fake",
+                provider,
                 "night-shift",
                 schema,
             )));
         let (mut app, handle) = start_with_ports(&temp, ports).await;
-        create_project(&handle, &temp, "fake", "night-shift").await;
+        create_project(&handle, &temp, provider, "night-shift").await;
         for (path, content) in [
             (
                 "entities/linxiao.xml",
@@ -1061,7 +1087,7 @@ async fn saved_video_prompts_are_checked_against_the_declared_policy_before_gene
             (
                 "canvases/main/nodes/clip.xml",
                 format!(
-                    "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"fake\" model=\"night-shift\" />\n  <prompt{attributes}>{prompt}</prompt>\n</video-gen>\n"
+                    "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"{provider}\" model=\"night-shift\" />\n  <prompt{attributes}>{prompt}</prompt>\n</video-gen>\n"
                 ),
             ),
         ] {

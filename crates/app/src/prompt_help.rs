@@ -29,13 +29,15 @@ use crate::agent_queries::{
 };
 use crate::builtin_assets::{format_rule_for_prompt_help, video_format_reference};
 use crate::local_compositor::TITLE_CARD_MODEL_ID;
+use crate::model_capability::quoted_spans;
 use crate::platform_entry::{
     extract_reference_video_frame, model_task, probe_reference_video_facts,
     select_reference_video_frame,
 };
 use crate::prompt_policy::{
     PromptOrigin, PromptPolicyInput, check_prompt_policy, is_cjk, is_frame_role,
-    is_prompt_policy_code, is_quoted, plan_has_references, unquoted_prose, uses_frame_sentences,
+    is_prompt_policy_code, is_quoted, known_duration, maximum_prompt_characters,
+    plan_has_references, unquoted_prose, uses_frame_sentences,
 };
 use crate::semantic_canvas::{film_ordered_shots, result_path_for_key};
 use crate::semantic_recipe::{
@@ -1537,6 +1539,28 @@ fn storyboard_section(
         });
     let section = sections.next()?;
     sections.next().is_none().then_some(section)
+}
+
+fn spoken_lines(rows: &[StoryboardRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| row.audio_dialogue.trim())
+        .flat_map(|cell| {
+            let mut lines = quoted_spans(cell);
+            lines.push(cell);
+            lines
+        })
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+pub(crate) fn storyboard_spoken_lines(
+    core: &project_model::SemanticSnapshot,
+    node: &SymbolId,
+) -> Vec<String> {
+    storyboard_section(core, node)
+        .map(|section| spoken_lines(&section.rows))
+        .unwrap_or_default()
 }
 
 fn image_mime_type(path: &str) -> Option<&'static str> {
@@ -3062,6 +3086,8 @@ struct PromptRules {
     syntax: PromptSlotSyntax,
     policy: Option<EffectivePromptPolicy>,
     keeps_language: bool,
+    duration_seconds: Option<f64>,
+    maximum_characters: Option<usize>,
     video: bool,
     first_frame: bool,
     last_frame: bool,
@@ -3149,6 +3175,19 @@ fn collect_prompt_rules(
         keeps_language: row
             .generation_prompt_metadata()
             .keeps_language_for(&provider, &model),
+        duration_seconds: known_duration(
+            row.generation_params()
+                .and_then(|params| params.get("duration")),
+            schema
+                .and_then(|schema| {
+                    schema
+                        .parameters()
+                        .iter()
+                        .find(|parameter| parameter.key() == "duration")
+                })
+                .and_then(|parameter| parameter.default_value()),
+        ),
+        maximum_characters: maximum_prompt_characters(&provider),
         video,
         first_frame: roles.contains(&InputRole::FirstFrame),
         last_frame: roles.contains(&InputRole::LastFrame),
@@ -3326,6 +3365,7 @@ fn prompt_policy_diagnostics(
         },
         |compiled| compiled.has_references,
     );
+    let spoken_lines = spoken_lines(&rules.storyboard_rows);
     check_prompt_policy(&PromptPolicyInput {
         effective,
         origin: PromptOrigin::Proposal,
@@ -3334,10 +3374,13 @@ fn prompt_policy_diagnostics(
         first_frame: rules.first_frame,
         last_frame: rules.last_frame,
         has_references,
+        duration_seconds: rules.duration_seconds,
+        spoken_lines: &spoken_lines,
         reference_texts: compiled
             .map(|compiled| compiled.reference_texts.as_slice())
             .unwrap_or_default(),
         rendered: compiled.and_then(|compiled| compiled.rendered.as_deref()),
+        maximum_characters: rules.maximum_characters,
     })
     .into_iter()
     .map(|finding| {
@@ -5141,6 +5184,8 @@ mod tests {
                 .effective_prompt_slot_syntax(),
             policy: undeclared_policy(model),
             keeps_language: false,
+            duration_seconds: None,
+            maximum_characters: None,
             video: true,
             first_frame,
             last_frame,
@@ -5256,7 +5301,7 @@ mod tests {
     }
 
     fn filled_frame_sentence(sentence: &str) -> String {
-        sentence.replace("Shot N", "Shot 2").replace("S.SS", "6.00")
+        sentence.replace("Shot N", "Shot 1").replace("S.SS", "6.00")
     }
 
     #[test]
@@ -5299,7 +5344,7 @@ mod tests {
         {
             let rules = prompt_rules("MiniMax-H3", first_frame, true);
             for unfilled in [
-                sentence.replace("Shot N", "Shot 2"),
+                sentence.replace("Shot N", "Shot 1"),
                 sentence.replace("S.SS", "6.00"),
             ] {
                 let diagnostics =

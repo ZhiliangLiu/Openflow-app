@@ -854,7 +854,9 @@ A video entry in `model-schemas-json` may declare `promptPolicy`, a sibling of `
 | `format` | `minimax-h3`, `gemini-omni`, `seedance`, `generic` | Format rules given to prompt help, and the structure checked before generation |
 | `language` | `en`, `project` | `en` requires English outside dialogue and quoted on-screen text; `project` accepts the project language |
 | `referenceExpansion` | `english-anchor`, `description` | Text a bare `@{...}` reference expands to. `english-anchor` falls back to the description when the entity has no anchor, and the host reports a non-English fallback |
-| `serverRewrite` | `none`, `unknown`, `optional`, `always` | Whether the service rewrites the prompt. The host only records it and never calls a rewrite service. `minimax-h3` with `none` also limits the compiled prompt to 4,000 characters |
+| `serverRewrite` | `none`, `unknown`, `optional`, `always` | Whether the service rewrites the prompt. The host only records it and never calls a rewrite service. |
+
+The policy sets no prompt length limit. Openflow only applies a limit it knows for the provider: 4,000 characters for provider `colab`.
 
 All four fields are required when `promptPolicy` is present. An unknown field or value, or a policy on an image or audio model, rejects the schema with `providers.invalid_config`. The policy is a host-side declaration: it is never sent to `generate`, and it needs no WIT change.
 

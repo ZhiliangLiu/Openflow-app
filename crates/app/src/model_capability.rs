@@ -17,7 +17,7 @@ const STYLE_REFERENCE: &str = "style-reference";
 const REFERENCE_VIDEO: &str = "reference-video";
 const AUDIO_REFERENCE: &str = "audio-reference";
 const LIP_SYNC_AUDIO: &str = "lip-sync-audio";
-const SPEECH_CUES: [&str; 13] = [
+pub(crate) const SPEECH_CUES: [&str; 13] = [
     "says", "said", "speaks", "asks", "whispers", "shouts", "replies", "voiceover", "说", "问",
     "喊", "台词", "旁白",
 ];
@@ -410,7 +410,7 @@ fn exclusive_conflicts(
         .collect()
 }
 
-fn parse_seconds(value: &str) -> Option<f64> {
+pub(crate) fn parse_seconds(value: &str) -> Option<f64> {
     value
         .trim()
         .trim_end_matches('s')
@@ -483,7 +483,7 @@ fn spoken_lines(prompt: &str) -> Vec<&str> {
         .collect()
 }
 
-fn quoted_spans(line: &str) -> Vec<&str> {
+pub(crate) fn quoted_spans(line: &str) -> Vec<&str> {
     let mut spans = line.split('"').skip(1).step_by(2).collect::<Vec<_>>();
     for (open, close) in [('“', '”'), ('「', '」')] {
         spans.extend(

@@ -1395,11 +1395,12 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
     let (_, directory) = create_semantic_project(&handle, &temp, "batch-policy").await;
     for (id, attributes, prompt) in [
         ("legacy", "", "NODE_LEGACY rain falls."),
-        ("chinese", "", "NODE_CHINESE 雨夜。"),
+        ("legacy-chinese", "", "NODE_OLD 雨夜。"),
+        ("chinese", " checks=\"1\"", "NODE_CHINESE 雨夜。"),
         (
             "kept",
-            " keep-language-for=\"studio/night-shift\"",
-            "NODE_KEPT 雨夜。",
+            " checks=\"1\" keep-language-for=\"studio/night-shift\"",
+            "integrated_multimodal_description: [Shot 1] NODE_KEPT 雨夜。\n\noverall_soundscape: Rain.\n\nnon_diegetic_music: N/A",
         ),
         ("draft", " checks=\"1\"", "NODE_DRAFT rain falls."),
     ] {
@@ -1418,10 +1419,11 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
         .expect("refresh snapshot");
     provider.set_project_directory(directory);
     provider.push_complete("NODE_LEGACY", b"legacy-bytes");
+    provider.push_complete("NODE_OLD", b"old-bytes");
     provider.push_complete("NODE_KEPT", b"kept-bytes");
     let quote = plan(
         &handle,
-        ["legacy", "chinese", "kept", "draft"]
+        ["legacy", "legacy-chinese", "chinese", "kept", "draft"]
             .map(node_key)
             .to_vec(),
     )
@@ -1435,6 +1437,7 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
         .expect("run summary");
     for (id, disposition, code) in [
         ("legacy", RunDisposition::Adopted, None),
+        ("legacy-chinese", RunDisposition::Adopted, None),
         ("kept", RunDisposition::Adopted, None),
         (
             "chinese",
@@ -1464,7 +1467,7 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
             );
         }
     }
-    assert_eq!(provider.generate_calls(), 2);
+    assert_eq!(provider.generate_calls(), 3);
     app.shutdown().await.expect("shutdown");
 }
 

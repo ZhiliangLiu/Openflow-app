@@ -42,8 +42,10 @@ use workspace::{
 use crate::adapters::{
     attachment_store, chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
 };
+use crate::prompt_help::storyboard_spoken_lines;
 use crate::prompt_policy::{
-    PromptOrigin, PromptPolicyInput, check_prompt_policy, plan_has_references,
+    PromptOrigin, PromptPolicyInput, check_prompt_policy, known_duration,
+    maximum_prompt_characters, plan_has_references,
 };
 use crate::semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
@@ -2043,6 +2045,13 @@ fn prompt_policy_diagnostics(
     };
     let metadata = row.generation_prompt_metadata();
     let has_role = |role: InputRole| plan.slots().iter().any(|slot| slot.role() == role);
+    let default_duration = provider_schema
+        .parameters
+        .iter()
+        .find(|parameter| parameter.key == "duration")
+        .and_then(|parameter| parameter.default.as_ref())
+        .and_then(scalar_text);
+    let spoken_lines = storyboard_spoken_lines(core, plan.node());
     check_prompt_policy(&PromptPolicyInput {
         effective,
         origin: PromptOrigin::of(metadata),
@@ -2054,8 +2063,14 @@ fn prompt_policy_diagnostics(
         first_frame: has_role(InputRole::FirstFrame),
         last_frame: has_role(InputRole::LastFrame),
         has_references: plan_has_references(plan),
+        duration_seconds: known_duration(
+            plan.params().get("duration"),
+            default_duration.as_deref(),
+        ),
+        spoken_lines: &spoken_lines,
         reference_texts: plan.reference_texts(),
         rendered: Some(rendered),
+        maximum_characters: maximum_prompt_characters(&provider_schema.provider_id),
     })
     .into_iter()
     .map(|finding| {

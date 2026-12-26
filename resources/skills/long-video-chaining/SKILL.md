@@ -76,7 +76,7 @@ Entry: Section 2 decision tree reaches step 4 (continuous take, face inventory a
   <inputs>
     <ref role="first-frame" target="shot01#t=4.2s" />
   </inputs>
-  <prompt>The woman in the gray wool coat lowers the letter to the cafe table with her right hand, then looks toward the window; medium shot at eye level, about 29° diagonal field of view, fixed camera, overcast daylight from frame left, rain on the window.</prompt>
+  <prompt checks="1">The woman in the gray wool coat lowers the letter to the cafe table with her right hand, then looks toward the window; medium shot at eye level, about 29° diagonal field of view, fixed camera, overcast daylight from frame left, rain on the window.</prompt>
 </video-gen>
 ```
 
@@ -100,7 +100,7 @@ The fixed camera and action continue without cut or time jump, the existing face
   <inputs>
     <ref role="first-frame" target="shot04-keyframe" />
   </inputs>
-  <prompt>The woman in the gray wool coat lifts the cup with her right hand while the man in the dark coat watches from across the table; medium two-shot at eye level, fixed camera, overcast daylight from frame left.</prompt>
+  <prompt checks="1">The woman in the gray wool coat lifts the cup with her right hand while the man in the dark coat watches from across the table; medium two-shot at eye level, fixed camera, overcast daylight from frame left.</prompt>
 </video-gen>
 ```
 
@@ -120,7 +120,7 @@ Here the new clip opens with a man whose face the previous tail frame does not s
   <inputs>
     <ref role="sequence" target="shot07" />
   </inputs>
-  <prompt>Cut to a wider angle across the cafe table: @{shot07#last} supplies only the room layout, table position, lighting and color; @{linxiao/default#image} supplies only the woman's face, hair and gray wool coat; @{zhou/default#image} supplies only the man's face, short dark hair and black apron. The woman in the gray wool coat sits at the table facing frame right; the man in the black apron enters from the counter at frame left and sets a glass beside her cup. Medium two-shot at eye level, fixed camera, overcast daylight from frame left, quiet cafe room tone.</prompt>
+  <prompt checks="1">Cut to a wider angle across the cafe table: @{shot07#last} supplies only the room layout, table position, lighting and color; @{linxiao/default#image} supplies only the woman's face, hair and gray wool coat; @{zhou/default#image} supplies only the man's face, short dark hair and black apron. The woman in the gray wool coat sits at the table facing frame right; the man in the black apron enters from the counter at frame left and sets a glass beside her cup. Medium two-shot at eye level, fixed camera, overcast daylight from frame left, quiet cafe room tone.</prompt>
 </video-gen>
 ```
 

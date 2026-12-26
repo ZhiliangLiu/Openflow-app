@@ -168,14 +168,14 @@ Before a video is generated, alone or in a batch, Openflow also checks the compi
 | :--- | :--- |
 | Language | Text that is not English in a prompt for an English-only model. Spoken lines (`<d>...</d>` for MiniMax H3, quotation marks for Gemini Omni) and quoted on-screen text may stay in their own language. |
 | References | An entity whose non-English description would enter the prompt because it has no English visual anchor. |
-| Structure | For MiniMax H3, the fixed first line for first and last frames and the required sections in order. |
-| Marks | A dialogue tag or quotation mark without its partner, in the prompt or in the text of a referenced entity. |
-| Length and inputs | A compiled prompt above the 4,000 characters of self-hosted MiniMax H3, or more reference inputs than the model accepts. |
+| Structure | For MiniMax H3, the fixed first line for first and last frames, with the right final shot number and duration, and the required sections in order. |
+| Marks | A misspelled dialogue tag, or a dialogue tag or quotation mark without its partner, in the prompt or in the text of a referenced entity. For MiniMax H3, also a recognized spoken line in quotation marks instead of `<d>...</d>`. |
+| Length and inputs | A compiled prompt above the 4,000 characters that the Colab service accepts, or more reference inputs than the model accepts. |
 
-- An error blocks generation and a warning does not. Videos made before these checks existed only get warnings about structure, marks, and references; editing their prompt does not change that. New videos, and prompts accepted from `AI help`, are checked in full.
+- An error blocks generation and a warning does not. Videos made before these checks existed only get warnings about language, references, structure, and marks; editing their prompt does not change that. Length and input limits always block generation. New videos, and prompts accepted from `AI help`, are checked in full.
 - To send your own non-English text to an English-only model, turn on `Keep my wording in its original language` below the prompt. The choice is saved with this video for the selected model only. After you switch models, the prompt is checked again until you turn the switch on for the new model. It never hides a missing English visual anchor.
 - When a plugin declares no rules for a model, Openflow infers them from the model name. The switch then says `Unverified`, and the checks before generation only warn.
-- The language check recognizes Chinese, Japanese, and Korean characters. It does not notice other languages, such as French.
+- The language check recognizes Chinese, Japanese, and Korean characters. It does not notice other languages, such as French. A spoken line in quotation marks is recognized by its speaker number, its language tag, or its text in the storyboard table; other quoted text is treated as visible text.
 
 ### Inspecting Media Cards
 

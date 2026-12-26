@@ -4,9 +4,9 @@ use project_model::{
     CompilePlan, Diagnostic, DiagnosticCode, InputRole, PromptMetadata, PromptReferenceText,
     Severity, scan_references,
 };
-use providers::{
-    EffectivePromptPolicy, PromptLanguage, ReferenceExpansion, ServerRewrite, VideoPromptFormat,
-};
+use providers::{EffectivePromptPolicy, PromptLanguage, ReferenceExpansion, VideoPromptFormat};
+
+use crate::model_capability::{SPEECH_CUES, parse_seconds};
 
 pub(crate) const LANGUAGE: DiagnosticCode = DiagnosticCode::new("project_model.prompt.language");
 pub(crate) const ASSET_LANGUAGE: DiagnosticCode =
@@ -44,7 +44,17 @@ const QUOTATION_MARKS: [(&str, &str); 5] = [
     ("「", "」"),
     ("『", "』"),
 ];
-const SELF_HOSTED_H3_MAXIMUM_CHARACTERS: usize = 4_000;
+const DIALOGUE_LANGUAGES: [&str; 11] = [
+    "Chinese", "English", "French", "German", "Italian", "Japanese", "Korean", "Portuguese",
+    "Russian", "Spanish", "Arabic",
+];
+const VISIBLE_TEXT_CUES: [&str; 7] = [
+    "read", "sign", "text", "caption", "title", "label", "written",
+];
+const FINAL_SHOT_PLACEHOLDER: &str = "Shot N";
+const DURATION_PLACEHOLDER: &str = "S.SS";
+const COLAB_PROVIDER_ID: &str = "colab";
+const COLAB_MAXIMUM_CHARACTERS: usize = 4_000;
 const ENGLISH_BODY: &str = "English prose, with other languages only in <d>[Chinese] ...</d> or quoted dialogue and on-screen text";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +83,11 @@ pub(crate) struct PromptPolicyInput<'a> {
     pub(crate) first_frame: bool,
     pub(crate) last_frame: bool,
     pub(crate) has_references: bool,
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) spoken_lines: &'a [String],
     pub(crate) reference_texts: &'a [PromptReferenceText],
     pub(crate) rendered: Option<&'a str>,
+    pub(crate) maximum_characters: Option<usize>,
 }
 
 impl PromptPolicyInput<'_> {
@@ -96,14 +109,9 @@ impl PromptPolicyInput<'_> {
 
     fn language_severity(&self) -> Severity {
         if self.keeps_language {
-            return Severity::Warning;
-        }
-        match self.origin {
-            PromptOrigin::Proposal => Severity::Error,
-            PromptOrigin::CheckedDraft | PromptOrigin::Legacy if self.effective.declared => {
-                Severity::Error
-            }
-            PromptOrigin::CheckedDraft | PromptOrigin::Legacy => Severity::Warning,
+            Severity::Warning
+        } else {
+            self.structure_severity()
         }
     }
 }
@@ -176,6 +184,17 @@ pub(crate) fn is_prompt_policy_code(code: DiagnosticCode) -> bool {
     .contains(&code)
 }
 
+pub(crate) fn known_duration(explicit: Option<&str>, default: Option<&str>) -> Option<f64> {
+    explicit
+        .or(default)
+        .and_then(parse_seconds)
+        .filter(|seconds| *seconds > 0.0)
+}
+
+pub(crate) fn maximum_prompt_characters(provider: &str) -> Option<usize> {
+    (provider == COLAB_PROVIDER_ID).then_some(COLAB_MAXIMUM_CHARACTERS)
+}
+
 pub(crate) fn uses_frame_sentences(effective: EffectivePromptPolicy) -> bool {
     effective.policy.format == VideoPromptFormat::MinimaxH3 && has_fixed_layout(effective)
 }
@@ -242,13 +261,17 @@ fn frame_line_finding(input: &PromptPolicyInput<'_>) -> Option<PromptPolicyFindi
             );
         }
     };
+    let sentence = fill_known_frame_values(input, sentence);
     let mut lines = prompt.lines();
     let first_line = lines.next().unwrap_or_default();
     let followed_by_blank_line = lines.next().is_some_and(|line| line.trim().is_empty());
-    if followed_by_blank_line && fills_frame_sentence(first_line.trim_end(), sentence) {
+    if followed_by_blank_line && fills_frame_sentence(first_line.trim_end(), &sentence) {
         return None;
     }
-    let replacement = if sentence.contains("S.SS") {
+    let has_placeholder = [FINAL_SHOT_PLACEHOLDER, DURATION_PLACEHOLDER]
+        .iter()
+        .any(|placeholder| sentence.contains(placeholder));
+    let replacement = if has_placeholder {
         " Replace N with the number of the final shot and S.SS with the exact duration in seconds."
     } else {
         ""
@@ -263,24 +286,50 @@ fn frame_line_finding(input: &PromptPolicyInput<'_>) -> Option<PromptPolicyFindi
     ))
 }
 
-fn fills_frame_sentence(line: &str, sentence: &str) -> bool {
-    let Some((before, rest)) = sentence.split_once("Shot N") else {
-        return line == sentence;
-    };
-    let Some((between, after)) = rest.split_once("S.SS") else {
-        return false;
-    };
-    line.strip_prefix(before)
-        .and_then(|line| line.strip_prefix("Shot "))
-        .and_then(without_leading_digits)
-        .and_then(|line| line.strip_prefix(between))
-        .and_then(without_leading_digits)
-        .and_then(|line| line.strip_prefix('.'))
-        .and_then(|line| {
-            let end = without_leading_digits(line)?;
-            (line.len() - end.len() == 2).then_some(end)
+fn fill_known_frame_values(input: &PromptPolicyInput<'_>, sentence: &str) -> String {
+    let mut filled = sentence.to_owned();
+    if let Some(shot) = final_shot(input.prompt) {
+        filled = filled.replace(FINAL_SHOT_PLACEHOLDER, &format!("Shot {shot}"));
+    }
+    if let Some(seconds) = input.duration_seconds {
+        filled = filled.replace(DURATION_PLACEHOLDER, &format!("{seconds:.2}"));
+    }
+    filled
+}
+
+fn final_shot(prompt: &str) -> Option<u32> {
+    prompt
+        .lines()
+        .filter(|line| {
+            !FRAME_SENTENCE_OPENINGS
+                .iter()
+                .any(|opening| line.starts_with(opening))
         })
-        .is_some_and(|line| line == after)
+        .flat_map(|line| line.split("[Shot ").skip(1))
+        .filter_map(|rest| rest.split_once(']')?.0.parse().ok())
+        .max()
+}
+
+fn fills_frame_sentence(line: &str, sentence: &str) -> bool {
+    if let Some((before, after)) = sentence.split_once(FINAL_SHOT_PLACEHOLDER) {
+        return line
+            .strip_prefix(before)
+            .and_then(|line| line.strip_prefix("Shot "))
+            .and_then(without_leading_digits)
+            .is_some_and(|line| fills_frame_sentence(line, after));
+    }
+    if let Some((before, after)) = sentence.split_once(DURATION_PLACEHOLDER) {
+        return line
+            .strip_prefix(before)
+            .and_then(without_leading_digits)
+            .and_then(|line| line.strip_prefix('.'))
+            .and_then(|line| {
+                let end = without_leading_digits(line)?;
+                (line.len() - end.len() == 2).then_some(end)
+            })
+            .is_some_and(|line| fills_frame_sentence(line, after));
+    }
+    line == sentence
 }
 
 fn without_leading_digits(text: &str) -> Option<&str> {
@@ -319,10 +368,9 @@ fn key_order_finding(input: &PromptPolicyInput<'_>) -> Option<PromptPolicyFindin
 fn markup_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolicyFinding> {
     let mut findings = Vec::new();
     let severity = input.structure_severity();
-    let foreign_tag = input
-        .prompt
-        .find("<d>")
-        .filter(|_| input.effective.policy.format == VideoPromptFormat::GeminiOmni);
+    let is_h3 = input.effective.policy.format == VideoPromptFormat::MinimaxH3;
+    let foreign_tag = input.prompt.find("<d>").filter(|_| !is_h3);
+    let malformed_tag = malformed_dialogue_tag(input.prompt).filter(|_| is_h3);
     if let Some(start) = foreign_tag {
         findings.push(
             PromptPolicyFinding::new(
@@ -333,6 +381,16 @@ fn markup_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolicyFinding> {
             )
             .at(input.prompt, start..start + "<d>".len()),
         );
+    } else if let Some(range) = malformed_tag {
+        findings.push(
+            PromptPolicyFinding::new(
+                MARKUP,
+                severity,
+                "The dialogue tag is misspelled, so the model does not read the line as speech. Write exactly <d> before the line and </d> after it.",
+                "paired <d>...</d> tags",
+            )
+            .at(input.prompt, range),
+        );
     } else if let Some(range) = unpaired_mark(&without_references(input.prompt)) {
         let mark = input.prompt.get(range.clone()).unwrap_or_default();
         findings.push(
@@ -341,6 +399,17 @@ fn markup_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolicyFinding> {
                 severity,
                 format!("The mark {mark} has no partner on its line, so the model cannot tell where the dialogue or on-screen text ends. Close it or remove it."),
                 "paired <d>...</d> tags and quotation marks",
+            )
+            .at(input.prompt, range),
+        );
+    }
+    if let Some(range) = quoted_speech(input).filter(|_| is_h3) {
+        findings.push(
+            PromptPolicyFinding::new(
+                MARKUP,
+                severity,
+                "A spoken line is in quotation marks, which MiniMax H3 reads as visible text. Write it as <d>[Language] line</d>.",
+                "spoken lines in <d>...</d>",
             )
             .at(input.prompt, range),
         );
@@ -434,19 +503,16 @@ fn reference_language_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolic
 }
 
 fn length_finding(input: &PromptPolicyInput<'_>) -> Option<PromptPolicyFinding> {
-    let policy = input.effective.policy;
-    let is_self_hosted_h3 = input.effective.declared
-        && policy.format == VideoPromptFormat::MinimaxH3
-        && policy.server_rewrite == ServerRewrite::None;
+    let maximum = input.maximum_characters?;
     let count = input.rendered?.chars().count();
-    (is_self_hosted_h3 && count > SELF_HOSTED_H3_MAXIMUM_CHARACTERS).then(|| {
+    (count > maximum).then(|| {
         let mut finding = PromptPolicyFinding::new(
             TOO_LONG,
             Severity::Error,
             format!(
-                "The compiled prompt has {count} characters; this model accepts at most {SELF_HOSTED_H3_MAXIMUM_CHARACTERS}. Cut repeated appearance, background and light first."
+                "The compiled prompt has {count} characters; this model accepts at most {maximum}. Cut repeated appearance, background and light first."
             ),
-            SELF_HOSTED_H3_MAXIMUM_CHARACTERS.to_string(),
+            maximum.to_string(),
         );
         finding.value = Some(count.to_string());
         finding
@@ -481,31 +547,118 @@ fn quoted_blanked(text: &str) -> String {
 
 fn blank_quotations(prose: &mut String) {
     for (open, close) in QUOTATION_MARKS {
-        let mut cursor = 0;
-        while let Some(start) = prose
-            .get(cursor..)
-            .and_then(|rest| rest.find(open))
-            .map(|offset| cursor + offset)
-        {
-            let body = start + open.len();
-            let Some(end) = prose
-                .get(body..)
-                .and_then(|rest| rest.find(close))
-                .map(|offset| body + offset)
-            else {
-                break;
-            };
-            let spans_lines = prose
-                .get(body..end)
-                .is_some_and(|quoted| quoted.contains('\n'));
-            if open == close && (spans_lines || follows_digit(prose, start)) {
-                cursor = body;
-                continue;
+        blank_pairs(prose, open, close);
+    }
+}
+
+fn blank_pairs(prose: &mut String, open: &str, close: &str) -> Vec<Range<usize>> {
+    let mut pairs = Vec::new();
+    let mut cursor = 0;
+    while let Some(start) = prose
+        .get(cursor..)
+        .and_then(|rest| rest.find(open))
+        .map(|offset| cursor + offset)
+    {
+        let body = start + open.len();
+        let Some(end) = prose
+            .get(body..)
+            .and_then(|rest| rest.find(close))
+            .map(|offset| body + offset)
+        else {
+            break;
+        };
+        let content = prose.get(body..end).unwrap_or_default();
+        let spans_lines = content.contains('\n');
+        let is_unpaired = if open == close {
+            spans_lines || follows_digit(prose, start)
+        } else {
+            content.contains(open) && (spans_lines || open.starts_with('<'))
+        };
+        if is_unpaired {
+            cursor = body;
+            continue;
+        }
+        cursor = end + close.len();
+        blank_range(prose, start..cursor);
+        pairs.push(start..cursor);
+    }
+    pairs
+}
+
+fn malformed_dialogue_tag(text: &str) -> Option<Range<usize>> {
+    text.match_indices('<').find_map(|(start, _)| {
+        let rest = text.get(start + 1..)?;
+        let end = rest.find(['>', '<', '\n']).unwrap_or(rest.len());
+        let is_closed = rest.get(end..)?.starts_with('>');
+        let name = rest
+            .get(..end)?
+            .trim_matches(|character: char| character == '/' || character.is_whitespace());
+        let is_dialogue = name.eq_ignore_ascii_case("d")
+            || name
+                .get(..2)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("d "));
+        let range = start..start + 1 + end + usize::from(is_closed);
+        let tag = text.get(range.clone())?;
+        (is_dialogue
+            && (is_closed || !rest.starts_with(char::is_whitespace))
+            && !["<d>", "</d>"].contains(&tag))
+        .then_some(range)
+    })
+}
+
+fn quoted_speech(input: &PromptPolicyInput<'_>) -> Option<Range<usize>> {
+    let prompt = input.prompt;
+    let mut prose = prompt.to_owned();
+    let mut tagged = Vec::new();
+    let mut quoted = Vec::new();
+    for (open, close) in QUOTATION_MARKS {
+        for range in blank_pairs(&mut prose, open, close) {
+            let body = prompt
+                .get(range.start + open.len()..range.end - close.len())
+                .unwrap_or_default()
+                .trim();
+            if open.starts_with('<') {
+                tagged.push(body);
+            } else {
+                quoted.push((range.start..range.start + open.len(), body));
             }
-            cursor = end + close.len();
-            blank_range(prose, start..cursor);
         }
     }
+    quoted
+        .into_iter()
+        .filter(|(mark, body)| {
+            let is_known_line = input.spoken_lines.iter().any(|line| line == body)
+                && !tagged.iter().any(|line| line.contains(body));
+            is_known_line
+                || starts_with_dialogue_language(body)
+                || prompt
+                    .get(..mark.start)
+                    .is_some_and(ends_with_speaker_introduction)
+        })
+        .map(|(mark, _)| mark)
+        .min_by_key(|mark| mark.start)
+}
+
+fn starts_with_dialogue_language(body: &str) -> bool {
+    body.strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .is_some_and(|(language, _)| DIALOGUE_LANGUAGES.contains(&language))
+}
+
+fn ends_with_speaker_introduction(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let Some((_, speaker)) = line.rsplit_once("(S") else {
+        return false;
+    };
+    let Some(introduction) = without_leading_digits(speaker).map(str::trim_end) else {
+        return false;
+    };
+    introduction.ends_with([',', ':', '，', '：'])
+        && !introduction.contains("<d>")
+        && SPEECH_CUES.iter().any(|cue| introduction.contains(cue))
+        && !VISIBLE_TEXT_CUES
+            .iter()
+            .any(|cue| introduction.contains(cue))
 }
 
 fn follows_digit(text: &str, offset: usize) -> bool {
@@ -562,7 +715,7 @@ fn first_cjk_run(prose: &str) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use providers::PromptPolicy;
+    use providers::{PromptPolicy, ServerRewrite};
 
     const PLAIN: &str = "integrated_multimodal_description: [Shot 1] Rain.\n\noverall_soundscape: Rain.\n\nnon_diegetic_music: N/A";
 
@@ -591,8 +744,11 @@ mod tests {
             first_frame: false,
             last_frame: false,
             has_references: false,
+            duration_seconds: None,
+            spoken_lines: &[],
             reference_texts: &[],
             rendered: Some(prompt),
+            maximum_characters: None,
         }
     }
 
@@ -612,7 +768,7 @@ mod tests {
         for (effective, origin, structure, language) in [
             (h3, PromptOrigin::Proposal, Severity::Error, Severity::Error),
             (h3, PromptOrigin::CheckedDraft, Severity::Error, Severity::Error),
-            (h3, PromptOrigin::Legacy, Severity::Warning, Severity::Error),
+            (h3, PromptOrigin::Legacy, Severity::Warning, Severity::Warning),
             (undeclared, PromptOrigin::Proposal, Severity::Warning, Severity::Error),
             (undeclared, PromptOrigin::CheckedDraft, Severity::Warning, Severity::Warning),
             (undeclared, PromptOrigin::Legacy, Severity::Warning, Severity::Warning),
@@ -686,14 +842,104 @@ mod tests {
     }
 
     #[test]
-    fn the_length_limit_applies_to_the_compiled_prompt_of_self_hosted_h3() {
+    fn dialogue_tags_must_be_spelled_and_closed_one_by_one() {
         let h3 = declared(VideoPromptFormat::MinimaxH3);
-        let rendered = "字".repeat(SELF_HOSTED_H3_MAXIMUM_CHARACTERS + 1);
+        for (speech, value) in [
+            ("<D>[English] Go.</D>", "<D>"),
+            ("<d >[English] Go.</d>", "<d >"),
+            ("<d>[English] Go.< /d>", "< /d>"),
+            ("<d>[English] Go. He says, <d>[English] No.</d>", "<d>"),
+            ("a sign reading “Exit\nand “Open”", "“"),
+        ] {
+            let prompt = PLAIN.replace("Rain.\n\noverall", &format!("{speech}\n\noverall"));
+            let findings = check_prompt_policy(&input(h3, PromptOrigin::CheckedDraft, &prompt));
+            assert_eq!(findings.len(), 1, "{speech}: {findings:?}");
+            assert_eq!(findings[0].code, MARKUP, "{speech}");
+            assert_eq!(findings[0].value.as_deref(), Some(value), "{speech}");
+        }
+    }
+
+    #[test]
+    fn known_h3_speech_in_quotation_marks_is_reported_but_signs_are_not() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        let lines = ["末班车走了。".to_owned()];
+        for (shot, is_reported) in [
+            ("The woman (S1) says in a low, tired voice, \"Go home.\"", true),
+            ("The two children (S1) (S2) says: “Go home.”", true),
+            ("She answers “[Chinese] 走吧。”", true),
+            ("She answers “末班车走了。”", true),
+            ("She says, <d>[Chinese] 末班车走了。</d> under “末班车走了。”", false),
+            ("The woman (S1) says nothing under a sign that reads, “Exit”", false),
+            ("The woman (S1) says, <d>[English] Go.</d> A sign, “Exit”, glows", false),
+            ("A sign says “出口”", false),
+        ] {
+            let prompt = PLAIN.replace("[Shot 1] Rain.", &format!("[Shot 1] {shot}."));
+            let mut spoken = input(h3, PromptOrigin::CheckedDraft, &prompt);
+            spoken.spoken_lines = &lines;
+            let expected = if is_reported {
+                vec![(MARKUP, Severity::Error)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(found(&spoken), expected, "{shot}");
+            spoken.effective = declared(VideoPromptFormat::GeminiOmni);
+            assert_eq!(
+                found(&spoken).is_empty(),
+                !shot.contains("<d>"),
+                "{shot}"
+            );
+        }
+    }
+
+    #[test]
+    fn frame_lines_must_match_the_final_shot_and_the_known_duration() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        let body = PLAIN.replace(
+            "[Shot 1] Rain.",
+            "[Shot 1] Rain. [Shot 2] At 00:03.500, the camera cuts to a pier.",
+        );
+        for (first_frame, sentence) in [(true, BOTH_FRAMES_SENTENCE), (false, LAST_FRAME_SENTENCE)]
+        {
+            for (shot, seconds, duration, is_valid) in [
+                ("Shot 2", "6.00", Some(6.0), true),
+                ("Shot 2", "9.99", None, true),
+                ("Shot 1", "6.00", Some(6.0), false),
+                ("Shot 2", "5.00", Some(6.0), false),
+                ("Shot 2", "6.0", None, false),
+            ] {
+                let line = sentence.replace("Shot N", shot).replace("S.SS", seconds);
+                let prompt = format!("{line}\n\n{body}");
+                let mut framed = input(h3, PromptOrigin::CheckedDraft, &prompt);
+                framed.first_frame = first_frame;
+                framed.last_frame = true;
+                framed.duration_seconds = duration;
+                let findings = check_prompt_policy(&framed);
+                assert_eq!(findings.is_empty(), is_valid, "{line}: {findings:?}");
+                if let (Some(finding), Some(_)) = (findings.first(), duration) {
+                    assert_eq!(finding.code, FRAME_LINE);
+                    assert_eq!(
+                        finding.expected,
+                        sentence.replace("Shot N", "Shot 2").replace("S.SS", "6.00")
+                    );
+                }
+            }
+        }
+        assert_eq!(known_duration(Some("6s"), Some("5")), Some(6.0));
+        assert_eq!(known_duration(None, Some("5")), Some(5.0));
+        assert_eq!(known_duration(Some("auto"), Some("5")), None);
+        assert_eq!(known_duration(Some("-1"), None), None);
+    }
+
+    #[test]
+    fn the_length_limit_belongs_to_the_provider_and_not_to_the_rewrite_policy() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        let rendered = "字".repeat(COLAB_MAXIMUM_CHARACTERS + 1);
         let mut long = input(h3, PromptOrigin::Legacy, PLAIN);
         long.rendered = Some(&rendered);
-        assert_eq!(found(&long), [(TOO_LONG, Severity::Error)]);
-        long.effective.policy.server_rewrite = ServerRewrite::Unknown;
+        long.maximum_characters = maximum_prompt_characters("studio");
         assert_eq!(found(&long), Vec::new());
+        long.maximum_characters = maximum_prompt_characters("colab");
+        assert_eq!(found(&long), [(TOO_LONG, Severity::Error)]);
     }
 
     #[test]
