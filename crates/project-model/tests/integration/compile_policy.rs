@@ -2814,6 +2814,35 @@ fn prompt_text_decodes_numeric_character_references() {
 }
 
 #[test]
+fn reference_texts_point_into_the_decoded_prompt() {
+    let node = "<image-gen id=\"quoted\" name=\"引用\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>&lt;d&gt;A &amp; B&lt;/d&gt;\r\n<!-- note -->&quot;@{linxiao#name}&quot; 与 @{linxiao#desc}</prompt>\n</image-gen>\n";
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("canvases/main/nodes/quoted.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let prompt = snapshot
+        .row("quoted")
+        .and_then(|row| row.generation_prompt())
+        .expect("decoded prompt");
+    let plan = match compile(
+        &snapshot,
+        &symbol("quoted"),
+        &image_schema(),
+        &MediaFacts::new(),
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("the plan is ready: {}", plan_text(&other)),
+    };
+    assert_eq!(
+        plan.reference_texts()
+            .iter()
+            .map(|reference| prompt.get(reference.prompt_range().clone()))
+            .collect::<Vec<_>>(),
+        [Some("@{linxiao#name}"), Some("@{linxiao#desc}")]
+    );
+}
+
+#[test]
 fn time_markers_bind_their_point_or_interval_distinctly() {
     let source = r#"<video-gen id="source" name="源">
   <params provider="studio" model="video-preview" duration="5" />

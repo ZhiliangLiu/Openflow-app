@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use gpui_kit::base::{TestTextExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::spinner::Spinner;
@@ -24,8 +22,6 @@ use crate::design::{
 };
 use crate::state::{AppState, AppStateEvent, UiPreferences};
 use crate::workspace::semantic_inspector::{compiled_prompt_text_view_style, fenced_markdown};
-
-const CHECK_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadbackTarget {
@@ -278,9 +274,10 @@ impl PromptReadbackPanel {
             self.prompt(),
             rust_i18n::locale().to_string(),
         );
+        let check_delay = cx.global::<AppTheme>().style.motion.emphasis;
         self.task = Some(cx.spawn(async move |this, cx| {
             if !read {
-                cx.background_executor().timer(CHECK_DEBOUNCE).await;
+                cx.background_executor().timer(check_delay).await;
             }
             let result = async {
                 let reader = resolve_agent_selection(&handle, preferred, thinking).await?;
@@ -725,6 +722,7 @@ fn compiled_section(view: &PromptReadbackView, cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
 
@@ -835,8 +833,10 @@ mod tests {
         panel: &Entity<PromptReadbackPanel>,
         status: ReadbackStatus,
     ) {
+        let check_delay =
+            window.update(|_, cx| cx.global::<AppTheme>().style.motion.emphasis);
         for _ in 0..600 {
-            window.background_executor.advance_clock(CHECK_DEBOUNCE);
+            window.background_executor.advance_clock(check_delay);
             window.run_until_parked();
             if window.update(|_, cx| panel.read(cx).status() == status) {
                 return;

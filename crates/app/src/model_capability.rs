@@ -771,6 +771,18 @@ mod tests {
             .fit(),
             ModelFit::Incompatible
         );
+        assert_eq!(
+            explain_model_fit(
+                &minimax,
+                &ShotCapabilityRequirements::from_shot(
+                    &counts(&[(FIRST_FRAME, 1), (AUDIO_REFERENCE, 1)]),
+                    &[],
+                    ""
+                )
+            )
+            .fit(),
+            ModelFit::Incompatible
+        );
         assert!(
             diff_model_switch(None, &omni, &mixed, &[]).contains(
                 &ModelSwitchLoss::ExclusiveInputs {

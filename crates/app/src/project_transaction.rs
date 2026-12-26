@@ -527,6 +527,10 @@ pub(crate) struct UndoStep {
 }
 
 impl UndoStep {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     fn byte_size(&self) -> usize {
         self.segments
             .iter()

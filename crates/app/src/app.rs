@@ -74,7 +74,7 @@ pub use prompt_readback::{
 pub use runtime::AppHandle;
 pub use seam_repair::{
     SeamRepairBlock, SeamRepairOption, SeamRepairPlan, SeamRepairReceipt, SeamRepairRequest,
-    SeamRepairRoute,
+    SeamRepairRoute, SeamRepairStatus,
 };
 pub use semantic::{
     ContinuityIssue, ContinuityShot, ContinuityVariant, ContinuityView, EntityMediaDeleteReceipt,

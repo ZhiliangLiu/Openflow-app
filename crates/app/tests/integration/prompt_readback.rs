@@ -337,3 +337,37 @@ async fn unusable_and_cancelled_replies_are_not_kept() {
     );
     project.app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn readbacks_stay_inside_the_project_session_that_asked_for_them() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (release, held) = std::sync::mpsc::channel();
+    let server = FakeProviderServer::start(vec![
+        reply("末班车走了。"),
+        reply("末班车走了。").held_until(held),
+    ]);
+    let mut project = start_project(&temp, &server).await;
+    project.read(PROMPT).await.expect("readback");
+    let pending = PROMPT.replace("door", "window");
+    let switch = async {
+        while server.recorded_requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        project.handle.close_project().await.expect("close project");
+        project
+            .handle
+            .open_project(app::ProjectLocation::new(project.directory.clone()))
+            .await
+            .expect("reopen project");
+        drop(release);
+    };
+    let (late, ()) = tokio::join!(project.read(&pending), switch);
+    assert_eq!(
+        late.expect_err("a reading for a closed project").code().as_str(),
+        "project_model.stale_plan"
+    );
+    for prompt in [PROMPT, pending.as_str()] {
+        assert!(project.view(prompt).await.readback().is_none());
+    }
+    project.app.shutdown().await.expect("shutdown");
+}

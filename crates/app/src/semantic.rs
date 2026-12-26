@@ -1099,6 +1099,7 @@ pub(crate) struct SemanticProject {
     local_lane: Mutex<()>,
     pub(crate) housekeeping: OnceLock<CancellationToken>,
     pub(crate) history: crate::project_history::ProjectHistory,
+    pub(crate) prompt_readbacks: StdMutex<crate::prompt_readback::ReadbackCache>,
 }
 
 struct SemanticData {
@@ -1189,6 +1190,7 @@ impl SemanticProject {
                 local_lane: Mutex::new(()),
                 housekeeping: OnceLock::new(),
                 history: crate::project_history::ProjectHistory::default(),
+                prompt_readbacks: StdMutex::default(),
             }),
             warnings,
             recovered_tasks: Vec::new(),

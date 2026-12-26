@@ -46,6 +46,11 @@ impl ScriptedResponse {
             hold_until: Some(release),
         }
     }
+
+    pub(crate) fn held_until(mut self, release: std::sync::mpsc::Receiver<()>) -> Self {
+        self.hold_until = Some(release);
+        self
+    }
 }
 
 pub(crate) struct FakeProviderServer {
@@ -93,16 +98,16 @@ impl FakeProviderServer {
                         return;
                     }
                     drop(stream.flush());
+                    if let Some(release) = response.hold_until {
+                        match release.recv() {
+                            Ok(()) | Err(_) => {}
+                        }
+                    }
                     for chunk in response.chunks {
                         if stream.write_all(chunk.as_bytes()).is_err() {
                             return;
                         }
                         drop(stream.flush());
-                    }
-                    if let Some(release) = response.hold_until {
-                        match release.recv() {
-                            Ok(()) | Err(_) => {}
-                        }
                     }
                     drop(stream.write_all(b"data: [DONE]\n\n"));
                     drop(stream.flush());

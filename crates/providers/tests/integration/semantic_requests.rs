@@ -1890,3 +1890,53 @@ fn exclusive_role_pairs_group_frames_and_reject_mixed_reference_media() {
     assert_eq!(failure.diagnostics()[0].parameter, "first-frame");
     assert_eq!(failure.diagnostics()[0].location, "audio-reference");
 }
+
+#[test]
+fn h3_frames_exclude_all_reference_media_unless_the_schema_declares_its_groups() {
+    let video = |model: &str, family: &str| {
+        [
+            ReferenceRole::FirstFrame,
+            ReferenceRole::ReferenceImage,
+            ReferenceRole::ReferenceVideo,
+            ReferenceRole::AudioReference,
+        ]
+        .into_iter()
+        .fold(
+            ModelParameterSchema::new("studio", model, family, MediaType::Video),
+            |schema, role| schema.with_input_role(InputRoleSpec::new(role, 2)),
+        )
+    };
+    let excluded = |schema: &ModelParameterSchema| {
+        schema
+            .effective_exclusive_role_groups()
+            .into_iter()
+            .flat_map(|pair| pair.right)
+            .collect::<Vec<_>>()
+    };
+    let alias = video("night-shift", "").with_prompt_policy(PromptPolicy::new(
+        VideoPromptFormat::MinimaxH3,
+        PromptLanguage::English,
+        ReferenceExpansion::EnglishAnchor,
+        ServerRewrite::None,
+    ));
+    for schema in [video("MiniMax-H3", "minimax-h3"), alias] {
+        let roles = excluded(&schema);
+        for role in [
+            ReferenceRole::ReferenceImage,
+            ReferenceRole::ReferenceVideo,
+            ReferenceRole::AudioReference,
+        ] {
+            assert!(roles.contains(&role), "{} {role:?}", schema.model);
+        }
+        assert!(excluded(&schema.clone().allow_mixed_frame_and_reference()).is_empty());
+        let declared = schema.with_exclusive_role_groups(vec![ExclusiveRolePair::new(
+            vec![ReferenceRole::FirstFrame],
+            vec![ReferenceRole::ReferenceVideo],
+        )]);
+        assert_eq!(excluded(&declared), [ReferenceRole::ReferenceVideo]);
+    }
+    assert_eq!(
+        excluded(&video("gemini-omni-1.2-flash", "gemini-omni")),
+        [ReferenceRole::ReferenceImage]
+    );
+}

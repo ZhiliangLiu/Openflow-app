@@ -37,7 +37,7 @@ pub(crate) const PLAIN_KEYS: [&str; 3] = [
     "overall_soundscape",
     "non_diegetic_music",
 ];
-const QUOTATION_MARKS: [(&str, &str); 5] = [
+pub(crate) const QUOTATION_MARKS: [(&str, &str); 5] = [
     ("<d>", "</d>"),
     ("\"", "\""),
     ("“", "”"),
@@ -460,16 +460,11 @@ fn reference_language_findings(input: &PromptPolicyInput<'_>) -> Vec<PromptPolic
         return Vec::new();
     }
     let prose = quoted_blanked(input.prompt);
-    let range = 0..input.prompt.len();
-    let references = scan_references(input.prompt, std::slice::from_ref(&range))
-        .filter(|reference| reference.is_valid())
-        .map(|reference| reference.span());
     input
         .reference_texts
         .iter()
-        .zip(references)
-        .filter(|(_, span)| !is_blank(&prose, span.clone()))
-        .filter_map(|(reference, _)| {
+        .filter(|reference| !is_blank(&prose, reference.prompt_range().clone()))
+        .filter_map(|reference| {
             let text = unquoted_prose(reference.text());
             let foreign = text.get(first_cjk_run(&text)?)?;
             if reference.chosen_text() {
@@ -661,7 +656,7 @@ fn ends_with_speaker_introduction(before: &str) -> bool {
             .any(|cue| introduction.contains(cue))
 }
 
-fn follows_digit(text: &str, offset: usize) -> bool {
+pub(crate) fn follows_digit(text: &str, offset: usize) -> bool {
     text.get(..offset)
         .is_some_and(|before| before.ends_with(|character: char| character.is_ascii_digit()))
 }
@@ -810,6 +805,40 @@ mod tests {
             found(&kept),
             [(LANGUAGE, Severity::Warning), (LANGUAGE, Severity::Warning)]
         );
+    }
+
+    #[test]
+    fn quoted_references_are_exempt_by_their_own_position_when_others_do_not_resolve() {
+        let h3 = declared(VideoPromptFormat::MinimaxH3);
+        for (shot, resolved, expected) in [
+            (
+                "A sign reads \"@{missing#name}\" beside @{linxiao}.",
+                "@{linxiao}",
+                vec![(ASSET_LANGUAGE, Severity::Error)],
+            ),
+            (
+                "@{missing} says, <d>[Chinese] @{linxiao#name}</d>",
+                "@{linxiao#name}",
+                Vec::new(),
+            ),
+            (
+                "@{missing} walks past a sign reading “@{linxiao#name}”.",
+                "@{linxiao#name}",
+                Vec::new(),
+            ),
+        ] {
+            let prompt = PLAIN.replace("[Shot 1] Rain.", &format!("[Shot 1] {shot}"));
+            let start = prompt.find(resolved).expect("reference");
+            let texts = [PromptReferenceText::new(
+                "linxiao",
+                start..start + resolved.len(),
+                "林霄",
+                resolved.contains('#'),
+            )];
+            let mut checked = input(h3, PromptOrigin::CheckedDraft, &prompt);
+            checked.reference_texts = &texts;
+            assert_eq!(found(&checked), expected, "{shot}");
+        }
     }
 
     #[test]

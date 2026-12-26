@@ -18,9 +18,9 @@ use crate::project_transaction::{
 use crate::semantic::derive_continuity;
 use crate::semantic_canvas::{
     MOUNT_ROW_STEP, bound_media, canvas_id, canvas_path_for_id, encode_canvas_patches,
-    excluded_roles, exclusive_roles, film_ordered_shots, frames_exclude_all_media,
-    generation_card_positions, inputs_patch, keyframe_references, occupied_ids,
-    parse_semantic_canvas, still_card, updated_inputs, with_replaced_frame_sequence,
+    excluded_roles, film_ordered_shots, generation_card_positions, inputs_patch,
+    keyframe_references, occupied_ids, parse_semantic_canvas, still_card, updated_inputs,
+    with_replaced_frame_sequence,
 };
 use crate::{
     AppError, AppHandle, ContinuityIssue, ContinuityShot, SeamInput, SeamShot, SemanticSnapshot,
@@ -188,6 +188,16 @@ impl SeamRepairRequest {
 pub struct SeamRepairReceipt {
     transaction: TransactionReceipt,
     still: Option<NodeKey>,
+    epoch: ProjectEpoch,
+    path: WorkspacePath,
+    revision: Option<FileRevision>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeamRepairStatus {
+    Undoable,
+    Applied,
+    Replaced,
 }
 
 impl SeamRepairReceipt {
@@ -218,14 +228,14 @@ impl RoleLimits {
         match schema {
             Some(schema) => Self {
                 specs: schema.input_roles().to_vec(),
-                exclusive: exclusive_roles(schema),
+                exclusive: schema.exclusive_role_groups().to_vec(),
             },
             None => Self {
                 specs: vec![
                     InputRoleSpec::single(ReferenceRole::FirstFrame),
                     InputRoleSpec::new(ReferenceRole::ReferenceImage, u16::MAX),
                 ],
-                exclusive: vec![frames_exclude_all_media()],
+                exclusive: vec![ExclusiveRolePair::frames_against_all_media()],
             },
         }
     }
@@ -482,6 +492,33 @@ impl AppHandle {
             .await
     }
 
+    pub fn seam_repair_status(&self, receipt: &SeamRepairReceipt) -> SeamRepairStatus {
+        let Ok(semantic) = self.semantic_project() else {
+            return SeamRepairStatus::Replaced;
+        };
+        let snapshot = semantic.snapshot();
+        let still_exists = receipt.still.as_ref().is_none_or(|still| {
+            snapshot
+                .core()
+                .row_in_scope(still.scope(), still.id().as_str())
+                .is_some()
+        });
+        if semantic.epoch() != &receipt.epoch
+            || semantic.source_revision(&receipt.path) != receipt.revision
+            || !still_exists
+        {
+            return SeamRepairStatus::Replaced;
+        }
+        if semantic
+            .undo_step()
+            .is_some_and(|step| step.id() == receipt.transaction.transaction().as_str())
+        {
+            SeamRepairStatus::Undoable
+        } else {
+            SeamRepairStatus::Applied
+        }
+    }
+
     async fn draft_seam_repair(
         &self,
         outgoing: &NodeKey,
@@ -694,15 +731,22 @@ impl AppHandle {
         });
         let inputs = updated_inputs(&inputs, route.role(), &target);
         patches.push(inputs_patch(
-            draft.path,
+            draft.path.clone(),
             plan.incoming_revision.clone(),
             &draft.source,
             &inputs,
         )?);
         let transaction = ProjectTransaction::new(plan.epoch.clone()).with_patches(patches);
         let transaction = self.commit_locked(transaction, cancel).await?;
+        let revision = semantic.source_revision(&draft.path);
         drop(lane);
-        Ok(SeamRepairReceipt { transaction, still })
+        Ok(SeamRepairReceipt {
+            transaction,
+            still,
+            epoch: plan.epoch,
+            path: draft.path,
+            revision,
+        })
     }
 }
 
@@ -797,8 +841,9 @@ mod tests {
                     ReferenceExpansion::EnglishAnchor,
                     ServerRewrite::None,
                 ));
-            let exclusive = exclusive_roles(&SemanticModelSchema::from_provider(&schema));
-            excluded_roles(InputRole::FirstFrame, &exclusive).contains(&InputRole::AudioReference)
+            let schema = SemanticModelSchema::from_provider(&schema);
+            excluded_roles(InputRole::FirstFrame, schema.exclusive_role_groups())
+                .contains(&InputRole::AudioReference)
         };
         assert!(excludes_audio("night-shift", VideoPromptFormat::MinimaxH3));
         assert!(!excludes_audio("minimax-h3", VideoPromptFormat::Generic));
@@ -984,11 +1029,19 @@ mod transaction_tests {
         assert!(!wired.contains("first-frame"));
         let card = read(&handle, &format!("canvases/main/nodes/{}.xml", still.id())).await;
         assert!(card.contains("One still.\n\n@{opening#last} @{walker#image}"));
+        assert_eq!(
+            handle.seam_repair_status(&receipt),
+            SeamRepairStatus::Undoable
+        );
         handle
             .undo_project()
             .await
             .expect("undo")
             .expect("one undo step");
+        assert_eq!(
+            handle.seam_repair_status(&receipt),
+            SeamRepairStatus::Replaced
+        );
         assert_eq!(read(&handle, "canvases/main/nodes/next.xml").await, next);
         assert_eq!(read(&handle, "canvases/main/canvas.json").await, canvas);
         assert!(provider.recorded_requests().is_empty());
@@ -1005,11 +1058,26 @@ mod transaction_tests {
         .await;
         let plan = plan(&handle).await;
         assert!(plan.options().iter().all(|option| option.blocked().is_none()));
-        apply(&handle, plan, SeamRepairRoute::ContinueFrame)
+        let receipt = apply(&handle, plan, SeamRepairRoute::ContinueFrame)
             .await
             .expect("continue");
         let wired = read(&handle, "canvases/main/nodes/next.xml").await;
         assert!(wired.contains("role=\"first-frame\" target=\"opening#last\""));
+        for (path, text, is_replaced) in [
+            ("entities/walker.xml", WALKER.replace("Grey", "Red"), false),
+            ("canvases/main/nodes/next.xml", next, true),
+        ] {
+            write(&handle, path, &text).await;
+            handle
+                .refresh_semantic_snapshot()
+                .await
+                .expect("refresh snapshot");
+            assert_eq!(
+                handle.seam_repair_status(&receipt) == SeamRepairStatus::Replaced,
+                is_replaced,
+                "{path}"
+            );
+        }
     }
 
     #[tokio::test]

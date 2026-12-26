@@ -19,7 +19,8 @@ use workspace::{WorkspaceError, WorkspacePath};
 
 use crate::adapters::model_stream::AppModelStream;
 use crate::creative_workflow::{has_unmarked_dialogue, storyboard_dialogue};
-use crate::semantic::flattened_scope_snapshot;
+use crate::prompt_policy::{QUOTATION_MARKS, follows_digit};
+use crate::semantic::{SemanticProject, flattened_scope_snapshot};
 use crate::{AppError, AppHandle, app_error};
 
 const READBACK_CACHE_LIMIT: usize = 64;
@@ -34,13 +35,6 @@ const REPLY_KEYS: [&str; 8] = [
     "speaker",
     "dialogue",
     "onScreenText",
-];
-const QUOTATION_MARKS: [(&str, &str); 5] = [
-    ("<d>", "</d>"),
-    ("\"", "\""),
-    ("“", "”"),
-    ("「", "」"),
-    ("『", "』"),
 ];
 const DELIVERY_TAGS: [&str; 2] = ["<scenetrans>", "<cutoff>"];
 const READBACK_SYSTEM_PROMPT: &str = r#"You read one compiled video-generation prompt and report, in targetLanguage, only what its text says.
@@ -284,8 +278,9 @@ impl AppHandle {
     ) -> Result<PromptReadbackView, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
+            let semantic = handle.semantic_project()?;
             handle
-                .prompt_readback_view_in_runtime(&request, reader.as_ref(), &cancel)
+                .prompt_readback_view_in_runtime(&semantic, &request, reader.as_ref(), &cancel)
                 .await
         })
         .await
@@ -299,8 +294,9 @@ impl AppHandle {
     ) -> Result<PromptReadbackView, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
+            let semantic = handle.semantic_project()?;
             let view = handle
-                .prompt_readback_view_in_runtime(&request, Some(&reader), &cancel)
+                .prompt_readback_view_in_runtime(&semantic, &request, Some(&reader), &cancel)
                 .await?;
             if view.readback.is_some() {
                 return Ok(view);
@@ -311,9 +307,9 @@ impl AppHandle {
                 .await?;
             let readback =
                 parse_reply(&reply).ok_or_else(|| app_error("app.prompt_readback_invalid"))?;
+            handle.validate_epoch(&semantic, None)?;
             if let Some(key) = view.key.clone() {
-                handle
-                    .0
+                semantic
                     .prompt_readbacks
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -326,6 +322,7 @@ impl AppHandle {
 
     async fn prompt_readback_view_in_runtime(
         &self,
+        semantic: &Arc<SemanticProject>,
         request: &PromptReadbackRequest,
         reader: Option<&ModelSelection>,
         cancel: &CancellationToken,
@@ -346,7 +343,6 @@ impl AppHandle {
             .as_ref()
             .map(|schema| schema.prompt_policy_fingerprint())
             .unwrap_or_default();
-        let semantic = self.semantic_project()?;
         let snapshot = semantic.snapshot();
         let has_markers = plan
             .slots()
@@ -354,7 +350,7 @@ impl AppHandle {
             .any(|slot| matches!(slot.source(), SlotSource::Marker { .. }));
         let marker_core = if has_markers {
             Some(flattened_scope_snapshot(
-                &semantic,
+                semantic,
                 &snapshot,
                 request.node.scope(),
             )?)
@@ -432,8 +428,9 @@ impl AppHandle {
             parts.extend(digests.iter().map(String::as_str));
             readback_key(&parts)
         });
+        self.validate_epoch(semantic, None)?;
         let readback = key.as_ref().and_then(|key| {
-            self.0
+            semantic
                 .prompt_readbacks
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -699,7 +696,12 @@ fn quoted_texts(text: &str) -> Vec<String> {
     let mut rest = text;
     while let Some((start, open, close)) = QUOTATION_MARKS
         .iter()
-        .filter_map(|(open, close)| rest.find(open).map(|start| (start, *open, *close)))
+        .filter_map(|(open, close)| {
+            rest.match_indices(open)
+                .map(|(start, _)| start)
+                .find(|start| *open != "\"" || !follows_digit(rest, *start))
+                .map(|start| (start, *open, *close))
+        })
         .min_by_key(|(start, _, _)| *start)
     {
         let inner = rest.get(start + open.len()..).unwrap_or_default();
@@ -845,6 +847,16 @@ mod tests {
         let compiled =
             "A 5\" gap.\nShe says, <d>[Chinese] 别走<scenetrans></d> under a sign reading \"EXIT\".";
         assert!(find_mismatches(compiled, &[], Some(&readback)).is_empty());
+    }
+
+    #[test]
+    fn inch_marks_do_not_open_a_quotation() {
+        assert_eq!(quoted_texts("A 5\" tall sign reads \"EXIT\"."), ["EXIT"]);
+        assert_eq!(
+            quoted_texts("A 5\" x 7\" card reads \"Room 5\" under \"2046\"."),
+            ["Room 5", "2046"]
+        );
+        assert!(quoted_texts("A 5\" gap.").is_empty());
     }
 
     #[test]

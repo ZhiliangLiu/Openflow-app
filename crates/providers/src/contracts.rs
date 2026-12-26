@@ -10,7 +10,7 @@ use url::Url;
 
 use types::{AppError, AppErrorBuilder, ErrorCode, TaskId};
 
-use crate::prompt_policy::PromptPolicy;
+use crate::prompt_policy::{PromptPolicy, VideoPromptFormat};
 
 pub use types::CancellationToken;
 
@@ -1631,6 +1631,21 @@ impl ExclusiveRolePair {
             right: right.into(),
         }
     }
+
+    pub fn frames_against_all_media() -> Self {
+        Self::new(
+            vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
+            vec![
+                ReferenceRole::ReferenceImage,
+                ReferenceRole::StyleReference,
+                ReferenceRole::ReferenceVideo,
+                ReferenceRole::VoiceReference,
+                ReferenceRole::AudioReference,
+                ReferenceRole::BackgroundAudio,
+                ReferenceRole::LipSyncAudio,
+            ],
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1812,6 +1827,12 @@ impl ModelParameterSchema {
     pub fn effective_exclusive_role_groups(&self) -> Vec<ExclusiveRolePair> {
         if let Some(groups) = &self.exclusive_role_groups {
             return groups.clone();
+        }
+        let is_minimax_h3 = self
+            .effective_prompt_policy()
+            .is_some_and(|effective| effective.policy.format == VideoPromptFormat::MinimaxH3);
+        if is_minimax_h3 {
+            return vec![ExclusiveRolePair::frames_against_all_media()];
         }
         if self.media_type == MediaType::Video
             && self.input_roles.iter().any(|role| {

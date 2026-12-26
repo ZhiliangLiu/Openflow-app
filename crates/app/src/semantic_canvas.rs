@@ -15,14 +15,12 @@ use providers::{ExclusiveRolePair, InputRoleSpec, ReferenceRole};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
-use crate::model_capability::VideoPromptFormat;
 use crate::perf::micros;
 use crate::project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
 };
 use crate::platform_entry::{
-    SemanticModelSchema, extract_reference_video_frame, probe_reference_video_facts,
-    select_reference_video_frame,
+    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
 };
 use crate::project_trash::{
     TrashReason, remove_trash_entry_directory, stage_paths_trash,
@@ -1596,11 +1594,9 @@ impl AppHandle {
                 .map(|(_, request, _)| request.epoch().clone())
                 .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
             let schema = handle.semantic_node_schema_in_runtime(&video).await;
-            let exclusive = schema.as_ref().map(exclusive_roles);
             let limits = schema
                 .as_ref()
-                .zip(exclusive.as_deref())
-                .map(|(schema, exclusive)| (schema.input_roles(), exclusive));
+                .map(|schema| (schema.input_roles(), schema.exclusive_role_groups()));
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
@@ -3581,32 +3577,6 @@ fn inline_role(
     } else {
         None
     }
-}
-
-pub(crate) fn frames_exclude_all_media() -> ExclusiveRolePair {
-    ExclusiveRolePair::new(
-        vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
-        vec![
-            ReferenceRole::ReferenceImage,
-            ReferenceRole::StyleReference,
-            ReferenceRole::ReferenceVideo,
-            ReferenceRole::VoiceReference,
-            ReferenceRole::AudioReference,
-            ReferenceRole::BackgroundAudio,
-            ReferenceRole::LipSyncAudio,
-        ],
-    )
-}
-
-pub(crate) fn exclusive_roles(schema: &SemanticModelSchema) -> Vec<ExclusiveRolePair> {
-    let mut groups = schema.exclusive_role_groups().to_vec();
-    let is_minimax_h3 = schema
-        .prompt_policy()
-        .is_some_and(|effective| effective.policy.format == VideoPromptFormat::MinimaxH3);
-    if is_minimax_h3 && !schema.declares_exclusive_roles() {
-        groups.push(frames_exclude_all_media());
-    }
-    groups
 }
 
 pub(crate) fn excluded_roles(role: InputRole, exclusive: &[ExclusiveRolePair]) -> Vec<InputRole> {

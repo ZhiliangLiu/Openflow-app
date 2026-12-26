@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use app::playback::PlaybackStatus;
@@ -398,6 +399,7 @@ struct AppliedRepair {
     plan: app::SeamRepairPlan,
     route: app::SeamRepairRoute,
     receipt: app::SeamRepairReceipt,
+    undoable: bool,
 }
 
 pub(crate) struct SeamReview {
@@ -420,7 +422,8 @@ pub(crate) struct SeamReview {
     applying: Option<Task<()>>,
     applied: Option<AppliedRepair>,
     repair_error: Option<(RepairStep, SharedString)>,
-    _subscriptions: [Subscription; 2],
+    snapshot: Option<Arc<app::SemanticSnapshot>>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<SeamReviewEvent> for SeamReview {}
@@ -436,8 +439,12 @@ impl SeamReview {
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_BUDGET, cx));
         let subscriptions = [
             cx.observe(&thumbnails, |review, _, cx| review.sync_presentations(cx)),
+            cx.observe_in(&app_state, window, |review, _, window, cx| {
+                review.follow_project(window, cx);
+            }),
             cx.on_release(|review, _| review.cancel_frames()),
         ];
+        let snapshot = app_state.read(cx).semantic_snapshot().cloned();
         let mut review = Self {
             app_state,
             node,
@@ -458,6 +465,7 @@ impl SeamReview {
             applying: None,
             applied: None,
             repair_error: None,
+            snapshot,
             _subscriptions: subscriptions,
         };
         review.load(window, cx);
@@ -484,6 +492,68 @@ impl SeamReview {
             playback.player.update(cx, |player, cx| player.close(cx));
         }
         cx.notify();
+    }
+
+    fn follow_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_applied(cx);
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        if snapshot.as_ref().map(Arc::as_ptr) == self.snapshot.as_ref().map(Arc::as_ptr) {
+            return;
+        }
+        self.snapshot = snapshot;
+        if self.applying.is_none() {
+            self.refresh(window, cx);
+        }
+    }
+
+    fn sync_applied(&mut self, cx: &mut Context<Self>) {
+        let Some(applied) = &mut self.applied else {
+            return;
+        };
+        let undoable = match self
+            .app_state
+            .read(cx)
+            .handle()
+            .seam_repair_status(&applied.receipt)
+        {
+            app::SeamRepairStatus::Undoable => true,
+            app::SeamRepairStatus::Applied => false,
+            app::SeamRepairStatus::Replaced => {
+                self.applied = None;
+                cx.notify();
+                return;
+            }
+        };
+        if applied.undoable != undoable {
+            applied.undoable = undoable;
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = self.plan().filter(|_| !self.loading) else {
+            self.load(window, cx);
+            return;
+        };
+        let outgoing = plan.outgoing().clone();
+        let incoming = plan.incoming().clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let node = self.node.clone();
+        self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let seams = handle.video_seams(node).await;
+            let plan = handle
+                .seam_repair_plan(outgoing, incoming, app::CancellationToken::new())
+                .await;
+            if let Err(error) = this.update_in(cx, |review, window, cx| {
+                let is_current = seams.is_ok_and(|seams| seams == review.seams)
+                    && plan.is_ok_and(|plan| review.plan() == Some(&plan));
+                if !is_current && review.applying.is_none() {
+                    review.load(window, cx);
+                }
+            }) {
+                logging::debug!(reason = ?error, "seam refresh dropped");
+            }
+        }));
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -575,7 +645,6 @@ impl SeamReview {
         cx: &mut Context<Self>,
     ) {
         self.choice = None;
-        self.repair_error = None;
         self.repair_task = None;
         let Some(seam) = self.seams.get(self.selected) else {
             self.repair = RepairState::Idle;
@@ -651,7 +720,9 @@ impl SeamReview {
                             plan,
                             route,
                             receipt,
+                            undoable: false,
                         });
+                        review.sync_applied(cx);
                         review.load(window, cx);
                     }
                     Err(error) => {
@@ -673,7 +744,8 @@ impl SeamReview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select(self.selected, window, cx);
+        self.sync_applied(cx);
+        self.load(window, cx);
         self.repair_error = Some((step, crate::i18n::localize_error(error).message.into()));
     }
 
@@ -687,6 +759,7 @@ impl SeamReview {
         let epoch = applied.plan.epoch().clone();
         let transaction = applied.receipt.transaction().transaction().clone();
         let handle = self.app_state.read(cx).handle().clone();
+        self.repair_error = None;
         self.applying = Some(cx.spawn_in(window, async move |this, cx| {
             let result = handle.undo_project_transaction(epoch, transaction).await;
             if let Err(error) = this.update_in(cx, |review, window, cx| {
@@ -941,6 +1014,7 @@ impl SeamReview {
                                         if let Some(review) = review.upgrade() {
                                             review.update(cx, |review, cx| {
                                                 review.applied = None;
+                                                review.repair_error = None;
                                                 review.select(index, window, cx);
                                             });
                                         }
@@ -1182,7 +1256,7 @@ impl SeamReview {
         )
         .tone(StatusTone::Success)
         .detail(detail);
-        if applied.receipt.transaction().recorded_in_history() {
+        if applied.undoable {
             alert = alert.action(
                 action_button_sized(
                     "seam-review-repair-undo",
@@ -1640,11 +1714,180 @@ mod tests {
 
     use app::SeamEdge;
     use app::playback::PlaybackStatus;
+    use app::test_support::TestAppHarness;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
     use super::{
-        PlaybackStage, PlaybackStep, SeamCheck, block_text, playback_step, vlm_check_prompt,
+        PlaybackStage, PlaybackStep, SeamCheck, SeamReview, block_text, playback_step,
+        vlm_check_prompt,
     };
     use crate::i18n::{LocalePreference, scope_locale};
+    use crate::state::AppState;
+
+    async fn write(handle: &app::AppHandle, path: &str, text: &str) {
+        let path = app::WorkspacePath::parse(path).expect("path");
+        let revision = handle
+            .project_file_revision(&path)
+            .await
+            .expect("file revision");
+        handle
+            .write_project_file(&path, text, revision)
+            .await
+            .expect("write project file");
+    }
+
+    fn settle(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        review: &Entity<SeamReview>,
+        reached: impl Fn(&SeamReview) -> bool,
+    ) -> bool {
+        for _ in 0..600 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(50));
+            window.run_until_parked();
+            if window.update(|_, cx| reached(review.read(cx))) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[gpui_kit::test]
+    fn repairs_follow_the_project_and_keep_the_users_choice(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        let video = |id: &str, prompt: &str| {
+            format!(
+                "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>{prompt}</prompt>\n</video-gen>\n"
+            )
+        };
+        let edit = |path: &str, text: &str| {
+            runtime.block_on(async {
+                write(&handle, path, text).await;
+                handle
+                    .refresh_semantic_snapshot()
+                    .await
+                    .expect("snapshot refreshed");
+            });
+        };
+        runtime.block_on(async {
+            handle
+                .create_semantic_project(app::NewSemanticProject::new(
+                    directory.path().to_path_buf(),
+                    "Seams",
+                ))
+                .await
+                .expect("project created");
+            let outputs = directory.path().join("media/outputs");
+            std::fs::create_dir_all(&outputs).expect("media directory");
+            std::fs::write(outputs.join("opening.mp4"), "clip").expect("write clip");
+            write(
+                &handle,
+                "canvases/main/nodes/opening.xml",
+                &video("opening", "Rain."),
+            )
+            .await;
+            write(
+                &handle,
+                "canvases/main/results/opening.json",
+                r#"{"version":2,"node":"opening","src":"media/outputs/opening.mp4"}"#,
+            )
+            .await;
+            write(
+                &handle,
+                "canvases/main/canvas.json",
+                r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Seams","layout":{"opening":{"position":{"x":0,"y":0}},"next":{"position":{"x":480,"y":0}}},"nodes":[]}"#,
+            )
+            .await;
+        });
+        edit("canvases/main/nodes/next.xml", &video("next", "Rain."));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let node = app::NodeKey::new(
+            app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("canvas")),
+            app::SymbolId::parse("next").expect("node"),
+        );
+        let (review, window) =
+            cx.add_window_view(|window, cx| SeamReview::new(state, node, window, cx));
+        let continue_block = |review: &SeamReview| {
+            review
+                .plan()
+                .filter(|_| !review.loading)
+                .and_then(|plan| plan.option(app::SeamRepairRoute::ContinueFrame))
+                .map(|option| option.blocked().cloned())
+        };
+        assert!(settle(&runtime, window, &review, |review| {
+            continue_block(review) == Some(None)
+        }));
+
+        window.update(|_, cx| {
+            review.update(cx, |review, cx| {
+                review.choose(app::SeamRepairRoute::BridgeFrame, cx);
+            });
+        });
+        edit(
+            "entities/lin.xml",
+            "<entity id=\"lin\" kind=\"character\" name=\"Lin\">\n  <variant id=\"default\" name=\"Coat\">\n    <desc>Grey coat</desc>\n  </variant>\n</entity>\n",
+        );
+        assert!(settle(&runtime, window, &review, |review| {
+            review
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.row("lin").is_some())
+        }));
+        for _ in 0..20 {
+            assert!(settle(&runtime, window, &review, |review| review.choice.is_some()));
+        }
+
+        edit("canvases/main/nodes/next.xml", &video("next", "Heavy rain."));
+        assert!(settle(&runtime, window, &review, |review| {
+            review.choice.is_none() && continue_block(review) == Some(None)
+        }));
+
+        window.update(|window, cx| {
+            review.update(cx, |review, cx| {
+                review.choose(app::SeamRepairRoute::ContinueFrame, cx);
+                if let Some(choice) = &mut review.choice {
+                    choice.confirmed = true;
+                }
+                review.apply_repair(window, cx);
+            });
+        });
+        for _ in 0..20 {
+            assert!(settle(&runtime, window, &review, |review| {
+                review.applied.as_ref().is_some_and(|applied| applied.undoable)
+                    && continue_block(review)
+                        == Some(Some(app::SeamRepairBlock::AlreadyApplied))
+            }));
+        }
+
+        runtime
+            .block_on(handle.undo_project())
+            .expect("undo")
+            .expect("undo step");
+        assert!(settle(&runtime, window, &review, |review| {
+            review.applied.is_none() && continue_block(review) == Some(None)
+        }));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
 
     fn node(id: &str) -> app::NodeKey {
         app::NodeKey::new(

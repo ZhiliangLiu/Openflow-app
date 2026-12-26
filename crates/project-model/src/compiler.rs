@@ -5241,6 +5241,7 @@ pub enum CompileResult {
 pub struct PromptReferenceText {
     address: String,
     range: Range<usize>,
+    prompt_range: Range<usize>,
     text: String,
     chosen_text: bool,
 }
@@ -5254,10 +5255,16 @@ impl PromptReferenceText {
     ) -> Self {
         Self {
             address: address.into(),
+            prompt_range: range.clone(),
             range,
             text: text.into(),
             chosen_text,
         }
+    }
+
+    pub fn with_prompt_range(mut self, prompt_range: Range<usize>) -> Self {
+        self.prompt_range = prompt_range;
+        self
     }
 
     pub fn address(&self) -> &str {
@@ -5266,6 +5273,10 @@ impl PromptReferenceText {
 
     pub fn range(&self) -> &Range<usize> {
         &self.range
+    }
+
+    pub fn prompt_range(&self) -> &Range<usize> {
+        &self.prompt_range
     }
 
     pub fn text(&self) -> &str {
@@ -6057,6 +6068,21 @@ fn push_literal_prompt_ranges(
             *cursor = end;
         }
     }
+}
+
+fn decoded_prompt_offset(input: &PromptInput, offset: usize) -> usize {
+    if !input.decode_xml {
+        return offset;
+    }
+    input
+        .literal_ranges
+        .iter()
+        .filter(|range| range.start < offset)
+        .filter_map(|range| input.text.get(range.start..range.end.min(offset)))
+        .map(|slice| {
+            unescape_xml_text(&slice.replace("\r\n", "\n").replace('\r', "\n")).len()
+        })
+        .sum()
 }
 
 fn literal_prompt_text(text: &str, range: Range<usize>, decode_xml: bool) -> String {
@@ -7313,12 +7339,15 @@ fn compile_with_prompt(
         .into_iter()
         .map(|(fragment_range, range, address, chosen_text)| {
             let expanded = fragments.get(fragment_range).unwrap_or_default();
+            let prompt_range = decoded_prompt_offset(&prompt_input, range.start)
+                ..decoded_prompt_offset(&prompt_input, range.end);
             PromptReferenceText::new(
                 address,
                 range,
                 fragment_text(expanded, &group_indexes),
                 chosen_text,
             )
+            .with_prompt_range(prompt_range)
         })
         .collect();
     append_style_image_anchors(&mut fragments, &style_references, &slots, &group_indexes);
