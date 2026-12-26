@@ -833,37 +833,37 @@ impl Router {
                 count += 1;
             }
         };
-        let mut own = wanted;
-        let mut seen = (wanted, wanted);
-        for direction in [-1.0, 1.0] {
+        let sides = [-1.0, 1.0].map(|direction| {
             let near = leave_cards(closed, wanted, direction);
             let end = next_card(closed, near, direction).filter(|end| (end - near).abs() <= reach);
-            let far = end.unwrap_or(near + direction * reach);
-            let share = self.lane / (2.0 * ROUTE_LANES as f32);
-            let lane = direction * (self.lane * LANE_STEP).min((far - near).abs() * share);
-            if near != wanted {
+            (direction, near, end, end.unwrap_or(near + direction * reach))
+        });
+        let [(.., top_end, highest), (.., bottom_end, lowest)] = sides;
+        let is_free = sides.iter().all(|(_, near, ..)| *near == wanted);
+        let share = self.lane / (2.0 * ROUTE_LANES as f32);
+        let lane_in = |gap: f32| (self.lane * LANE_STEP).min(gap * share);
+        for (direction, near, end, far) in sides {
+            let gap = if is_free { lowest - highest } else { (far - near).abs() };
+            let lane = direction * lane_in(gap);
+            if !is_free {
                 add(near + lane);
-            } else if reach > NEAR_LEVEL_REACH {
-                add((near + far) * 0.5);
             }
             if end.is_some() {
                 add(far - lane);
-                if near == wanted && (far - own) * direction < lane.abs() {
-                    own = far - lane;
-                }
             } else if reach > NEAR_LEVEL_REACH {
                 add(far);
             }
-            seen = (seen.0.min(far), seen.1.max(far));
         }
-        if closed
-            .iter()
-            .all(|(top, bottom)| wanted <= *top || *bottom <= wanted)
-        {
-            add(own);
+        if is_free {
+            let lane = lane_in(lowest - highest);
+            let first = top_end.map_or(wanted, |end| wanted.max(end + lane));
+            add(bottom_end.map_or(first, |end| first.min(end - lane)));
+            if reach > NEAR_LEVEL_REACH && top_end.is_some() && bottom_end.is_some() {
+                add((highest + lowest) * 0.5);
+            }
         }
-        let top = self.search.origin.y.max(seen.0 - SEEN_MARGIN);
-        let bottom = self.search.bottom().min(seen.1 + SEEN_MARGIN);
+        let top = self.search.origin.y.max(highest - SEEN_MARGIN);
+        let bottom = self.search.bottom().min(lowest + SEEN_MARGIN);
         self.seen = self.seen.union(&Rect::from_corners(
             Point::new(self.seen.origin.x, top),
             Point::new(self.seen.right(), bottom),
@@ -1427,35 +1427,37 @@ mod tests {
         let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 60.0));
         let target = Rect::new(Point::new(900.0, 200.0), Size::new(100.0, 60.0));
         let wall = Rect::new(Point::new(620.0, 60.0), Size::new(200.0, 80.0));
-        let mut jumps = 0;
-        let mut previous: Option<EdgeGeometry> = None;
-        for step in 0..600 {
-            let card = Rect::new(
-                Point::new(300.0, -250.0 + step as f32),
-                Size::new(200.0, 80.0),
-            );
-            let geometry = routed_between_cards(source, target, &[card, wall]);
-            assert_eq!(inner_samples(&geometry, card), 0);
-            if let Some(previous) = previous {
-                let moved = (0..=80).map(|column| {
-                    let along = 100.0 + column as f32 * 10.0;
-                    let level = |geometry: &EdgeGeometry| {
-                        geometry
-                            .samples
-                            .windows(2)
-                            .find(|pair| along <= pair[1].x)
-                            .map_or(230.0, |pair| {
-                                let share = (along - pair[0].x) / (pair[1].x - pair[0].x);
-                                pair[0].y + (pair[1].y - pair[0].y) * share
-                            })
-                    };
-                    (level(&previous) - level(&geometry)).abs()
-                });
-                jumps += usize::from(moved.fold(0.0, f32::max) > 4.0);
+        for lane in 0..ROUTE_LANES {
+            let mut jumps = 0;
+            let mut previous: Option<EdgeGeometry> = None;
+            for step in 0..600 {
+                let card = Rect::new(
+                    Point::new(300.0, -250.0 + step as f32),
+                    Size::new(200.0, 80.0),
+                );
+                let geometry = routed_in_lane(source, target, &[card, wall], lane);
+                assert_eq!(inner_samples(&geometry, card), 0);
+                if let Some(previous) = previous {
+                    let moved = (0..=80).map(|column| {
+                        let along = 100.0 + column as f32 * 10.0;
+                        let level = |geometry: &EdgeGeometry| {
+                            geometry
+                                .samples
+                                .windows(2)
+                                .find(|pair| along <= pair[1].x)
+                                .map_or(230.0, |pair| {
+                                    let share = (along - pair[0].x) / (pair[1].x - pair[0].x);
+                                    pair[0].y + (pair[1].y - pair[0].y) * share
+                                })
+                        };
+                        (level(&previous) - level(&geometry)).abs()
+                    });
+                    jumps += usize::from(moved.fold(0.0, f32::max) > 4.0);
+                }
+                previous = Some(geometry);
             }
-            previous = Some(geometry);
+            assert!(jumps <= 4, "{jumps} jumps in lane {lane}");
         }
-        assert!(jumps <= 4, "{jumps} jumps");
     }
 
     #[test]
