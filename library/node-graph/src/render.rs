@@ -411,11 +411,11 @@ fn append_edge(
     viewport: Viewport,
     canvas: Bounds<Pixels>,
 ) -> Option<bool> {
-    let first = *geometry.samples.first()?;
+    let first = *geometry.points.first()?;
     if geometry.style == EdgeStyle::Dashed {
         return Some(append_dashed_edge(
             builder,
-            &geometry.samples,
+            geometry.samples(),
             viewport,
             canvas,
         ));
@@ -699,7 +699,7 @@ pub(crate) fn paint_run_dot(
     color: Hsla,
     window: &mut Window,
 ) -> bool {
-    let Some(sample) = arc_sample(&geometry.samples, progress) else {
+    let Some(sample) = arc_sample(geometry.samples(), progress) else {
         return false;
     };
     let center = screen_point(sample, viewport, origin);
@@ -1230,7 +1230,7 @@ mod tests {
             );
         }
         assert!(builder.build().is_ok());
-        polyline.samples.clear();
+        polyline.points.clear();
         let mut builder = PathBuilder::stroke(px(1.0));
         assert_eq!(append_edge(&mut builder, &polyline, viewport, canvas), None);
     }

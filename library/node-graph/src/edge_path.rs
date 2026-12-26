@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::contracts::{EdgeStyle, GraphPort, Point, PortSide, Rect, Size};
 
 const MIN_SAMPLE_INTERVALS: usize = 24;
@@ -199,7 +201,7 @@ pub(crate) fn endpoint_offset(
     first - anchor + total * position as f32 / gaps
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct EdgeGeometry {
     pub(crate) style: EdgeStyle,
     pub(crate) from: Point,
@@ -207,9 +209,21 @@ pub(crate) struct EdgeGeometry {
     pub(crate) to: Point,
     pub(crate) to_side: PortSide,
     pub(crate) points: Vec<Point>,
-    pub(crate) samples: Vec<Point>,
+    pub(crate) samples: OnceLock<Vec<Point>>,
     pub(crate) bounds: Rect,
     pub(crate) obstacle_area: Option<Rect>,
+}
+
+impl PartialEq for EdgeGeometry {
+    fn eq(&self, other: &Self) -> bool {
+        self.style == other.style
+            && self.from == other.from
+            && self.from_side == other.from_side
+            && self.to == other.to
+            && self.to_side == other.to_side
+            && self.points == other.points
+            && self.obstacle_area == other.obstacle_area
+    }
 }
 
 impl EdgeGeometry {
@@ -242,10 +256,6 @@ impl EdgeGeometry {
                 None,
             ),
         };
-        let samples = match style {
-            EdgeStyle::Bezier | EdgeStyle::Dashed => bezier_samples(&points),
-            EdgeStyle::Polyline => points.clone(),
-        };
         EdgeGeometry {
             style,
             from: ends.from,
@@ -254,9 +264,16 @@ impl EdgeGeometry {
             to_side: ends.to_side,
             bounds: bounds_of(&points),
             points,
-            samples,
+            samples: OnceLock::new(),
             obstacle_area,
         }
+    }
+
+    pub(crate) fn samples(&self) -> &[Point] {
+        self.samples.get_or_init(|| match self.style {
+            EdgeStyle::Bezier | EdgeStyle::Dashed => bezier_samples(&self.points),
+            EdgeStyle::Polyline => self.points.clone(),
+        })
     }
 
     pub(crate) fn elbow(&self) -> [Point; 4] {
@@ -264,14 +281,15 @@ impl EdgeGeometry {
     }
 
     pub(crate) fn distance_to(&self, point: Point) -> f32 {
-        let Some(first) = self.samples.first() else {
+        let samples = self.samples();
+        let Some(first) = samples.first() else {
             return f32::INFINITY;
         };
-        if self.samples.len() == 1 {
+        if samples.len() == 1 {
             return point_distance(point, *first);
         }
         let mut best = f32::INFINITY;
-        for pair in self.samples.windows(2) {
+        for pair in samples.windows(2) {
             if let [start, end] = pair {
                 let distance = segment_distance(point, *start, *end);
                 if distance < best {
@@ -323,14 +341,14 @@ impl EdgeGeometry {
     }
 
     pub(crate) fn midpoint(&self) -> Option<Point> {
-        if self.samples.len() < 2 {
+        if self.samples().len() < 2 {
             return Some(Point::new(
                 (self.from.x + self.to.x) / 2.0,
                 (self.from.y + self.to.y) / 2.0,
             ));
         }
         let total: f32 = self
-            .samples
+            .samples()
             .windows(2)
             .map(|pair| {
                 if let [start, end] = pair {
@@ -341,11 +359,11 @@ impl EdgeGeometry {
             })
             .sum();
         if !total.is_finite() || total <= 0.0 {
-            return self.samples.first().copied();
+            return self.samples().first().copied();
         }
         let target = total * 0.5;
         let mut travelled = 0.0;
-        for pair in self.samples.windows(2) {
+        for pair in self.samples().windows(2) {
             let [start, end] = pair else {
                 continue;
             };
@@ -362,7 +380,7 @@ impl EdgeGeometry {
             }
             travelled += length;
         }
-        self.samples.last().copied()
+        self.samples().last().copied()
     }
 }
 
@@ -973,6 +991,11 @@ pub(crate) fn piece_arc_length([start, control_a, control_b, end]: [Point; 4]) -
 }
 
 fn piece_count(cubic: [Point; 4]) -> usize {
+    let [start, others @ ..] = cubic;
+    if others.iter().all(|point| point.y == start.y) || others.iter().all(|point| point.x == start.x)
+    {
+        return 1;
+    }
     ((control_length(cubic) / PIECE_LENGTH).ceil() as usize).clamp(1, MAX_PIECES)
 }
 
@@ -1100,7 +1123,7 @@ mod tests {
 
     fn inner_samples(geometry: &EdgeGeometry, rect: Rect) -> usize {
         geometry
-            .samples
+            .samples()
             .iter()
             .filter(|sample| {
                 sample.x > rect.origin.x
@@ -1163,9 +1186,9 @@ mod tests {
         assert_eq!(geometry.points[1], Point::new(50.0, 0.0));
         assert_eq!(geometry.points[2], Point::new(50.0, 50.0));
         assert_eq!(geometry.points[3], to);
-        assert_eq!(geometry.samples.len(), 25);
-        assert_eq!(geometry.samples.first(), Some(&from));
-        assert_eq!(geometry.samples.last(), Some(&to));
+        assert_eq!(geometry.samples().len(), 25);
+        assert_eq!(geometry.samples().first(), Some(&from));
+        assert_eq!(geometry.samples().last(), Some(&to));
     }
 
     #[test]
@@ -1388,7 +1411,7 @@ mod tests {
                     let along = 100.0 + column as f32 * 10.0;
                     let level = |geometry: &EdgeGeometry| {
                         geometry
-                            .samples
+                            .samples()
                             .windows(2)
                             .find(|pair| along <= pair[1].x)
                             .map_or(230.0, |pair| {
@@ -1485,6 +1508,8 @@ mod tests {
         }
         let short = [0.0, 40.0, 60.0, 100.0].map(|x| Point::new(x, 0.0));
         assert_eq!(cubic_pieces(short).count(), 1);
+        let level = [0.0, 240.0, 1760.0, 2000.0].map(|x| Point::new(x, 7.0));
+        assert_eq!(cubic_pieces(level).collect::<Vec<_>>(), vec![level]);
     }
 
     #[test]
@@ -1621,7 +1646,7 @@ mod tests {
                 Point::new(20.0, 0.0),
                 Point::new(20.0, 10.0),
                 Point::new(100.0, 10.0),
-            ],
+            ].into(),
             bounds: Rect::from_corners(Point::new(0.0, 0.0), Point::new(100.0, 10.0)),
             obstacle_area: None,
         };
@@ -1639,7 +1664,7 @@ mod tests {
             to: Point::new(30.0, 60.0),
             to_side: PortSide::Left,
             points: Vec::new(),
-            samples: Vec::new(),
+            samples: Vec::new().into(),
             bounds: Rect::default(),
             obstacle_area: None,
         };
@@ -1648,7 +1673,7 @@ mod tests {
         assert_close(midpoint.y, 40.0, 1e-4);
 
         let single = EdgeGeometry {
-            samples: vec![Point::new(1.0, 2.0)],
+            samples: vec![Point::new(1.0, 2.0)].into(),
             ..geometry
         };
         let single_midpoint = single.midpoint().expect("single sample midpoint");
@@ -1665,7 +1690,7 @@ mod tests {
             to: Point::new(5.0, 6.0),
             to_side: PortSide::Left,
             points: Vec::new(),
-            samples: vec![Point::new(5.0, 6.0), Point::new(5.0, 6.0)],
+            samples: vec![Point::new(5.0, 6.0), Point::new(5.0, 6.0)].into(),
             bounds: Rect::default(),
             obstacle_area: None,
         };

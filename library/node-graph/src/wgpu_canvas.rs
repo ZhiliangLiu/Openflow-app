@@ -1631,6 +1631,10 @@ fn render_software_region(
     }
     let mut last_stamp = EMPTY_STAMP;
     for edge in input.edges.iter().chain(overlay.edges) {
+        if edge_misses(edge, clip, &input.uniforms) {
+            last_stamp = EMPTY_STAMP;
+            continue;
+        }
         last_stamp = draw_software_edge(
             pixels,
             width,
@@ -1881,6 +1885,20 @@ fn edge_extent(edge: &EdgeInstance) -> f32 {
     spread(0).max(spread(1))
 }
 
+fn edge_misses(edge: &EdgeInstance, clip: ClipRect, uniforms: &CanvasUniforms) -> bool {
+    let stroke_width = (edge.width_and_style[0] * uniforms.scale_params[0]).max(1.0);
+    let margin = stroke_width + uniforms.edge_dim_params[2] + 1.0;
+    let misses = |axis: usize, start: i32, end: i32| {
+        let before = start as f32 - margin;
+        let after = end as f32 + margin;
+        let place = |point: [f32; 2]| point[axis] * uniforms.zoom + uniforms.camera_origin[axis];
+        let points = [edge.point0, edge.point1, edge.point2, edge.point3];
+        points.iter().all(|point| place(*point) < before)
+            || points.iter().all(|point| place(*point) >= after)
+    };
+    misses(0, clip.min_x, clip.max_x) || misses(1, clip.min_y, clip.max_y)
+}
+
 fn draw_software_edge(
     pixels: &mut [u8],
     width: usize,
@@ -1951,17 +1969,6 @@ fn draw_software_edge(
     }
     let p1 = world_to_screen_px(edge.point1, uniforms);
     let p2 = world_to_screen_px(edge.point2, uniforms);
-    let min_x = p0[0].min(p1[0]).min(p2[0]).min(p3[0]) - stroke_width;
-    let max_x = p0[0].max(p1[0]).max(p2[0]).max(p3[0]) + stroke_width;
-    let min_y = p0[1].min(p1[1]).min(p2[1]).min(p3[1]) - stroke_width;
-    let max_y = p0[1].max(p1[1]).max(p2[1]).max(p3[1]) + stroke_width;
-    if max_x < clip.min_x as f32
-        || max_y < clip.min_y as f32
-        || min_x >= clip.max_x as f32
-        || min_y >= clip.max_y as f32
-    {
-        return EMPTY_STAMP;
-    }
     let bend = |first: [f32; 2], middle: [f32; 2], last: [f32; 2]| {
         (first[0] - 2.0 * middle[0] + last[0]).hypot(first[1] - 2.0 * middle[1] + last[1])
     };

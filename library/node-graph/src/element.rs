@@ -3308,6 +3308,12 @@ fn rebuild_static_scene(
             })
             .collect();
         resting_edges.sort_by(|(left, ..), (right, ..)| left.strength.total_cmp(&right.strength));
+        edge_instances.reserve(
+            resting_edges
+                .iter()
+                .map(|(.., geometry)| geometry.points.len() / 3)
+                .sum(),
+        );
         for (stroke, edge, geometry) in resting_edges {
             let start_index = edge_instances.len();
             let [red, green, blue, alpha] = edge_rgba;
@@ -3683,7 +3689,7 @@ fn rebuild_dynamic_overlay(
         );
         point_at_target(dynamic_edges.get_mut(start_index..), geometry);
         if let Some(progress) = *progress
-            && let Some(sample) = render::arc_sample(&geometry.samples, progress)
+            && let Some(sample) = render::arc_sample(geometry.samples(), progress)
         {
             dynamic_circles.push(CircleInstance {
                 center_and_radius: [sample.x, sample.y, render::RUN_DOT_DIAMETER_PX * 0.5, 0.0],
@@ -4228,7 +4234,7 @@ mod tests {
             .edge_geometry(&EdgeId::new("e"))
             .expect("committed geometry");
         assert_eq!(preview_geometry.points, after.points);
-        assert_eq!(preview_geometry.samples, after.samples);
+        assert_eq!(preview_geometry.samples(), after.samples());
         assert_ne!(before.points, after.points);
         assert_eq!(preview_geometry.from, after.from);
         assert_eq!(preview_geometry.to, after.to);
@@ -4259,7 +4265,7 @@ mod tests {
             .expect("committed geometry");
         assert!(preview_geometry.points.len() > 4);
         assert_eq!(preview_geometry.points, after.points);
-        assert_eq!(preview_geometry.samples, after.samples);
+        assert_eq!(preview_geometry.samples(), after.samples());
     }
 
     #[test]
