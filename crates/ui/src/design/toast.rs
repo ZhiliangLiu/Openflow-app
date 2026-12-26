@@ -636,7 +636,7 @@ mod tests {
 
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Context, ElementId, FocusHandle,
+        AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, ElementId, FocusHandle,
         InteractiveElement as _, IntoElement, Render, Role, Styled as _, TestAppContext, Window,
         WindowBounds, WindowOptions, div, point, px, size,
     };
@@ -822,8 +822,38 @@ mod tests {
                 assert!(window.try_find(toast_child(3, "toast-card")).is_some());
                 assert!(window.try_find(toast_child(2, "toast-copy")).is_none());
                 assert!(window.try_find(toast_child(3, "toast-copy")).is_none());
+                assert!(window.try_find(toast_child(0, "toast-message")).is_some());
+                assert!(window.try_find(toast_child(1, "toast-message")).is_some());
+                assert!(window.try_find(toast_child(2, "toast-message")).is_none());
+                assert!(window.try_find(toast_child(3, "toast-message")).is_none());
             })
             .expect("verify info and success toasts have no copy control");
+    }
+
+    #[gpui_kit::test]
+    fn closing_error_toast_disables_its_copy_control(cx: &mut TestAppContext) {
+        let (window, _) = open_window(cx);
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                Toast::error("Request failed").push(window, cx);
+                window.render_frame(cx);
+            })
+            .expect("push the error toast");
+        elapse(cx, Duration::from_millis(450));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(toast_child(0, "toast-close"), cx);
+                window.render_frame(cx);
+                cx.write_to_clipboard(ClipboardItem::new_string("sentinel".to_owned()));
+                window.click(toast_child(0, "toast-copy"), cx);
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("sentinel".to_owned())
+                );
+            })
+            .expect("verify the closing toast ignores copy");
     }
 
     #[gpui_kit::test]

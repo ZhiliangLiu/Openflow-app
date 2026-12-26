@@ -1547,12 +1547,6 @@ impl CandidateStrip {
                                                                 )
                                                                 .message,
                                                             ),
-                                                            app::TrashRestoreOutcome::ToCandidates {
-                                                                ..
-                                                            }
-                                                            | app::TrashRestoreOutcome::ToPath {
-                                                                ..
-                                                            } => None,
                                                             _ => None,
                                                         },
                                                     );
