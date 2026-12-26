@@ -1517,81 +1517,81 @@ impl CandidateStrip {
                             "candidate-discarded-{}",
                             strip_state.node.as_str()
                         ));
-                        let toast = Toast::success(message)
-                            .id1::<Self>(toast_id)
-                            .when(!trash_ids.is_empty(), |toast| {
-                                let strip_weak = strip.downgrade();
-                                let undo_handle = handle.clone();
-                                let undo_ids = trash_ids.clone();
-                                let undo_label = t!("node.candidate.undo").into_owned();
-                                let view_label = t!("node.candidate.view_trash").into_owned();
-                                let view_handler = open_trash.clone();
-                                toast
-                                    .action(undo_label, move |window, cx| {
-                                        let handle = undo_handle.clone();
-                                        let ids = undo_ids.clone();
-                                        let strip_weak = strip_weak.clone();
-                                        let window_handle = window.window_handle();
-                                        cx.spawn(async move |cx| {
-                                            let result = handle.restore_trash_entries(ids).await;
-                                            let (refresh, failure) = match result {
-                                                Ok(report) => {
-                                                    let failure =
-                                                        report.outcomes().iter().find_map(
-                                                            |outcome| match outcome {
-                                                                app::TrashRestoreOutcome::Failed {
+                        let mut toast = Toast::success(message).id1::<Self>(toast_id);
+                        if !trash_ids.is_empty() {
+                            let strip_weak = strip.downgrade();
+                            let undo_handle = handle.clone();
+                            let undo_ids = trash_ids.clone();
+                            let undo_label = t!("node.candidate.undo").into_owned();
+                            let view_label = t!("node.candidate.view_trash").into_owned();
+                            let view_handler = open_trash.clone();
+                            toast = toast
+                                .action(undo_label, move |window, cx| {
+                                    let handle = undo_handle.clone();
+                                    let ids = undo_ids.clone();
+                                    let strip_weak = strip_weak.clone();
+                                    let window_handle = window.window_handle();
+                                    cx.spawn(async move |cx| {
+                                        let result = handle.restore_trash_entries(ids).await;
+                                        let (refresh, failure) = match result {
+                                            Ok(report) => {
+                                                let failure =
+                                                    report.outcomes().iter().find_map(
+                                                        |outcome| match outcome {
+                                                            app::TrashRestoreOutcome::Failed {
+                                                                error,
+                                                                ..
+                                                            } => Some(
+                                                                crate::i18n::localize_error(
                                                                     error,
-                                                                    ..
-                                                                } => Some(
-                                                                    crate::i18n::localize_error(
-                                                                        error,
-                                                                    )
-                                                                    .message,
-                                                                ),
-                                                                app::TrashRestoreOutcome::ToCandidates {
-                                                                    ..
-                                                                }
-                                                                | app::TrashRestoreOutcome::ToPath {
-                                                                    ..
-                                                                } => None,
-                                                            },
-                                                        );
-                                                    (true, failure)
-                                                }
-                                                Err(error) => (
-                                                    false,
-                                                    Some(crate::i18n::localize_error(&error).message),
-                                                ),
-                                            };
-                                            cx.update(|cx| {
-                                                if refresh
-                                                    && let Some(strip) = strip_weak.upgrade()
-                                                {
-                                                    strip.update(cx, |strip, cx| strip.refresh(cx));
-                                                }
-                                                if let Some(message) = failure
-                                                    && let Err(error) = window_handle.update(
-                                                        cx,
-                                                        move |_, window, cx| {
-                                                            Toast::error(message).push(window, cx);
+                                                                )
+                                                                .message,
+                                                            ),
+                                                            app::TrashRestoreOutcome::ToCandidates {
+                                                                ..
+                                                            }
+                                                            | app::TrashRestoreOutcome::ToPath {
+                                                                ..
+                                                            } => None,
+                                                            _ => None,
                                                         },
-                                                    )
-                                                {
-                                                    logging::warn!(
-                                                        reason = ?error,
-                                                        "candidate undo toast failed"
                                                     );
-                                                }
-                                            });
-                                        })
-                                        .detach();
+                                                (true, failure)
+                                            }
+                                            Err(error) => (
+                                                false,
+                                                Some(crate::i18n::localize_error(&error).message),
+                                            ),
+                                        };
+                                        cx.update(|cx| {
+                                            if refresh
+                                                && let Some(strip) = strip_weak.upgrade()
+                                            {
+                                                strip.update(cx, |strip, cx| strip.refresh(cx));
+                                            }
+                                            if let Some(message) = failure
+                                                && let Err(error) = window_handle.update(
+                                                    cx,
+                                                    move |_, window, cx| {
+                                                        Toast::error(message).push(window, cx);
+                                                    },
+                                                )
+                                            {
+                                                logging::warn!(
+                                                    reason = ?error,
+                                                    "candidate undo toast failed"
+                                                );
+                                            }
+                                        });
                                     })
-                                    .action(view_label, move |window, cx| {
-                                        if let Some(handler) = &view_handler {
-                                            handler(window, cx);
-                                        }
-                                    })
-                            });
+                                    .detach();
+                                })
+                                .action(view_label, move |window, cx| {
+                                    if let Some(handler) = &view_handler {
+                                        handler(window, cx);
+                                    }
+                                });
+                        }
                         toast.push(window, cx);
                         strip_state.refresh(cx);
                     }
