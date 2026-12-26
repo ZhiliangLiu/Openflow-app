@@ -411,7 +411,7 @@ fn append_edge(
     if geometry.style == EdgeStyle::Dashed {
         return Some(append_dashed_edge(
             builder,
-            geometry.samples(),
+            &geometry.samples,
             viewport,
             canvas,
         ));
@@ -695,7 +695,7 @@ pub(crate) fn paint_run_dot(
     color: Hsla,
     window: &mut Window,
 ) -> bool {
-    let Some(sample) = arc_sample(geometry.samples(), progress) else {
+    let Some(sample) = arc_sample(&geometry.samples, progress) else {
         return false;
     };
     let center = screen_point(sample, viewport, origin);

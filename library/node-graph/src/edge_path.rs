@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::OnceLock;
 
 use crate::contracts::{EdgeStyle, GraphPort, Point, PortSide, Rect, Size};
@@ -203,6 +204,38 @@ pub(crate) fn endpoint_offset(
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct Samples {
+    curve: Vec<Point>,
+    taken: OnceLock<Vec<Point>>,
+}
+
+impl Samples {
+    fn along(curve: &[Point]) -> Samples {
+        Samples {
+            curve: curve.to_vec(),
+            taken: OnceLock::new(),
+        }
+    }
+}
+
+impl From<Vec<Point>> for Samples {
+    fn from(points: Vec<Point>) -> Samples {
+        Samples {
+            curve: Vec::new(),
+            taken: points.into(),
+        }
+    }
+}
+
+impl Deref for Samples {
+    type Target = [Point];
+
+    fn deref(&self) -> &[Point] {
+        self.taken.get_or_init(|| bezier_samples(&self.curve))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct EdgeGeometry {
     pub(crate) style: EdgeStyle,
     pub(crate) from: Point,
@@ -210,7 +243,7 @@ pub(crate) struct EdgeGeometry {
     pub(crate) to: Point,
     pub(crate) to_side: PortSide,
     pub(crate) points: Vec<Point>,
-    pub(crate) samples: OnceLock<Vec<Point>>,
+    pub(crate) samples: Samples,
     pub(crate) bounds: Rect,
     pub(crate) obstacle_area: Option<Rect>,
 }
@@ -257,6 +290,10 @@ impl EdgeGeometry {
                 None,
             ),
         };
+        let samples = match style {
+            EdgeStyle::Bezier | EdgeStyle::Dashed => Samples::along(&points),
+            EdgeStyle::Polyline => points.clone().into(),
+        };
         EdgeGeometry {
             style,
             from: ends.from,
@@ -265,16 +302,9 @@ impl EdgeGeometry {
             to_side: ends.to_side,
             bounds: bounds_of(&points),
             points,
-            samples: OnceLock::new(),
+            samples,
             obstacle_area,
         }
-    }
-
-    pub(crate) fn samples(&self) -> &[Point] {
-        self.samples.get_or_init(|| match self.style {
-            EdgeStyle::Bezier | EdgeStyle::Dashed => bezier_samples(&self.points),
-            EdgeStyle::Polyline => self.points.clone(),
-        })
     }
 
     pub(crate) fn elbow(&self) -> [Point; 4] {
@@ -282,15 +312,14 @@ impl EdgeGeometry {
     }
 
     pub(crate) fn distance_to(&self, point: Point) -> f32 {
-        let samples = self.samples();
-        let Some(first) = samples.first() else {
+        let Some(first) = self.samples.first() else {
             return f32::INFINITY;
         };
-        if samples.len() == 1 {
+        if self.samples.len() == 1 {
             return point_distance(point, *first);
         }
         let mut best = f32::INFINITY;
-        for pair in samples.windows(2) {
+        for pair in self.samples.windows(2) {
             if let [start, end] = pair {
                 let distance = segment_distance(point, *start, *end);
                 if distance < best {
@@ -342,14 +371,14 @@ impl EdgeGeometry {
     }
 
     pub(crate) fn midpoint(&self) -> Option<Point> {
-        if self.samples().len() < 2 {
+        if self.samples.len() < 2 {
             return Some(Point::new(
                 (self.from.x + self.to.x) / 2.0,
                 (self.from.y + self.to.y) / 2.0,
             ));
         }
         let total: f32 = self
-            .samples()
+            .samples
             .windows(2)
             .map(|pair| {
                 if let [start, end] = pair {
@@ -360,11 +389,11 @@ impl EdgeGeometry {
             })
             .sum();
         if !total.is_finite() || total <= 0.0 {
-            return self.samples().first().copied();
+            return self.samples.first().copied();
         }
         let target = total * 0.5;
         let mut travelled = 0.0;
-        for pair in self.samples().windows(2) {
+        for pair in self.samples.windows(2) {
             let [start, end] = pair else {
                 continue;
             };
@@ -381,7 +410,7 @@ impl EdgeGeometry {
             }
             travelled += length;
         }
-        self.samples().last().copied()
+        self.samples.last().copied()
     }
 }
 
@@ -1124,7 +1153,7 @@ mod tests {
 
     fn inner_samples(geometry: &EdgeGeometry, rect: Rect) -> usize {
         geometry
-            .samples()
+            .samples
             .iter()
             .filter(|sample| {
                 sample.x > rect.origin.x
@@ -1187,9 +1216,9 @@ mod tests {
         assert_eq!(geometry.points[1], Point::new(50.0, 0.0));
         assert_eq!(geometry.points[2], Point::new(50.0, 50.0));
         assert_eq!(geometry.points[3], to);
-        assert_eq!(geometry.samples().len(), 25);
-        assert_eq!(geometry.samples().first(), Some(&from));
-        assert_eq!(geometry.samples().last(), Some(&to));
+        assert_eq!(geometry.samples.len(), 25);
+        assert_eq!(geometry.samples.first(), Some(&from));
+        assert_eq!(geometry.samples.last(), Some(&to));
     }
 
     #[test]
@@ -1412,7 +1441,7 @@ mod tests {
                     let along = 100.0 + column as f32 * 10.0;
                     let level = |geometry: &EdgeGeometry| {
                         geometry
-                            .samples()
+                            .samples
                             .windows(2)
                             .find(|pair| along <= pair[1].x)
                             .map_or(230.0, |pair| {
@@ -1659,7 +1688,8 @@ mod tests {
                 Point::new(20.0, 0.0),
                 Point::new(20.0, 10.0),
                 Point::new(100.0, 10.0),
-            ].into(),
+            ]
+            .into(),
             bounds: Rect::from_corners(Point::new(0.0, 0.0), Point::new(100.0, 10.0)),
             obstacle_area: None,
         };
