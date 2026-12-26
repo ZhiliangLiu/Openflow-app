@@ -341,6 +341,21 @@ workspace.inspector.generation.translate_model_missing:
 workspace.inspector.generation.translate_reenable:
   en: 'Videos that need translation can''t be generated until you confirm where their prompts go. Turn this off, check the model chosen in the Assistant, and turn it on again.'
   zh-CN: '在你确认提示词发送到哪里之前，需要翻译的视频无法生成。请关闭此开关，检查 AI 助手中选择的模型，再重新打开。'
+workspace.inspector.generation.translate_invalid:
+  en: 'The saved translation setting is invalid'
+  zh-CN: '已保存的翻译设置无效'
+workspace.inspector.generation.translate_invalid_detail:
+  en: 'Videos that need translation can''t be generated. Turn this off to fix the setting. To keep translating, turn it on again.'
+  zh-CN: '需要翻译的视频无法生成。关闭此开关即可修复设置。如需继续翻译，请再次打开。'
+workspace.inspector.generation.translate_unverified:
+  en: 'Can''t check whether %{model} is available'
+  zh-CN: '无法确认 %{model} 是否可用'
+workspace.inspector.generation.translate_unverified_detail:
+  en: 'The text models could not be read, so videos that need translation may stop with an error. Check the models in Settings, or turn this off.'
+  zh-CN: '无法读取文本模型，需要翻译的视频可能会报错停止。请在设置中检查模型，或关闭此开关。'
+workspace.inspector.generation.translate_starting:
+  en: 'Another generation is starting. You can change this switch once it has started.'
+  zh-CN: '另一个生成正在启动。启动后即可更改此开关。'
 workspace.inspector.generation.translate_kept:
   en: 'This video keeps your wording, so its prompt is sent without translation.'
   zh-CN: '此视频保留原文语言，提示词不经翻译直接发送。'
