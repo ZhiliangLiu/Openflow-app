@@ -435,21 +435,6 @@ impl ThumbnailCache {
         self.evicted_while_requested.clear();
     }
 
-    pub(crate) fn end_session(&mut self, cx: &mut App) {
-        let (kept, unversioned) = std::mem::take(&mut self.resident)
-            .into_iter()
-            .partition(|(key, _)| key.revision.revision != 0);
-        self.resident = kept;
-        for (key, resident) in unversioned {
-            self.forget_resident(&key);
-            self.bytes_used = self.bytes_used.saturating_sub(resident.bytes);
-            drop_if_unique(resident.image, None, cx);
-        }
-        self.order.retain(|key| self.resident.contains_key(key));
-        self.metadata.retain(|key, _| key.revision != 0);
-        self.states.clear();
-    }
-
     pub fn resident_bytes(&self) -> usize {
         self.bytes_used
     }
@@ -701,6 +686,9 @@ impl ThumbnailCache {
                 self.store(key.revision, decoded, requested_at, cx);
             }
             Err(state) => {
+                if key.rung == 0 {
+                    self.drop_images(&key.revision, cx);
+                }
                 self.states.insert(key.revision.clone(), state);
                 cx.notify();
             }
@@ -723,6 +711,20 @@ impl ThumbnailCache {
         if wanted {
             let requested_at = self.requested_at.get(key).copied();
             self.store(key.revision.clone(), decoded, requested_at, cx);
+        }
+    }
+
+    fn drop_images(&mut self, revision: &RevisionKey, cx: &mut App) {
+        for rung in self.resident_rungs.remove(revision).unwrap_or_default() {
+            let key = CacheKey {
+                revision: revision.clone(),
+                rung,
+            };
+            self.order.retain(|existing| *existing != key);
+            if let Some(resident) = self.resident.remove(&key) {
+                self.bytes_used = self.bytes_used.saturating_sub(resident.bytes);
+                drop_if_unique(resident.image, None, cx);
+            }
         }
     }
 
@@ -1954,25 +1956,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn ending_a_session_forgets_failures_and_images_without_a_revision(cx: &mut TestAppContext) {
-        let cache = cx.new(|_| cache(1024));
-        cache.update(cx, |cache, cx| {
-            cache.insert_for_test(key("shared-path", 0, 128), 4);
-            cache.insert_for_test(key("versioned", 7, 128), 8);
-            cache
-                .states
-                .insert(revision("failed", 7), MediaState::Missing);
-            cache.end_session(cx);
-            assert!(!cache.has_resident_image(&item("shared-path", 0)));
-            assert!(!cache.metadata.contains_key(&revision("shared-path", 0)));
-            assert!(cache.has_resident_image(&item("versioned", 7)));
-            assert!(!cache.has_failed(&item("failed", 7)));
-            assert_eq!(cache.resident_bytes(), 8);
-            assert_eq!(cache.resident_keys(), vec![key("versioned", 7, 128)]);
-        });
-    }
-
-    #[gpui_kit::test]
     fn cached_preview_shows_while_the_single_full_decode_continues(cx: &mut TestAppContext) {
         let cache = cx.new(|_| cache(1 << 20));
         let request = request(
@@ -2004,6 +1987,11 @@ mod tests {
             assert!(!cache.is_settled(&request));
             assert!(cache.interest_keys().contains(&key));
             assert!(cache.job_plan(MAX_JOBS).is_empty());
+            cache.complete(key, 1, Some(Err(MediaState::NoPermission)), cx);
+            let failed = cache.presentation(&request);
+            assert!(failed.image().is_none());
+            assert_eq!(failed.state(), &MediaState::NoPermission);
+            assert_eq!(cache.resident_bytes(), 0);
         });
     }
 

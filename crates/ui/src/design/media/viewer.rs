@@ -1393,23 +1393,34 @@ impl MediaViewer {
         })
     }
 
+    fn installed(window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+        let root = window.root::<Root>().flatten()?;
+        root.read(cx).plugin::<MediaViewer>()
+    }
+
     pub fn close(window: &mut Window, cx: &mut App) {
-        let Some(root) = window.root::<Root>().flatten() else {
+        if let Some(viewer) = Self::installed(window, cx) {
+            viewer.update(cx, |viewer, cx| viewer.request_close(window, cx));
+        }
+    }
+
+    pub(crate) fn dismiss(window: &mut Window, cx: &mut App) {
+        let Some(viewer) = Self::installed(window, cx) else {
             return;
         };
-        let Some(viewer) = root.read(cx).plugin::<MediaViewer>() else {
-            return;
-        };
-        viewer.update(cx, |viewer, cx| viewer.request_close(window, cx));
+        viewer.update(cx, |viewer, cx| {
+            viewer.release_player(cx);
+            if let Some(session) = viewer.session.as_mut() {
+                session.origin = None;
+                session.restore_focus = None;
+            }
+            viewer.finish_close(window, cx);
+        });
     }
 
     pub(crate) fn modal_active(window: &mut Window, cx: &mut App) -> bool {
         window.has_active_dialog(cx)
-            || window
-                .root::<Root>()
-                .flatten()
-                .and_then(|root| root.read(cx).plugin::<MediaViewer>())
-                .is_some_and(|viewer| viewer.read(cx).is_open())
+            || Self::installed(window, cx).is_some_and(|viewer| viewer.read(cx).is_open())
     }
 
     pub fn is_open(&self) -> bool {
@@ -2082,7 +2093,9 @@ impl MediaViewer {
             .as_ref()
             .filter(|origin| origin.item_id() == request.item.id())
             .and_then(|origin| origin.presentation.clone())
-            .filter(|shown| width(shown) > cached.as_ref().and_then(width))
+            .filter(|shown| {
+                width(shown).is_some() && width(shown) >= cached.as_ref().and_then(width)
+            })
             .or(cached)
     }
 
@@ -2353,7 +2366,7 @@ impl MediaViewer {
         self.interest_task = None;
         self.clear_interest(window, cx);
         if let Some(cache) = self.cache.clone() {
-            cache.update(cx, |cache, cx| cache.end_session(cx));
+            cache.update(cx, |cache, cx| cache.clear(cx));
         }
         self.raster_fade
             .update(cx, |fade, cx| fade.clear(Some(&mut *window), cx));
@@ -5781,6 +5794,96 @@ mod tests {
         assert_eq!(session_mode(window, &viewer), None);
         assert_eq!(clicks.get(), 0);
         assert!(!window.update(MediaViewer::modal_active));
+    }
+
+    #[gpui_kit::test]
+    fn dismissing_closes_at_once_without_returning_to_the_old_page(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install_theme(cx);
+            MediaViewer::register(cx);
+        });
+        let restored = Rc::new(Cell::new(0));
+        let (root, window) = cx.add_window_view(|window, cx| {
+            let background = cx.new(|_| ViewerBackground {
+                clicks: Rc::new(Cell::new(0)),
+            });
+            Root::new(background, window, cx)
+        });
+        window.update(|window, cx| {
+            let viewer = root
+                .read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin");
+            let hook = restored.clone();
+            let origin = ViewerOrigin::new("old".into(), Bounds::default(), cx.focus_handle())
+                .on_restore_focus(move |_, _| hook.set(hook.get() + 1));
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test(vec![image_item("old")], 0, Some(origin), window, cx);
+            });
+            assert!(MediaViewer::modal_active(window, cx));
+            MediaViewer::dismiss(window, cx);
+            assert!(!MediaViewer::modal_active(window, cx));
+        });
+        assert_eq!(restored.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn closing_empties_the_image_cache(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (viewer, window) = cx.add_window_view(MediaViewer::new);
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([1, 2, 3, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        let item = MediaItem::new(
+            "counted",
+            "counted",
+            AssetType::Image,
+            MediaSource::Encoded(bytes.into()),
+        )
+        .revision(1);
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_session(
+                    SessionRequest {
+                        app: Some(harness.handle()),
+                        items: vec![item],
+                        index: 0,
+                        origin: None,
+                        compare: None,
+                        mode: MediaPreviewMode::Dialog,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        render_frames(window);
+        let resident = |window: &mut gpui::VisualTestContext| {
+            window.update(|_, cx| {
+                let cache = viewer.read(cx).cache.clone().expect("viewer cache");
+                cache.read(cx).resident_bytes()
+            })
+        };
+        assert!(resident(window) > 0);
+        window.update(|window, cx| window.press("escape", cx));
+        render_frames(window);
+        assert_eq!(session_mode(window, &viewer), None);
+        assert_eq!(resident(window), 0);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]

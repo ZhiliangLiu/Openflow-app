@@ -163,7 +163,7 @@ One session has two presentations, and switching keeps the item, the player and 
 - Until the current item is ready, only the current item is requested. Neighbors and the filmstrip follow.
 - The dialog decodes at the full-screen Fit size, so switching needs no second decode.
 - After zooming stops for `motion.normal`, the image is requested at the displayed size. Panning requests nothing.
-- Closing the viewer drops failed items and images of items with `revision` 0, so the next session reads the file again. Pass the modification time as `revision` to keep a decoded image between sessions.
+- Closing the viewer empties its image cache, so the next session reads the file again. `revision` is only a counter in several callers and does not identify file content across projects.
 
 ### Opening and Closing
 

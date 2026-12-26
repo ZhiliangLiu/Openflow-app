@@ -1815,7 +1815,8 @@ impl AssetLibraryView {
                     ViewerOrigin::new(id, bounds, focus)
                         .thumbnail(presentation)
                         .current_bounds(move |_, cx| {
-                            grid.upgrade()?
+                            grid.upgrade()
+                                .filter(|_| from_collection)?
                                 .read(cx)
                                 .visible_raster(&item)
                                 .map(|(bounds, _)| bounds)

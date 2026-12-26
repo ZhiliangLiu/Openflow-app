@@ -460,7 +460,7 @@ impl AppShell {
             window,
             |this, _, event: &AppStateEvent, window, cx| match event {
                 AppStateEvent::ProjectChanged => {
-                    MediaViewer::close(window, cx);
+                    MediaViewer::dismiss(window, cx);
                     media_playback::stop_current(cx);
                     crate::design::media::extract::ExtractionService::clear_global(cx);
                     if this.app_state.read(cx).project().is_none() && this.route == Route::Workspace

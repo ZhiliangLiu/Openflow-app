@@ -226,7 +226,10 @@ impl PluginsView {
             let result = handle
                 .inspect_plugin_package(path, locale, app::CancellationToken::new())
                 .await;
-            while cx.update(MediaViewer::modal_active).unwrap_or(false) {
+            while result.is_ok()
+                && this.upgrade().is_some()
+                && cx.update(MediaViewer::modal_active).unwrap_or(false)
+            {
                 cx.background_executor()
                     .timer(MotionTokens::default().slow)
                     .await;
