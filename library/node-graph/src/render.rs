@@ -820,37 +820,24 @@ pub(crate) fn paint_edge_batch_fast<'a>(
     window: &mut Window,
 ) {
     let thickness = f32::from(width).max(1.0);
-    let half = thickness * 0.5;
     let near = canvas.dilate(px(CANVAS_EDGE_MARGIN_PX));
-    let mut rects = Vec::new();
+    let mut parts = Vec::new();
     for geometry in geometries {
-        for pair in geometry.elbow().windows(2) {
-            let [start, end] = pair else {
-                continue;
-            };
-            let start = screen_point(*start, viewport, canvas.origin);
-            let end = screen_point(*end, viewport, canvas.origin);
-            let (start_x, start_y) = (f32::from(start.x), f32::from(start.y));
-            let (end_x, end_y) = (f32::from(end.x), f32::from(end.y));
-            let (left, right) = (start_x.min(end_x), start_x.max(end_x));
-            let (top, bottom) = (start_y.min(end_y), start_y.max(end_y));
-            let corner = if right - left >= bottom - top {
-                point(px(left), px(top - half))
-            } else {
-                point(px(left - half), px(top))
-            };
-            let rect = Bounds::new(
-                corner,
-                PixelSize::new(
-                    px((right - left).max(thickness)),
-                    px((bottom - top).max(thickness)),
-                ),
-            );
-            if rect.intersects(&near) {
-                rects.push(rect.intersect(&near));
-            }
-        }
+        let corners = geometry.elbow().map(|corner| {
+            let corner = screen_point(corner, viewport, canvas.origin);
+            (f32::from(corner.x), f32::from(corner.y))
+        });
+        parts.extend(corners.windows(2).filter_map(|pair| match pair {
+            [start, end] => Some(ElbowPart::between(*start, *end)),
+            _ => None,
+        }));
     }
+    let rects: Vec<Bounds<Pixels>> = merge_elbow_parts(parts)
+        .into_iter()
+        .map(|part| part.rect(thickness))
+        .filter(|rect| rect.intersects(&near))
+        .map(|rect| rect.intersect(&near))
+        .collect();
     if rects.is_empty() {
         return;
     }
@@ -869,6 +856,61 @@ pub(crate) fn paint_edge_batch_fast<'a>(
     for rect in rects {
         window.paint_quad(fill(rect, color));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ElbowPart {
+    is_level: bool,
+    across: f32,
+    start: f32,
+    end: f32,
+}
+
+impl ElbowPart {
+    fn between(from: (f32, f32), to: (f32, f32)) -> Self {
+        let is_level = (to.0 - from.0).abs() >= (to.1 - from.1).abs();
+        let (across, start, end) = if is_level {
+            (from.1, from.0, to.0)
+        } else {
+            (from.0, from.1, to.1)
+        };
+        Self {
+            is_level,
+            across,
+            start: start.min(end),
+            end: start.max(end),
+        }
+    }
+
+    fn rect(self, thickness: f32) -> Bounds<Pixels> {
+        let band = px(self.across - thickness * 0.5);
+        let start = px(self.start);
+        let length = px((self.end - self.start).max(thickness));
+        if self.is_level {
+            Bounds::new(point(start, band), PixelSize::new(length, px(thickness)))
+        } else {
+            Bounds::new(point(band, start), PixelSize::new(px(thickness), length))
+        }
+    }
+}
+
+fn merge_elbow_parts(mut parts: Vec<ElbowPart>) -> Vec<ElbowPart> {
+    parts.sort_unstable_by(|left, right| {
+        left.is_level
+            .cmp(&right.is_level)
+            .then(left.across.total_cmp(&right.across))
+            .then(left.start.total_cmp(&right.start))
+    });
+    parts.dedup_by(|next, last| {
+        let joins = next.is_level == last.is_level
+            && next.across == last.across
+            && next.start <= last.end;
+        if joins {
+            last.end = last.end.max(next.end);
+        }
+        joins
+    });
+    parts
 }
 
 fn batch_fill() -> PathBuilder {
@@ -1337,6 +1379,37 @@ mod tests {
         assert!(distance(false) < 0.01);
         let on_curve = run_dot_center(&geometry, 0.3, false).expect("run dot");
         assert!(geometry.distance_to_with_detail(on_curve, EdgeHitDetail::OrthogonalFast) > 1.0);
+    }
+
+    #[test]
+    fn elbow_parts_on_one_line_merge_only_where_they_overlap() {
+        let level = |y, from, to| ElbowPart::between((from, y), (to, y));
+        let upright = |x, from, to| ElbowPart::between((x, from), (x, to));
+        assert_eq!(
+            merge_elbow_parts(vec![
+                level(5.0, 90.0, 40.0),
+                upright(5.0, 0.0, 50.0),
+                level(5.0, 0.0, 50.0),
+                level(6.0, 0.0, 50.0),
+                level(5.0, 20.0, 30.0),
+                level(5.0, 95.0, 120.0),
+                upright(5.0, 50.0, 70.0),
+            ]),
+            vec![
+                upright(5.0, 0.0, 70.0),
+                level(5.0, 0.0, 90.0),
+                level(5.0, 95.0, 120.0),
+                level(6.0, 0.0, 50.0),
+            ]
+        );
+        assert_eq!(
+            level(5.0, 10.0, 30.0).rect(2.0),
+            Bounds::new(point(px(10.0), px(4.0)), PixelSize::new(px(20.0), px(2.0)))
+        );
+        assert_eq!(
+            upright(5.0, 10.0, 30.0).rect(2.0),
+            Bounds::new(point(px(4.0), px(10.0)), PixelSize::new(px(2.0), px(20.0)))
+        );
     }
 
     #[test]
