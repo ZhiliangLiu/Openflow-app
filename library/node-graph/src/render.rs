@@ -23,6 +23,7 @@ use theme::Category;
 use theme::Elevation;
 use tracing::trace;
 
+use crate::contracts::EdgePresentation;
 use crate::contracts::EdgeStyle;
 use crate::contracts::GraphEdge;
 use crate::contracts::GridStyle;
@@ -30,8 +31,10 @@ use crate::contracts::Point;
 use crate::contracts::PortRef;
 use crate::contracts::PortSide;
 use crate::contracts::Rect;
+use crate::contracts::Selection;
 use crate::contracts::Size;
 use crate::contracts::Viewport;
+use crate::data::GraphData;
 use crate::edge_path::EdgeGeometry;
 use crate::edge_path::EdgeHitDetail;
 use crate::edge_path::cubics;
@@ -324,6 +327,7 @@ pub(crate) fn paint_active_edges<'a>(
     viewport: Viewport,
     canvas: Bounds<Pixels>,
     color: Hsla,
+    elbows: bool,
     window: &mut Window,
 ) -> bool {
     let mut by_width: BTreeMap<u32, Vec<&EdgeGeometry>> = BTreeMap::new();
@@ -334,7 +338,7 @@ pub(crate) fn paint_active_edges<'a>(
     for (width, geometries) in by_width {
         let width = px(f32::from_bits(width));
         for group in geometries.chunks(ACTIVE_EDGE_GROUP) {
-            if viewport.zoom < FAR_ZOOM_SHADOW_THRESHOLD {
+            if elbows {
                 paint_edge_batch_fast(
                     group.iter().copied(),
                     viewport,
@@ -675,16 +679,23 @@ pub(crate) fn paint_edge_glow(
     viewport: Viewport,
     canvas: Bounds<Pixels>,
     color: Hsla,
+    elbows: bool,
     window: &mut Window,
 ) -> bool {
-    paint_edge(
-        geometry,
-        viewport,
-        canvas,
-        px(RUN_GLOW_WIDTH_PX),
-        color,
-        window,
-    )
+    let width = px(RUN_GLOW_WIDTH_PX);
+    if elbows {
+        paint_edge_batch_fast([geometry], viewport, canvas, width, color, window);
+        return true;
+    }
+    paint_edge(geometry, viewport, canvas, width, color, window)
+}
+
+fn run_dot_center(geometry: &EdgeGeometry, progress: f32, elbows: bool) -> Option<Point> {
+    if elbows {
+        arc_sample(&geometry.elbow(), progress)
+    } else {
+        arc_sample(&geometry.samples, progress)
+    }
 }
 
 pub(crate) fn paint_run_dot(
@@ -693,9 +704,10 @@ pub(crate) fn paint_run_dot(
     viewport: Viewport,
     origin: PixelPoint,
     color: Hsla,
+    elbows: bool,
     window: &mut Window,
 ) -> bool {
-    let Some(sample) = arc_sample(&geometry.samples, progress) else {
+    let Some(sample) = run_dot_center(geometry, progress, elbows) else {
         return false;
     };
     let center = screen_point(sample, viewport, origin);
@@ -763,6 +775,23 @@ pub(crate) const FAR_ZOOM_PORT_THRESHOLD: f32 = 0.40;
 const CANVAS_EDGE_MARGIN_PX: f32 = 16.0;
 const ACTIVE_EDGE_GROUP: usize = 16;
 pub(crate) const FAST_EDGE_COUNT_THRESHOLD: usize = 250;
+
+pub(crate) fn active_edges_are_elbows(
+    graph: &GraphData,
+    selection: &Selection,
+    presentation: &EdgePresentation,
+    zoom: f32,
+) -> bool {
+    let card_edges: usize = selection
+        .nodes()
+        .iter()
+        .map(|id| graph.edges_of_node(id).len())
+        .sum();
+    let direct_edges = selection.edges().len()
+        + presentation.running_edges().len()
+        + presentation.highlighted_edges().len();
+    zoom < FAR_ZOOM_SHADOW_THRESHOLD && card_edges + direct_edges > FAST_EDGE_COUNT_THRESHOLD
+}
 
 pub(crate) fn edge_hit_detail(
     zoom: f32,
@@ -1049,6 +1078,11 @@ fn screen_point(world: Point, viewport: Viewport, origin: PixelPoint) -> PixelPo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::EdgeId;
+    use crate::contracts::GraphNode;
+    use crate::contracts::GraphPort;
+    use crate::contracts::NodeId;
+    use crate::contracts::PortId;
 
     #[test]
     fn grid_spacing_doubles_below_minimum() {
@@ -1246,6 +1280,63 @@ mod tests {
         assert_eq!(build(&[&shown, &invalid, &hidden]), Ok((true, 1)));
         assert_eq!(build(&[&hidden]), Ok((false, 0)));
         assert_eq!(build(&[]), Ok((false, 0)));
+    }
+
+    #[test]
+    fn active_edges_share_one_shape_for_drawing_run_dot_and_clicks() {
+        let spokes = FAST_EDGE_COUNT_THRESHOLD + 1;
+        let node = |id: String, x: f32, y: f32| {
+            let mut node = GraphNode::default();
+            node.id = NodeId::new(id);
+            node.position = Point::new(x, y);
+            node.size = Some(Size::new(100.0, 50.0));
+            node.ports = [("in", PortSide::Left), ("out", PortSide::Right)]
+                .map(|(id, side)| {
+                    let mut port = GraphPort::default();
+                    port.id = PortId::new(id);
+                    port.side = side;
+                    port
+                })
+                .to_vec();
+            node
+        };
+        let mut nodes = vec![node("hub".to_owned(), 0.0, 0.0)];
+        nodes.extend((0..spokes).map(|row| node(format!("spoke-{row}"), 600.0, row as f32 * 90.0)));
+        let edges: Vec<GraphEdge> = (0..spokes)
+            .map(|row| GraphEdge {
+                id: EdgeId::new(format!("edge-{row}")),
+                from: PortRef {
+                    node: NodeId::new("hub"),
+                    port: PortId::new("out"),
+                },
+                to: PortRef {
+                    node: NodeId::new(format!("spoke-{row}")),
+                    port: PortId::new("in"),
+                },
+                ..GraphEdge::default()
+            })
+            .collect();
+        let graph = GraphData::new(nodes, edges);
+        assert_eq!(graph.edge_count(), spokes);
+        let presentation = EdgePresentation::new();
+        let hub = Selection::new([NodeId::new("hub")], []);
+        let spoke = Selection::new([NodeId::new("spoke-9")], []);
+        let elbows =
+            |selection: &Selection, zoom| active_edges_are_elbows(&graph, selection, &presentation, zoom);
+        assert!(elbows(&hub, 0.2));
+        assert!(!elbows(&hub, FAR_ZOOM_SHADOW_THRESHOLD));
+        assert!(!elbows(&spoke, 0.2));
+
+        let geometry = graph.edge_geometry(&EdgeId::new("edge-9")).expect("geometry");
+        let distance = |elbows: bool| {
+            let dot = run_dot_center(&geometry, 0.3, elbows).expect("run dot");
+            let detail = edge_hit_detail(0.3, !elbows, false, false);
+            geometry.distance_to_with_detail(dot, detail)
+        };
+        assert!(distance(true) < 0.01);
+        assert!(distance(false) < 0.01);
+        let on_curve = run_dot_center(&geometry, 0.3, false).expect("run dot");
+        assert!(geometry.distance_to_with_detail(on_curve, EdgeHitDetail::OrthogonalFast) > 1.0);
     }
 
     #[test]

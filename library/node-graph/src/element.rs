@@ -983,12 +983,19 @@ impl Element for GraphCanvas {
                         warn!(count = 1, "grid path skipped, painted dots individually");
                     }
                     paint_inactive_edges(frame, window);
+                    let elbows = render::active_edges_are_elbows(
+                        inputs.graph.read(cx),
+                        &inputs.selection,
+                        &inputs.edge_presentation,
+                        inputs.viewport.zoom,
+                    );
                     for edge in frame.edges.iter().filter(|edge| edge.running) {
                         if !render::paint_edge_glow(
                             &edge.geometry,
                             inputs.viewport,
                             frame.bounds,
                             frame.run_glow_color,
+                            elbows,
                             window,
                         ) && !frame.edge_skip_warned.replace(true)
                         {
@@ -1004,6 +1011,7 @@ impl Element for GraphCanvas {
                         inputs.viewport,
                         frame.bounds,
                         frame.active_edge_color,
+                        elbows,
                         window,
                     ) && !frame.edge_skip_warned.replace(true)
                     {
@@ -1030,6 +1038,7 @@ impl Element for GraphCanvas {
                             inputs.viewport,
                             frame.bounds.origin,
                             frame.run_dot_color,
+                            elbows,
                             window,
                         ) {
                             continue;

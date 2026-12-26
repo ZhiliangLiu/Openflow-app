@@ -1405,10 +1405,11 @@ fn hover_edge(inputs: &FrameInputs, world: Point, cx: &mut App) -> Option<EdgeId
             || presentation.highlighted_edges().contains(&edge.id)
             || presentation.running_edges().contains(&edge.id)
     };
+    let elbows = crate::render::active_edges_are_elbows(graph, &inputs.selection, presentation, zoom);
     let detail_for = |edge: &crate::contracts::GraphEdge| {
         crate::render::edge_hit_detail(
             zoom,
-            is_active(edge),
+            is_active(edge) && !elbows,
             software_fast_batch,
             inputs.uses_offscreen_canvas,
         )
@@ -1572,10 +1573,11 @@ fn hit_target(
             || presentation.highlighted_edges().contains(&edge.id)
             || presentation.running_edges().contains(&edge.id)
     };
+    let elbows = crate::render::active_edges_are_elbows(graph, selection, presentation, zoom);
     let detail_for = |edge: &crate::contracts::GraphEdge| {
         crate::render::edge_hit_detail(
             zoom,
-            is_active(edge),
+            is_active(edge) && !elbows,
             software_fast_batch,
             inputs.uses_offscreen_canvas,
         )
