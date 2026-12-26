@@ -12787,14 +12787,7 @@ impl SemanticInspector {
         };
         let saving = self.saving || self.generation_busy;
         let switchable = enabled || offered.is_some();
-        let state = self.app_state.read(cx);
-        let starting = state.any_node_is_starting_generation();
-        let blocked_by_another_node = starting
-            && !saving
-            && switchable
-            && !self
-                .generation_node_id()
-                .is_some_and(|node| state.node_is_generating(&node));
+        let starting = self.app_state.read(cx).any_node_is_starting_generation();
         let disabled = saving || starting || !switchable;
         let mut switch = SwitchField::new("generation-translate-prompt", enabled)
             .label(t!("workspace.inspector.generation.translate").into_owned())
@@ -12820,7 +12813,7 @@ impl SemanticInspector {
             None
         };
         let mut controls = vec![switch.into_any_element()];
-        if blocked_by_another_node {
+        if starting && switchable && !saving {
             controls.push(advisory_line(
                 t!("workspace.inspector.generation.translate_starting").into_owned(),
                 cx,
@@ -12897,7 +12890,11 @@ impl SemanticInspector {
     ) -> Option<app::SemanticGenerationRecipeEdit> {
         let edit = generation_recipe_edit(current, next)?;
         Some(
-            if next.prompt() != current.prompt() && !kept && self.translates_prompts_for(next) {
+            if next.prompt() != current.prompt()
+                && !kept
+                && !self.prompt_translation.saving
+                && self.translates_prompts_for(next)
+            {
                 edit.with_checked_prompt()
             } else {
                 edit
@@ -21783,7 +21780,8 @@ mod tests {
         description_replacement, empty_state_variant, entity_image_prompt,
         entity_name_value_range, fenced_markdown,
         generation_model_options, generation_outcome_error, generation_provider_options,
-        generation_warning_kind, image_extension, input_picker_bound_targets,
+        generation_recipe_edit, generation_warning_kind, image_extension,
+        input_picker_bound_targets,
         input_picker_filtered_candidates,
         input_primary_image_path, input_target_display_name, is_multi_select_role, line_diff,
         media_display_name, media_element, media_filename, media_info_rows, media_insertion,
@@ -25625,6 +25623,19 @@ summary: First episode
                     .replace(app::PromptTranslator::default());
                 assert!(!inspector.translates_prompts_for(&recipe));
                 inspector.prompt_translation.translator = translator;
+
+                let next = recipe.with_prompt("她回头。");
+                let edit = generation_recipe_edit(&recipe, &next).expect("prompt edit");
+                inspector.prompt_translation.saving = true;
+                assert_eq!(
+                    inspector.checked_recipe_edit(&recipe, &next, false),
+                    Some(edit.clone())
+                );
+                inspector.prompt_translation.saving = false;
+                assert_eq!(
+                    inspector.checked_recipe_edit(&recipe, &next, false),
+                    Some(edit.with_checked_prompt())
+                );
             });
         });
 

@@ -354,8 +354,8 @@ workspace.inspector.generation.translate_unverified_detail:
   en: 'The text models could not be read, so videos that need translation may stop with an error. Check the models in Settings, or turn this off.'
   zh-CN: '无法读取文本模型，需要翻译的视频可能会报错停止。请在设置中检查模型，或关闭此开关。'
 workspace.inspector.generation.translate_starting:
-  en: 'Another generation is starting. You can change this switch once it has started.'
-  zh-CN: '另一个生成正在启动。启动后即可更改此开关。'
+  en: 'A generation is starting. You can change this switch once it has started.'
+  zh-CN: '有生成正在启动。启动后即可更改此开关。'
 workspace.inspector.generation.translate_kept:
   en: 'This video keeps your wording, so its prompt is sent without translation.'
   zh-CN: '此视频保留原文语言，提示词不经翻译直接发送。'
