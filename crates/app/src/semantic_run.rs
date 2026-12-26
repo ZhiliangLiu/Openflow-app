@@ -3,6 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::prompt_translation::PromptTranslation;
 use crate::tasks::TaskDescriptor;
 use crate::*;
 use project_model::{
@@ -425,6 +426,7 @@ pub struct PreparedSemanticRequest {
     fingerprint: String,
     provider: SemanticProviderIdentity,
     price_request: Option<PriceRequest>,
+    translation: Option<PromptTranslation>,
 }
 
 impl PreparedSemanticRequest {
@@ -443,7 +445,17 @@ impl PreparedSemanticRequest {
             fingerprint: fingerprint.into(),
             provider,
             price_request,
+            translation: None,
         }
+    }
+
+    pub(crate) fn with_translation(mut self, translation: Option<PromptTranslation>) -> Self {
+        self.translation = translation;
+        self
+    }
+
+    pub(crate) fn translation(&self) -> Option<&PromptTranslation> {
+        self.translation.as_ref()
     }
 
     pub(crate) fn node_key(&self) -> &NodeKey {
@@ -725,7 +737,33 @@ pub fn reject_automatic_cascade_for_agent(mode: CascadeMode) -> Result<CascadeMo
     }
 }
 
+async fn prompt_translation_route(
+    app: &AppHandle,
+    scope: &SemanticRunScope,
+    node: &NodeKey,
+) -> Result<Option<PromptTranslator>, AppError> {
+    if app.configured_prompt_translator().is_none() {
+        return Ok(None);
+    }
+    let core = scope.snapshot().core();
+    let Some(metadata) = core
+        .row_in_scope(node.scope(), node.id().as_str())
+        .map(|row| row.generation_prompt_metadata())
+        .filter(|metadata| metadata.is_checked())
+    else {
+        return Ok(None);
+    };
+    let schema = app.semantic_node_schema_in_scope(scope, node).await?;
+    Ok(schema.and_then(|schema| {
+        app.prompt_translator_for(
+            schema.prompt_policy(),
+            metadata.keeps_language_for(schema.provider(), schema.model()),
+        )
+    }))
+}
+
 async fn semantic_recipe_fingerprint(
+    app: &AppHandle,
     scope: &SemanticRunScope,
     node: &NodeKey,
     in_batch: &BTreeSet<NodeKey>,
@@ -742,6 +780,14 @@ async fn semantic_recipe_fingerprint(
     {
         parts.push(selection.provider().to_owned());
         parts.push(selection.model().to_owned());
+    }
+    if let Some(translator) = prompt_translation_route(app, scope, node).await? {
+        parts.extend([
+            "prompt-translation".to_owned(),
+            translator.provider_id,
+            translator.model_id,
+            translator.connection_revision,
+        ]);
     }
     for path in batch_recipe_media_paths(core, node, in_batch) {
         let content = match recipe_media_digest(scope, &path, cancel).await {
@@ -771,13 +817,14 @@ async fn recipe_media_digest(
 }
 
 async fn ensure_recipe_current(
+    app: &AppHandle,
     quote: &RunQuote,
     scope: &SemanticRunScope,
     node: &NodeKey,
     in_batch: &BTreeSet<NodeKey>,
     cancel: &CancellationToken,
 ) -> Result<(), AppError> {
-    let current = semantic_recipe_fingerprint(scope, node, in_batch, cancel).await?;
+    let current = semantic_recipe_fingerprint(app, scope, node, in_batch, cancel).await?;
     if quote.binding().recipe_fingerprints().get(node) != current.as_ref() {
         return Err(app_error("project_model.stale_plan"));
     }
@@ -1305,7 +1352,7 @@ impl AppHandle {
         let mut recipe_fingerprints = BTreeMap::new();
         for node in &scheduled {
             if let Some(fingerprint) =
-                semantic_recipe_fingerprint(&scope, node, &scheduled_set, &cancel).await?
+                semantic_recipe_fingerprint(self, &scope, node, &scheduled_set, &cancel).await?
             {
                 recipe_fingerprints.insert(node.clone(), fingerprint);
             }
@@ -1473,6 +1520,52 @@ impl AppHandle {
         *quote = requoted_quote(quote, node, desired);
     }
 
+    async fn ensure_translation_current(
+        &self,
+        quote: &RunQuote,
+        node: &NodeKey,
+        translation: &PromptTranslation,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let scope = self.capture_semantic_scope()?;
+        if scope.epoch() != quote.epoch()
+            || self.configured_prompt_translator().as_ref() != Some(&translation.translator)
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let in_batch = quote.layers().iter().flatten().cloned().collect();
+        ensure_recipe_current(self, quote, &scope, node, &in_batch, cancel).await?;
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        Ok(())
+    }
+
+    async fn translate_prepared_request(
+        &self,
+        quote: &RunQuote,
+        node: &NodeKey,
+        prepared: &PreparedSemanticRequest,
+        mut request: SemanticProviderRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SemanticProviderRequest, AppError> {
+        if let Some(translation) = prepared.translation()
+            && let MediaRequest::Video(video) = &mut request.request
+        {
+            self.ensure_translation_current(quote, node, translation, cancel)
+                .await?;
+            video.prompt = self
+                .translate_prompt(translation, &video.prompt, cancel)
+                .await?;
+            self.ensure_translation_current(quote, node, translation, cancel)
+                .await?;
+        }
+        Ok(request)
+    }
+
     async fn execute_semantic_node(
         &self,
         scope: &SemanticRunScope,
@@ -1482,6 +1575,16 @@ impl AppHandle {
         request: SemanticProviderRequest,
         cancel: CancellationToken,
     ) -> (SemanticRunOutcome, Vec<CandidateTake>) {
+        let request = match self
+            .translate_prepared_request(quote, node, &prepared, request, &cancel)
+            .await
+        {
+            Ok(request) => request,
+            Err(error) if error.code().as_str() == "app.cancelled" => {
+                return (cancelled_outcome(node), Vec::new());
+            }
+            Err(error) => return (failed_outcome(node, &error), Vec::new()),
+        };
         let binding = quote.binding();
         let output_baselines = binding
             .output_baselines()
@@ -1699,6 +1802,7 @@ impl AppHandle {
                 let prepared = match self.prepare_semantic_node(node, &cancel).await {
                     Ok((prepared_scope, generation)) => {
                         match ensure_recipe_current(
+                            self,
                             &quote,
                             &prepared_scope,
                             node,

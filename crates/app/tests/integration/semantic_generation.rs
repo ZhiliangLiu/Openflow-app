@@ -1,4 +1,8 @@
 use crate::common;
+use crate::prompt_help::{
+    FakeProviderServer, ScriptedResponse, configure_test_provider, request_text,
+    request_tool_names, set_prompt_translation, sse_finished_text_response, sse_text_response,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -501,6 +505,15 @@ impl TestProvider {
             .unwrap_or_else(|error| error.into_inner())
             .iter()
             .any(|marker| prompt.contains(marker))
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|request| request.prompt().to_owned())
+            .collect()
     }
 
     fn generate_calls(&self) -> usize {
@@ -1469,6 +1482,410 @@ async fn batch_runs_check_saved_prompts_against_the_declared_policy() {
     }
     assert_eq!(provider.generate_calls(), 3);
     app.shutdown().await.expect("shutdown");
+}
+
+const NIGHT_PROMPT: &str = "integrated_multimodal_description: [Shot 1] NODE_NIGHT 雨夜，@{linxiao#anchor} 走来，<d>[Chinese] 走吧。</d>\n\noverall_soundscape: 雨声。\n\nnon_diegetic_music: N/A";
+const NIGHT_MASKED: &str = "⟦1⟧ 雨夜，⟦2⟧ 走来，⟦3⟧ 雨声。⟦4⟧";
+const NIGHT_REPLY: &str =
+    "⟦1⟧ On a rainy night, ⟦2⟧ walks over and says, ⟦3⟧ Rain.⟦4⟧";
+const NIGHT_SENT: &str = "integrated_multimodal_description: [Shot 1] NODE_NIGHT On a rainy night, a man in a blue robe walks over and says, <d>[Chinese] 走吧。</d>\n\noverall_soundscape: Rain.\n\nnon_diegetic_music: N/A";
+
+fn translation_reply(prompt: &str) -> ScriptedResponse {
+    sse_text_response(&serde_json::json!({ "prompt": prompt }).to_string())
+}
+
+fn night_node(id: &str, attributes: &str, prompt: &str) -> String {
+    let prompt = prompt.replace('<', "&lt;");
+    format!(
+        "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"studio\" model=\"night-shift\" />\n  <prompt{attributes}>{prompt}</prompt>\n</video-gen>\n"
+    )
+}
+
+struct TranslationProject {
+    app: App,
+    handle: AppHandle,
+    provider: Arc<TestProvider>,
+    directory: PathBuf,
+}
+
+async fn start_translation_project(
+    temp: &tempfile::TempDir,
+    server: &FakeProviderServer,
+) -> TranslationProject {
+    let provider = Arc::new(TestProvider::new());
+    let ports = semantic_ports(Arc::new(TestFacts::new()), provider.clone());
+    let (app, handle) = start_with_ports(temp, ports).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    set_prompt_translation(
+        &handle,
+        serde_json::to_value(app::PromptTranslator::from_selection(&selection))
+            .expect("translator setting"),
+    )
+    .await;
+    let (_, directory) = create_semantic_project(&handle, temp, "translated").await;
+    write_text(
+        &handle,
+        "entities/linxiao.xml",
+        "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <variant id=\"default\" name=\"默认\">\n    <desc>黑发微乱。</desc>\n    <anchor lang=\"en\">a man in a blue robe</anchor>\n  </variant>\n</entity>\n",
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/night.xml",
+        &night_node("night", " checks=\"1\"", NIGHT_PROMPT),
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_NIGHT", b"night-bytes");
+    TranslationProject {
+        app,
+        handle,
+        provider,
+        directory,
+    }
+}
+
+async fn run_nodes(handle: &AppHandle, nodes: &[&str]) -> app::RunSummary {
+    let quote = plan(handle, nodes.iter().copied().map(node_key).collect())
+        .await
+        .expect("plan");
+    handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary")
+}
+
+fn outcome_of<'a>(
+    summary: &'a app::RunSummary,
+    node: &str,
+) -> &'a app::SemanticRunOutcome {
+    summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &node_key(node))
+        .expect("outcome")
+}
+
+async fn wait_for_text_request(server: &FakeProviderServer) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while server.recorded_requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("translation request");
+}
+
+#[tokio::test]
+async fn checked_prompts_are_translated_once_per_run_and_only_in_the_sent_request() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        translation_reply(NIGHT_REPLY),
+        translation_reply(NIGHT_REPLY),
+    ]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let source = project.directory.join("canvases/main/nodes/night.xml");
+    let before = std::fs::read_to_string(&source).expect("source");
+    let preview = handle
+        .preview_compilation(node_key("night"))
+        .expect("preview handle")
+        .result()
+        .await
+        .expect("preview");
+    let app::CompileResult::Ready(preview) = preview else {
+        panic!("the preview should be ready");
+    };
+    assert!(
+        preview
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| !diagnostic.has_error())
+    );
+    let quote = plan(&handle, vec![node_key("night")]).await.expect("plan");
+    assert!(server.recorded_requests().is_empty());
+
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    assert_eq!(
+        outcome_of(&summary, "night").candidates().len(),
+        1,
+        "{summary:?}"
+    );
+    let requests = server.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(request_tool_names(&requests[0]).is_empty());
+    let body: Value = serde_json::from_str(&requests[0]).expect("request json");
+    assert_eq!(body["messages"].as_array().map(Vec::len), Some(2));
+    let sent = request_text(&requests[0]);
+    assert!(sent.contains(NIGHT_MASKED), "{sent}");
+    for fixed in ["走吧", "blue robe", "NODE_NIGHT", "黑发微乱"] {
+        assert!(!sent.contains(fixed), "sent {fixed}");
+    }
+    assert_eq!(project.provider.prompts(), [NIGHT_SENT]);
+    let (_, record) = record_for_node(&project.directory, "night");
+    assert_eq!(record["request"]["compiledText"], NIGHT_SENT);
+    assert_eq!(
+        std::fs::read_to_string(&source).expect("source"),
+        before
+    );
+
+    project.provider.push_complete("NODE_NIGHT", b"second-bytes");
+    run_nodes(&handle, &["night"]).await;
+    assert_eq!(server.recorded_requests().len(), 2);
+    assert_eq!(project.provider.prompts(), [NIGHT_SENT, NIGHT_SENT]);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_batch_translates_every_eligible_shot_and_leaves_the_others_alone() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        translation_reply(NIGHT_REPLY),
+        translation_reply(NIGHT_REPLY),
+    ]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let kept = NIGHT_PROMPT.replace("NODE_NIGHT", "NODE_KEPT");
+    for (id, xml) in [
+        (
+            "dawn",
+            night_node(
+                "dawn",
+                " checks=\"1\"",
+                &NIGHT_PROMPT.replace("NODE_NIGHT", "NODE_DAWN"),
+            ),
+        ),
+        ("legacy", night_node("legacy", "", "NODE_LEGACY 雨夜。")),
+        (
+            "kept",
+            night_node(
+                "kept",
+                " checks=\"1\" keep-language-for=\"studio/night-shift\"",
+                &kept,
+            ),
+        ),
+        (
+            "other",
+            night_node("other", " checks=\"1\"", "NODE_OTHER 雨夜。")
+                .replace("night-shift", "video-preview"),
+        ),
+        (
+            "still",
+            "<image-gen id=\"still\" name=\"still\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt checks=\"1\">NODE_STILL 雨夜。</prompt>\n</image-gen>\n".to_owned(),
+        ),
+    ] {
+        write_text(&handle, &format!("canvases/main/nodes/{id}.xml"), &xml).await;
+        project
+            .provider
+            .push_complete(&format!("NODE_{}", id.to_uppercase()), id.as_bytes());
+    }
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let nodes = ["night", "dawn", "legacy", "kept", "other", "still"];
+    let summary = run_nodes(&handle, &nodes).await;
+    for node in nodes {
+        assert_eq!(
+            outcome_of(&summary, node).disposition(),
+            RunDisposition::Adopted,
+            "{node}: {summary:?}"
+        );
+    }
+    assert_eq!(server.recorded_requests().len(), 2);
+    let prompts = project.provider.prompts();
+    assert_eq!(prompts.len(), nodes.len());
+    for expected in [
+        NIGHT_SENT.to_owned(),
+        NIGHT_SENT.replace("NODE_NIGHT", "NODE_DAWN"),
+        "NODE_LEGACY 雨夜。".to_owned(),
+        kept.replace("@{linxiao#anchor}", "a man in a blue robe"),
+        "NODE_OTHER 雨夜。".to_owned(),
+        "NODE_STILL 雨夜。".to_owned(),
+    ] {
+        assert!(prompts.contains(&expected), "{expected}: {prompts:?}");
+    }
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn failed_translations_never_submit_a_video() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_text_response("On a rainy night, a man walks over."),
+        translation_reply("⟦1⟧ On a rainy night, ⟦3⟧ walks over and says, ⟦2⟧ Rain.⟦4⟧"),
+        translation_reply(NIGHT_MASKED),
+        sse_finished_text_response("{\"prompt\": \"On a rainy", "length"),
+    ]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let mut failures = Vec::new();
+    for code in [
+        "app.prompt_translation_invalid",
+        "app.prompt_translation_invalid",
+        "app.prompt_translation_invalid",
+        "app.prompt_translation_too_long",
+    ] {
+        failures.push((run_nodes(&handle, &["night"]).await, code));
+    }
+    assert_eq!(server.recorded_requests().len(), 4);
+    for setting in [
+        serde_json::json!({
+            "providerId": "local-test",
+            "modelId": "test-model",
+            "connectionRevision": "old-connection"
+        }),
+        serde_json::json!({
+            "providerId": "deleted",
+            "modelId": "test-model",
+            "connectionRevision": "deleted"
+        }),
+        serde_json::json!("local-test"),
+    ] {
+        set_prompt_translation(&handle, setting).await;
+        failures.push((
+            run_nodes(&handle, &["night"]).await,
+            "app.prompt_translator_unavailable",
+        ));
+    }
+    for (summary, code) in &failures {
+        let outcome = outcome_of(summary, "night");
+        assert_eq!(outcome.disposition(), RunDisposition::Failed);
+        assert_eq!(
+            outcome.diagnostics()[0].error().map(|error| error.code()),
+            Some(*code)
+        );
+    }
+    assert_eq!(server.recorded_requests().len(), 4);
+    assert_eq!(project.provider.generate_calls(), 0);
+
+    set_prompt_translation(&handle, Value::Null).await;
+    let summary = run_nodes(&handle, &["night"]).await;
+    let outcome = outcome_of(&summary, "night");
+    assert_eq!(outcome.disposition(), RunDisposition::Failed);
+    assert!(
+        outcome
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code().as_str() == "project_model.prompt.language")
+    );
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn changing_the_translator_or_language_choice_after_the_quote_stops_the_run() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(Vec::new());
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let quote = plan(&handle, vec![node_key("night")]).await.expect("plan");
+    edit_file(
+        &handle,
+        "canvases/main/nodes/night.xml",
+        &night_node(
+            "night",
+            " checks=\"1\" keep-language-for=\"studio/night-shift\"",
+            NIGHT_PROMPT,
+        ),
+    )
+    .await;
+    let kept = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect_err("the language choice changed");
+    assert_eq!(kept.code().as_str(), "project_model.stale_plan");
+
+    edit_file(
+        &handle,
+        "canvases/main/nodes/night.xml",
+        &night_node("night", " checks=\"1\"", NIGHT_PROMPT),
+    )
+    .await;
+    let quote = plan(&handle, vec![node_key("night")]).await.expect("replan");
+    set_prompt_translation(
+        &handle,
+        serde_json::json!({
+            "providerId": "local-test",
+            "modelId": "other-model",
+            "connectionRevision": "other"
+        }),
+    )
+    .await;
+    let rerouted = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect_err("the translator changed");
+    assert_eq!(rerouted.code().as_str(), "project_model.stale_plan");
+    assert!(server.recorded_requests().is_empty());
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn withdrawing_consent_during_translation_submits_no_video() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (release, held) = std::sync::mpsc::channel();
+    let server =
+        FakeProviderServer::start(vec![translation_reply(NIGHT_REPLY).held_until(held)]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let handle = project.handle.clone();
+    let withdraw = async {
+        wait_for_text_request(&server).await;
+        set_prompt_translation(&handle, Value::Null).await;
+        release.send(()).expect("release reply");
+    };
+    let (summary, ()) = tokio::join!(run_nodes(&handle, &["night"]), withdraw);
+    let outcome = outcome_of(&summary, "night");
+    assert_eq!(outcome.disposition(), RunDisposition::Failed);
+    assert_eq!(outcome.diagnostics()[0].code().as_str(), "stale_plan");
+    assert_eq!(project.provider.generate_calls(), 0);
+    project.app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancelling_during_translation_submits_no_video() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (release, held) = std::sync::mpsc::channel();
+    let server =
+        FakeProviderServer::start(vec![translation_reply(NIGHT_REPLY).held_until(held)]);
+    let mut project = start_translation_project(&temp, &server).await;
+    let quote = plan(&project.handle, vec![node_key("night")])
+        .await
+        .expect("plan");
+    let task = project
+        .handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle");
+    wait_for_text_request(&server).await;
+    project.handle.cancel(task.id()).expect("cancel run");
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(2), task.result())
+        .await
+        .expect("the cancelled run should finish promptly")
+        .expect("run summary");
+    assert_eq!(
+        outcome_of(&summary, "night").disposition(),
+        RunDisposition::Cancelled
+    );
+    drop(release);
+    assert_eq!(project.provider.generate_calls(), 0);
+    assert!(semantic_task_records(&project.directory).is_empty());
+    project.app.shutdown().await.expect("shutdown");
 }
 
 fn is_gate(request: &app::ApprovalRequest) -> bool {

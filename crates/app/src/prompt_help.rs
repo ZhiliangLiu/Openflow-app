@@ -55,7 +55,7 @@ pub(crate) const PROMPT_HELP_IMAGE_LIMIT: usize = 20;
 const PROMPT_HELP_OMISSION_RESERVE: usize = 512;
 const NEWER_CLIP_TOLERANCE: Duration = Duration::from_secs(5);
 const CONTROL_STRINGS: [&str; 3] = ["<first_frame>", "<last_frame>", "<image_ref_{n}>"];
-const ORDINALS: [&str; 9] = [
+pub(crate) const ORDINALS: [&str; 9] = [
     "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
 ];
 const SHORT_VISUAL_TASK_LENGTH: usize = 4;
@@ -2483,6 +2483,13 @@ pub(crate) async fn build_turn_context(
     let keeps_prompt_language = row
         .generation_prompt_metadata()
         .keeps_language_for(&provider, &model);
+    let translates_before_send = kind == GenerationKind::Video
+        && handle
+            .prompt_translator_for(
+                effective_prompt_policy(schema.as_ref(), &provider, &model),
+                keeps_prompt_language,
+            )
+            .is_some();
     let family = schema
         .as_ref()
         .map(|schema| schema.family().to_owned())
@@ -2897,7 +2904,7 @@ pub(crate) async fn build_turn_context(
     }
     let mut node_section = String::new();
     node_section.push_str(&format!(
-        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" keeps_prompt_language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
+        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" keeps_prompt_language=\"{}\" translate_before_send=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
         escape_attr(&node_id),
         node_canvas_attr,
         escape_attr(&row_name),
@@ -2911,6 +2918,7 @@ pub(crate) async fn build_turn_context(
         fps,
         escape_attr(&language),
         keeps_prompt_language,
+        translates_before_send,
         row_locked,
         schema_available
     ));
@@ -3090,6 +3098,7 @@ struct PromptRules {
     syntax: PromptSlotSyntax,
     policy: Option<EffectivePromptPolicy>,
     keeps_language: bool,
+    translates_before_send: bool,
     duration_seconds: Option<f64>,
     maximum_characters: Option<usize>,
     video: bool,
@@ -3135,6 +3144,7 @@ fn effective_prompt_policy(
 }
 
 fn collect_prompt_rules(
+    handle: &AppHandle,
     snapshot: &SemanticSnapshot,
     row: &SymbolRow,
     schema: Option<&SemanticModelSchema>,
@@ -3171,14 +3181,19 @@ fn collect_prompt_rules(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let policy = video
+        .then(|| effective_prompt_policy(schema, &provider, &model))
+        .flatten();
+    let keeps_language = row
+        .generation_prompt_metadata()
+        .keeps_language_for(&provider, &model);
     Some(PromptRules {
         syntax,
-        policy: video
-            .then(|| effective_prompt_policy(schema, &provider, &model))
-            .flatten(),
-        keeps_language: row
-            .generation_prompt_metadata()
-            .keeps_language_for(&provider, &model),
+        policy,
+        keeps_language,
+        translates_before_send: handle
+            .prompt_translator_for(policy, keeps_language)
+            .is_some(),
         duration_seconds: known_duration(
             row.generation_params()
                 .and_then(|params| params.get("duration")),
@@ -3374,6 +3389,7 @@ fn prompt_policy_diagnostics(
         effective,
         origin: PromptOrigin::Proposal,
         keeps_language: rules.keeps_language,
+        translates_before_send: rules.translates_before_send,
         prompt,
         first_frame: rules.first_frame,
         last_frame: rules.last_frame,
@@ -3677,7 +3693,7 @@ pub(crate) async fn validate_proposed_prompt(
     }
     let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
     let row = prompt_help_row(snapshot.core(), node);
-    let rules = row.and_then(|row| collect_prompt_rules(&snapshot, row, schema.as_ref()));
+    let rules = row.and_then(|row| collect_prompt_rules(handle, &snapshot, row, schema.as_ref()));
     let compile_result = handle
         .preview_compilation_for_prompt_inner(node_key, prompt.to_owned(), CancellationToken::new())
         .await;
@@ -5188,6 +5204,7 @@ mod tests {
                 .effective_prompt_slot_syntax(),
             policy: undeclared_policy(model),
             keeps_language: false,
+            translates_before_send: false,
             duration_seconds: None,
             maximum_characters: None,
             video: true,

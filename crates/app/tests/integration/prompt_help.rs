@@ -216,6 +216,10 @@ fn sse_data(payload: Value) -> String {
 }
 
 pub(crate) fn sse_text_response(text: &str) -> ScriptedResponse {
+    sse_finished_text_response(text, "stop")
+}
+
+pub(crate) fn sse_finished_text_response(text: &str, finish_reason: &str) -> ScriptedResponse {
     ScriptedResponse::sse(vec![
         sse_data(json!({
             "id": "chatcmpl-1",
@@ -230,7 +234,7 @@ pub(crate) fn sse_text_response(text: &str) -> ScriptedResponse {
             "choices": [{
                 "index": 0,
                 "delta": {},
-                "finish_reason": "stop"
+                "finish_reason": finish_reason
             }],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5}
         })),
@@ -296,6 +300,22 @@ pub(crate) async fn configure_test_provider(handle: &app::AppHandle, base_url: &
         .next()
         .map(|choice| choice.selection().clone())
         .expect("configured model")
+}
+
+pub(crate) async fn set_prompt_translation(handle: &app::AppHandle, value: Value) {
+    let revision = handle
+        .settings()
+        .await
+        .expect("read settings")
+        .revision()
+        .clone();
+    let path = ["settings", "ui", "promptTranslation"]
+        .map(str::to_owned)
+        .to_vec();
+    handle
+        .update_settings(revision, SettingsPatch::default().with_path(path, value))
+        .await
+        .expect("update prompt translation");
 }
 
 async fn create_prompt_project(handle: &app::AppHandle, temp: &tempfile::TempDir) -> PathBuf {
@@ -1434,6 +1454,9 @@ async fn prompt_help_injects_the_format_rules_of_the_node_model() {
     assert!(request_text(&requests[0]).contains("do not call read_skill to read that file again"));
     assert!(request_text(&requests[0]).contains("keeps_prompt_language=\"false\""));
     assert!(request_text(&requests[1]).contains("keeps_prompt_language=\"true\""));
+    for request in &requests {
+        assert!(request_text(request).contains("translate_before_send=\"false\""));
+    }
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1677,6 +1700,99 @@ async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
         );
         assert_eq!(codes, expected, "{id}");
     }
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn propose_prompt_accepts_native_prose_only_when_the_app_translates_it() {
+    let temp = tempfile::tempdir().expect("temp");
+    let chinese = "integrated_multimodal_description: [Shot 1] 雨夜。\n\noverall_soundscape: 雨声。\n\nnon_diegetic_music: N/A";
+    let cases: [(&str, String, &[&str]); 4] = [
+        ("call-chinese", chinese.to_owned(), &[]),
+        (
+            "call-draft",
+            "雨夜。".to_owned(),
+            &["project_model.prompt.key_order"],
+        ),
+        (
+            "call-bare",
+            six_key_prompt("@{linxiao}").replace("speaks one line", "说一句话"),
+            &["project_model.prompt.asset_language"],
+        ),
+        (
+            "call-kept",
+            chinese.to_owned(),
+            &["project_model.prompt.language"],
+        ),
+    ];
+    let mut responses = Vec::new();
+    for (index, (id, prompt, _)) in cases.iter().enumerate() {
+        responses.push(sse_tool_call_response(
+            id,
+            "propose_prompt",
+            json!({"prompt": prompt}),
+        ));
+        if index >= 2 {
+            responses.push(sse_text_response("done"));
+        }
+    }
+    let server = FakeProviderServer::start(responses);
+    let facts = Arc::new(FakeMediaFactsBackend::new());
+    let ports = app::PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(Arc::new(FakeVideoProvider {
+            model: "minimax-h3",
+        }));
+    let (mut app, handle) = common::start_app_with_ports(&temp, ports).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let translator = app::PromptTranslator::from_selection(&selection);
+    set_prompt_translation(
+        &handle,
+        serde_json::to_value(&translator).expect("translator setting"),
+    )
+    .await;
+    let (directory, _) = prepare_project(&handle, &temp).await;
+    facts.set_facts(
+        std::fs::canonicalize(directory)
+            .expect("project directory")
+            .join("media/imports/young.png"),
+        MediaFacts::new()
+            .with_media_type(MediaType::Image)
+            .with_size_bytes(11)
+            .with_dimensions(PixelSize(64, 64)),
+    );
+    write_video_node(&handle, "clip", "fake", "minimax-h3").await;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("canvases/main/nodes/kept.xml").expect("node path"),
+            "<video-gen id=\"kept\" name=\"kept\">\n  <params provider=\"fake\" model=\"minimax-h3\" />\n  <prompt keep-language-for=\"fake/minimax-h3\">Rain.</prompt>\n</video-gen>\n",
+            None,
+        )
+        .await
+        .expect("write kept node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let session = run_refine_turn(&handle, &selection, "clip").await;
+    let mut results = proposal_results(&handle, &session).await;
+    let session = run_refine_turn(&handle, &selection, "kept").await;
+    results.extend(proposal_results(&handle, &session).await);
+    for (id, _, expected) in &cases {
+        let (status, codes) = results.get(*id).expect("proposal result");
+        assert_eq!(codes, expected, "{id}");
+        assert_eq!(
+            status,
+            if *id == "call-bare" { "invalid" } else { "valid" },
+            "{id}: {codes:?}"
+        );
+    }
+    let requests = server.recorded_requests();
+    assert!(request_text(&requests[0]).contains("translate_before_send=\"true\""));
+    assert!(
+        request_text(requests.last().expect("kept request"))
+            .contains("translate_before_send=\"false\"")
+    );
     app.shutdown().await.expect("shutdown");
 }
 
