@@ -145,6 +145,7 @@ impl App {
             connector_settings_lock: Mutex::new(()),
             balance_cache: StateMutex::new(Default::default()),
             quote_cache: StateMutex::new(Default::default()),
+            prompt_readbacks: StateMutex::new(Default::default()),
             media_loopback_downloads: config.media_loopback_downloads,
             audio_conversion_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             audio_staging_directory,

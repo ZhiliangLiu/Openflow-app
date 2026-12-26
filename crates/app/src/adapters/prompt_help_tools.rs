@@ -48,7 +48,7 @@ impl Tool for ProposePromptTool {
                     },
                     "summary": {
                         "type": "string",
-                        "description": "One short sentence describing the change."
+                        "description": "One short sentence describing the change, in the user's language."
                     }
                 },
                 "required": ["prompt"],

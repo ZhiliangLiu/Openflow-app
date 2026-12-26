@@ -44,6 +44,7 @@ pub(crate) struct Shared {
     pub(crate) connector_settings_lock: Mutex<()>,
     pub(crate) balance_cache: StateMutex<crate::provider_settings::BalanceCache>,
     pub(crate) quote_cache: StateMutex<crate::semantic_run::QuoteCache>,
+    pub(crate) prompt_readbacks: StateMutex<crate::prompt_readback::ReadbackCache>,
     pub(crate) media_loopback_downloads: bool,
     pub(crate) audio_conversion_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) audio_staging_directory: PathBuf,

@@ -27,7 +27,7 @@ use providers::{
 use serde_json::{Value, json};
 use types::CancellationToken;
 
-struct ScriptedResponse {
+pub(crate) struct ScriptedResponse {
     chunks: Vec<String>,
     hold_until: Option<std::sync::mpsc::Receiver<()>>,
 }
@@ -40,7 +40,7 @@ impl ScriptedResponse {
         }
     }
 
-    fn held_sse(chunks: Vec<String>, release: std::sync::mpsc::Receiver<()>) -> Self {
+    pub(crate) fn held_sse(chunks: Vec<String>, release: std::sync::mpsc::Receiver<()>) -> Self {
         Self {
             chunks,
             hold_until: Some(release),
@@ -48,13 +48,13 @@ impl ScriptedResponse {
     }
 }
 
-struct FakeProviderServer {
-    base_url: String,
+pub(crate) struct FakeProviderServer {
+    pub(crate) base_url: String,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeProviderServer {
-    fn start(responses: Vec<ScriptedResponse>) -> Self {
+    pub(crate) fn start(responses: Vec<ScriptedResponse>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
         let address = listener.local_addr().expect("local addr");
         let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
@@ -115,7 +115,7 @@ impl FakeProviderServer {
         }
     }
 
-    fn recorded_requests(&self) -> Vec<String> {
+    pub(crate) fn recorded_requests(&self) -> Vec<String> {
         self.requests
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -182,14 +182,14 @@ fn collect_json_strings(value: &Value, output: &mut String) {
     }
 }
 
-fn request_text(body: &str) -> String {
+pub(crate) fn request_text(body: &str) -> String {
     let value: Value = serde_json::from_str(body).expect("request json");
     let mut output = String::new();
     collect_json_strings(&value, &mut output);
     output
 }
 
-fn request_tool_names(body: &str) -> Vec<String> {
+pub(crate) fn request_tool_names(body: &str) -> Vec<String> {
     let value: Value = serde_json::from_str(body).expect("request json");
     value
         .get("tools")
@@ -210,7 +210,7 @@ fn sse_data(payload: Value) -> String {
     format!("data: {payload}\n\n")
 }
 
-fn sse_text_response(text: &str) -> ScriptedResponse {
+pub(crate) fn sse_text_response(text: &str) -> ScriptedResponse {
     ScriptedResponse::sse(vec![
         sse_data(json!({
             "id": "chatcmpl-1",
@@ -264,7 +264,7 @@ fn sse_tool_call_response(call_id: &str, tool_name: &str, arguments: Value) -> S
     ])
 }
 
-async fn configure_test_provider(handle: &app::AppHandle, base_url: &str) -> app::ModelSelection {
+pub(crate) async fn configure_test_provider(handle: &app::AppHandle, base_url: &str) -> app::ModelSelection {
     let setting = json!({
         "id": "local-test",
         "apiUrl": base_url,
@@ -334,14 +334,14 @@ async fn write_node(handle: &app::AppHandle, id: &str, name: &str, locked: bool,
         .expect("write node");
 }
 
-fn node_key(symbol: &SymbolId) -> app::NodeKey {
+pub(crate) fn node_key(symbol: &SymbolId) -> app::NodeKey {
     app::NodeKey::new(
         app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
         symbol.clone(),
     )
 }
 
-async fn prepare_project(handle: &app::AppHandle, temp: &tempfile::TempDir) -> (PathBuf, SymbolId) {
+pub(crate) async fn prepare_project(handle: &app::AppHandle, temp: &tempfile::TempDir) -> (PathBuf, SymbolId) {
     let directory = create_prompt_project(handle, temp).await;
     handle
         .write_project_file(
@@ -1166,7 +1166,7 @@ async fn write_shot(handle: &app::AppHandle, id: &str, name: &str, inputs: &str,
         .expect("write video node");
 }
 
-async fn adopt_clip(
+pub(crate) async fn adopt_clip(
     handle: &app::AppHandle,
     directory: &Path,
     frames: &FakeMediaFactsBackend,
@@ -1199,7 +1199,7 @@ async fn adopt_clip(
         .expect("write result");
 }
 
-fn set_age(directory: &Path, path: &str, age: Duration) {
+pub(crate) fn set_age(directory: &Path, path: &str, age: Duration) {
     std::fs::File::open(directory.join(path))
         .expect("open for modified time")
         .set_times(std::fs::FileTimes::new().set_modified(SystemTime::now() - age))
@@ -1320,7 +1320,7 @@ async fn prompt_help_gives_a_shot_the_real_frames_and_prompts_of_its_neighbors()
     app.shutdown().await.expect("shutdown");
 }
 
-async fn write_video_node(handle: &app::AppHandle, id: &str, provider: &str, model: &str) {
+pub(crate) async fn write_video_node(handle: &app::AppHandle, id: &str, provider: &str, model: &str) {
     let xml = format!(
         "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"{provider}\" model=\"{model}\" />\n  <prompt>Rain.</prompt>\n</video-gen>\n"
     );
@@ -1334,7 +1334,7 @@ async fn write_video_node(handle: &app::AppHandle, id: &str, provider: &str, mod
         .expect("write video node");
 }
 
-async fn run_refine_turn(
+pub(crate) async fn run_refine_turn(
     handle: &app::AppHandle,
     selection: &app::ModelSelection,
     node: &str,
@@ -1423,7 +1423,7 @@ async fn prompt_help_injects_the_format_rules_of_the_node_model() {
     app.shutdown().await.expect("shutdown");
 }
 
-fn storyboard_document(id: &str) -> String {
+pub(crate) fn storyboard_document(id: &str) -> String {
     format!(
         "---\nid: {id}\nkind: storyboard\nname: {id}\n---\n\n\
          | 镜号 | 片段/生成方式 | 时长 | 接上一镜 | 画面任务 | 镜头 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |\n\
@@ -1514,8 +1514,8 @@ async fn proposal_results(
         .collect()
 }
 
-struct FakeVideoProvider {
-    model: &'static str,
+pub(crate) struct FakeVideoProvider {
+    pub(crate) model: &'static str,
 }
 
 impl MediaProviderPlugin for FakeVideoProvider {

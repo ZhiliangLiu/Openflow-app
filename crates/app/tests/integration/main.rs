@@ -45,6 +45,7 @@ mod project_migration;
 mod project_overview;
 mod project_scope;
 mod prompt_help;
+mod prompt_readback;
 mod provider_settings;
 mod route_entrypoints;
 mod runtime_bridge;

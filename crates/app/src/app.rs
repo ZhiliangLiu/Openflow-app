@@ -29,6 +29,7 @@ mod project_overview;
 mod project_transaction;
 mod project_trash;
 mod prompt_help;
+mod prompt_readback;
 mod provider_settings;
 mod runtime;
 mod scratch;
@@ -63,6 +64,10 @@ pub use project_trash::{
     MediaTrashCandidate, MediaTrashRequest, TrashEntry, TrashId, TrashMoveReport, TrashPage,
     TrashPurgeApproval, TrashQuery, TrashReason, TrashReport, TrashRestoreOutcome,
     TrashRestoreReport,
+};
+pub use prompt_readback::{
+    PromptReadback, PromptReadbackInput, PromptReadbackLine, PromptReadbackMismatch,
+    PromptReadbackRequest, PromptReadbackView,
 };
 pub use runtime::AppHandle;
 pub use semantic::{
