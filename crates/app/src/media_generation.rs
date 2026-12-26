@@ -3165,13 +3165,14 @@ async fn verified_managed_result_json_revision(
     let Ok(source_path) = WorkspacePath::parse(source) else {
         return Ok(None);
     };
+    let mut conflict = false;
     if let Some(candidate) = binding_candidate
         && candidate_owns_output_path(node, candidate, &source_path)
     {
         match read_verified_candidate_path(workspace, &source_path, candidate, cancel).await {
             Ok(Some(_)) => return Ok(Some(revision.clone())),
             Ok(None) => {}
-            Err(error) if error.code().as_str() == "app.conflict" => {}
+            Err(error) if error.code().as_str() == "app.conflict" => conflict = true,
             Err(error) => return Err(error),
         }
     }
@@ -3185,10 +3186,13 @@ async fn verified_managed_result_json_revision(
             match read_verified_candidate_path(workspace, &source_path, candidate, cancel).await {
                 Ok(Some(_)) => return Ok(Some(revision.clone())),
                 Ok(None) => {}
-                Err(error) if error.code().as_str() == "app.conflict" => {}
+                Err(error) if error.code().as_str() == "app.conflict" => conflict = true,
                 Err(error) => return Err(error),
             }
         }
+    }
+    if conflict {
+        return Err(app_error("project_model.revision_conflict"));
     }
     Ok(None)
 }
@@ -4247,14 +4251,14 @@ impl AppHandle {
             if let Some((trash_id, trash_file)) = new_trash {
                 created_trash_entries.push(trash_id.clone());
                 trash_ids.push(trash_id);
-                if let Some(target) = loaded
-                    .record
-                    .candidates
-                    .iter_mut()
-                    .find(|candidate| candidate.index == index)
-                {
-                    target.path = trash_file.as_str().to_owned();
-                    target.expires_at_milliseconds = semantic_candidate_expiry(now_milliseconds());
+                for target in &mut loaded.record.candidates {
+                    if target.index == index {
+                        target.path = trash_file.as_str().to_owned();
+                        target.expires_at_milliseconds =
+                            semantic_candidate_expiry(now_milliseconds());
+                    } else if target.path == candidate_path.as_str() {
+                        target.path = trash_file.as_str().to_owned();
+                    }
                 }
             }
             if let Some(target) = loaded

@@ -3424,3 +3424,46 @@ async fn discarding_a_candidate_after_node_rename_updates_the_trash_entry() {
     assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(true));
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn switching_after_adoption_rejects_a_tampered_active_output() {
+    const FIRST: &[u8] = b"first adopted take";
+    const SECOND: &[u8] = b"second adopted take";
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(FIRST.to_vec()));
+    provider.push_generate(GenerateAction::Complete(SECOND.to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "verify-switch-baseline").await;
+    write_node(&handle, NODE, "verify switch baseline prompt").await;
+    let node = node_key(NODE);
+    let first_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("first take");
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let first_source = adopted_media_source(
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("first result"),
+    );
+    let second_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("second take");
+    std::fs::write(directory.join(&first_source), b"tampered adopted output")
+        .expect("tamper adopted output");
+    let stale = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                second_takes[0].id().clone(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a tampered adopted output rejects the switch");
+    assert_eq!(stale.code().as_str(), "project_model.revision_conflict");
+    assert!(directory.join(&first_source).is_file());
+    app.shutdown().await.expect("shutdown");
+}
