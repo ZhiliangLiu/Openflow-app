@@ -163,21 +163,22 @@ pub(crate) fn backward_shift(
     let (start, length) = side_range(side, rect);
     let anchor = position_on_side(anchor, side);
     let shift = |after: bool| {
-        if after {
+        let wanted = if after {
             last + DIRECTION_GAP - backward_first
         } else {
             first - DIRECTION_GAP - backward_last
-        }
-    };
-    let fits = |shift: f32| {
-        anchor + shift + backward_first >= start && anchor + shift + backward_last <= start + length
+        };
+        let kept = wanted
+            .min(start + length - anchor - backward_last)
+            .max(start - anchor - backward_first);
+        (kept, (kept - wanted).abs())
     };
     let preferred = shift(after);
     let other = shift(!after);
-    if !fits(preferred) && fits(other) {
-        other
+    if other.1 < preferred.1 {
+        other.0
     } else {
-        preferred
+        preferred.0
     }
 }
 
@@ -1480,6 +1481,18 @@ mod tests {
         assert_eq!(shift(32.0, false), -18.0);
         assert_eq!(shift(60.0, true), -18.0);
         assert_eq!(shift(10.0, false), 18.0);
+        let crowded = |after: bool| {
+            backward_shift(
+                Point::new(0.0, 25.0),
+                PortSide::Left,
+                rect,
+                (-12.0, 12.0),
+                (-12.0, 12.0),
+                after,
+            )
+        };
+        assert_eq!(crowded(true), 33.0);
+        assert_eq!(crowded(false), 33.0);
     }
 
     #[test]
