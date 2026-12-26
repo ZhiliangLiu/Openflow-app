@@ -127,6 +127,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `settings-logs-export` | Export diagnostics dialog | Logs section |
 | `projects-rename` | Rename project dialog | Projects page |
 | `projects-delete` | Remove project dialog with the folder path and the unchecked-by-default move-to-trash checkbox | Projects page |
+| `media-preview` | Media viewer in its dialog presentation | `MediaViewer::open` with generated PNG fixtures |
 | `media-viewer` | Full-screen media viewer with a 24 frame filmstrip, file name, position and info column | `MediaViewer::open` with generated PNG fixtures |
 | `media-viewer-compare` | The same viewer in slider comparison mode | `MediaViewer::open_compare` with two generated PNG fixtures |
 | `task-center` | Task center popover with both result-review states (accepted with a remote id, and not accepted) plus one finished task | `TaskCenterPopover` in a dedicated window with seeded fixture tasks |

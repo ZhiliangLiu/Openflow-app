@@ -16,7 +16,7 @@ use gpui::{
 use image::codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder};
 use image::{
     AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageError,
-    ImageFormat, ImageReader, Limits, RgbaImage,
+    ImageFormat, ImageReader, Limits,
 };
 
 use super::frame::{MediaFit, MediaItem, MediaSource, MediaState, default_placeholder};
@@ -149,6 +149,10 @@ impl ThumbnailPresentation {
 
     pub fn image(&self) -> Option<&Arc<RenderImage>> {
         self.image.as_ref()
+    }
+
+    pub(crate) fn into_image(self) -> Option<Arc<RenderImage>> {
+        self.image
     }
 
     pub fn image_metadata(&self) -> Option<&ImageMetadata> {
@@ -417,7 +421,7 @@ impl ThumbnailCache {
         }
         self.generation = self.generation.wrapping_add(1);
         for (_, resident) in self.resident.drain() {
-            cx.drop_image(resident.image, None);
+            drop_if_unique(resident.image, None, cx);
         }
         self.resident_rungs.clear();
         self.bytes_used = 0;
@@ -499,6 +503,18 @@ impl ThumbnailCache {
         self.resident_rungs
             .get(&RevisionKey::new(item))
             .is_some_and(|rungs| !rungs.is_empty())
+    }
+
+    pub(crate) fn has_failed(&self, item: &MediaItem) -> bool {
+        self.states.contains_key(&RevisionKey::new(item))
+    }
+
+    pub(crate) fn is_settled(&self, request: &ThumbnailRequest) -> bool {
+        let key = self.request_key(request);
+        !decodable(&request.item)
+            || self.states.contains_key(&key.revision)
+            || self.is_covered(&key)
+            || self.evicted_while_requested.contains(&key)
     }
 
     fn needed_rung(&self, request: &ThumbnailRequest) -> u32 {
@@ -633,14 +649,14 @@ impl ThumbnailCache {
             .position(|job| job.key == key && job.generation == generation)
         else {
             if let Some(Ok(decoded)) = result {
-                cx.drop_image(decoded.image, None);
+                drop_if_unique(decoded.image, None, cx);
             }
             return;
         };
         let job = self.jobs.remove(index);
         if job.cancel.load(Ordering::Relaxed) {
             if let Some(Ok(decoded)) = result {
-                cx.drop_image(decoded.image, None);
+                drop_if_unique(decoded.image, None, cx);
             }
             self.launch_jobs(cx);
             return;
@@ -662,7 +678,7 @@ impl ThumbnailCache {
                 if let Some(existing) = self.resident.get_mut(&resolved) {
                     self.bytes_used = self.bytes_used.saturating_sub(existing.bytes);
                     let previous = std::mem::replace(&mut existing.image, decoded.image);
-                    cx.drop_image(previous, None);
+                    drop_if_unique(previous, None, cx);
                     existing.bytes = decoded.bytes;
                     existing.metadata = decoded.metadata;
                     existing.requested_at = requested_at;
@@ -683,7 +699,7 @@ impl ThumbnailCache {
                 self.touch(&resolved);
                 let dropped = self.enforce_budget();
                 for image in dropped {
-                    cx.drop_image(image, None);
+                    drop_if_unique(image, None, cx);
                 }
                 cx.notify();
             }
@@ -803,7 +819,7 @@ impl ThumbnailCache {
 
     #[cfg(test)]
     fn insert_for_test(&mut self, key: CacheKey, bytes: usize) {
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(RgbaImage::new(
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(
             1, 1,
         ))]));
         let metadata = ImageMetadata {
@@ -835,6 +851,12 @@ impl ThumbnailCache {
         self.record_resident(&key);
         self.touch(&key);
         self.enforce_budget();
+    }
+}
+
+pub(super) fn drop_if_unique(image: Arc<RenderImage>, window: Option<&mut Window>, cx: &mut App) {
+    if Arc::strong_count(&image) == 1 {
+        cx.drop_image(image, window);
     }
 }
 
@@ -991,9 +1013,9 @@ impl DiskRecord<'_> {
         if decoder.dimensions() != self.thumbnail {
             return None;
         }
-        let rgba = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
+        let pixels = DynamicImage::from_decoder(decoder).ok()?;
         Some(RawImage {
-            rgba,
+            pixels,
             metadata: self.metadata.clone(),
             rung,
         })
@@ -1001,24 +1023,20 @@ impl DiskRecord<'_> {
 }
 
 fn encode_record(image: &RawImage) -> Result<Vec<u8>, ImageError> {
-    let (width, height) = image.rgba.dimensions();
+    let (width, height) = (image.pixels.width(), image.pixels.height());
     let mut payload = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut payload, CompressionType::Fast, FilterType::Sub);
     if image.metadata.alpha {
         encoder.write_image(
-            image.rgba.as_raw(),
+            image.pixels.to_rgba8().as_raw(),
             width,
             height,
             ExtendedColorType::Rgba8,
         )?;
     } else {
-        let rgb: Vec<u8> = image
-            .rgba
-            .pixels()
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-            .collect();
-        encoder.write_image(&rgb, width, height, ExtendedColorType::Rgb8)?;
+        let rgb = image.pixels.to_rgb8();
+        encoder.write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)?;
     }
     let (source_width, source_height) = image.metadata.dimensions;
     let mut flags = 0;
@@ -1211,21 +1229,21 @@ async fn load_and_decode(
         return Ok((finish_decoding(image)?, Vec::new()));
     }
     let mut decoded = input.decode(app, request).await?;
-    if let Some(rgba) = decoded.resized(decoded.rung.max(DISK_BASE_RUNG)) {
-        decoded.rgba = rgba;
+    if let Some(pixels) = decoded.resized(decoded.rung.max(DISK_BASE_RUNG)) {
+        decoded.pixels = pixels;
     }
     let base = (!cached.has_base).then_some(DISK_BASE_RUNG);
-    let exact = (decoded.rung > DISK_BASE_RUNG && decoded.rung <= BROWSE_CEILING)
-        .then_some(decoded.rung);
+    let exact =
+        (decoded.rung > DISK_BASE_RUNG && decoded.rung <= BROWSE_CEILING).then_some(decoded.rung);
     let entries = base
         .into_iter()
         .chain(exact)
         .map(|rung| DiskEntry {
             key: stamp.disk_key(rung),
             image: RawImage {
-                rgba: decoded
+                pixels: decoded
                     .resized(rung)
-                    .unwrap_or_else(|| decoded.rgba.clone()),
+                    .unwrap_or_else(|| decoded.pixels.clone()),
                 metadata: decoded.metadata.clone(),
                 rung,
             },
@@ -1302,8 +1320,8 @@ fn decode_reader<R: BufRead + Seek>(
             animated_frame(decoder)?
         }
         ImageFormat::Png => {
-            let decoder = PngDecoder::with_limits(reader.into_inner(), limits)
-                .map_err(map_image_error)?;
+            let decoder =
+                PngDecoder::with_limits(reader.into_inner(), limits).map_err(map_image_error)?;
             let (width, height) = decoder.dimensions();
             check_dimensions(width, height)?;
             if decoder.is_apng().map_err(map_image_error)? {
@@ -1337,22 +1355,18 @@ fn decode_reader<R: BufRead + Seek>(
 }
 
 struct RawImage {
-    rgba: RgbaImage,
+    pixels: DynamicImage,
     metadata: ImageMetadata,
     rung: u32,
 }
 
 impl RawImage {
-    fn resized(&self, rung: u32) -> Option<RgbaImage> {
+    fn resized(&self, rung: u32) -> Option<DynamicImage> {
         let (width, height) = self.metadata.dimensions;
         let (width, height) = rung_dimensions(width, height, rung);
-        ((width, height) != self.rgba.dimensions()).then(|| {
-            image::imageops::resize(
-                &self.rgba,
-                width,
-                height,
-                image::imageops::FilterType::Triangle,
-            )
+        ((width, height) != (self.pixels.width(), self.pixels.height())).then(|| {
+            self.pixels
+                .resize_exact(width, height, image::imageops::FilterType::Triangle)
         })
     }
 }
@@ -1366,11 +1380,15 @@ fn static_frame<D: ImageDecoder>(mut decoder: D) -> Result<RawImage, MediaState>
     let icc = decoder.icc_profile().ok().flatten().is_some();
     let mut image = DynamicImage::from_decoder(decoder).map_err(map_image_error)?;
     image.apply_orientation(orientation);
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let alpha = rgba.pixels().any(|pixel| pixel[3] != u8::MAX);
+    let (width, height) = (image.width(), image.height());
+    let mut alpha = false;
+    if image.color().has_alpha() {
+        let rgba = image.into_rgba8();
+        alpha = rgba.pixels().any(|pixel| pixel[3] != u8::MAX);
+        image = rgba.into();
+    }
     Ok(RawImage {
-        rgba,
+        pixels: image,
         metadata: ImageMetadata {
             dimensions: (width, height),
             alpha,
@@ -1393,7 +1411,7 @@ fn animated_frame<'a, D: AnimationDecoder<'a>>(decoder: D) -> Result<RawImage, M
     check_dimensions(width, height)?;
     let alpha = buffer.pixels().any(|pixel| pixel[3] != u8::MAX);
     Ok(RawImage {
-        rgba: buffer,
+        pixels: buffer.into(),
         metadata: ImageMetadata {
             dimensions: (width, height),
             alpha,
@@ -1416,10 +1434,10 @@ fn resolve_decoded_rung(decoded: &RawImage, request: &ThumbnailRequest) -> Resul
 }
 
 fn finish_decoding(mut decoded: RawImage) -> Result<DecodedImage, MediaState> {
-    if let Some(rgba) = decoded.resized(decoded.rung) {
-        decoded.rgba = rgba;
+    if let Some(pixels) = decoded.resized(decoded.rung) {
+        decoded.pixels = pixels;
     }
-    let mut buffer = decoded.rgba;
+    let mut buffer = decoded.pixels.into_rgba8();
     for pixel in buffer.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
@@ -1472,6 +1490,8 @@ mod tests {
 
     use app::AssetType;
     use gpui::TestAppContext;
+
+    use image::RgbaImage;
 
     use super::*;
     use crate::design::media::frame::{MediaItem, MediaSource};
@@ -1647,6 +1667,19 @@ mod tests {
                 "orientation {orientation} color channels"
             );
         }
+    }
+
+    #[test]
+    fn palette_transparency_is_reported_as_alpha() {
+        let bytes: [u8; 99] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1,
+            8, 3, 0, 0, 0, 195, 252, 143, 184, 0, 0, 0, 6, 80, 76, 84, 69, 255, 0, 0, 0, 255, 0,
+            210, 135, 239, 113, 0, 0, 0, 1, 116, 82, 78, 83, 0, 64, 230, 216, 102, 0, 0, 0, 11, 73,
+            68, 65, 84, 120, 156, 99, 96, 96, 4, 0, 0, 4, 0, 2, 191, 122, 63, 74, 0, 0, 0, 0, 73,
+            69, 78, 68, 174, 66, 96, 130,
+        ];
+        let image = static_frame(PngDecoder::new(Cursor::new(bytes)).unwrap()).unwrap();
+        assert!(image.metadata.alpha);
     }
 
     fn png_with_orientation(orientation: u8) -> Vec<u8> {
@@ -2089,9 +2122,10 @@ mod tests {
     fn raw_image(alpha: bool) -> RawImage {
         let opacity = if alpha { 128 } else { u8::MAX };
         RawImage {
-            rgba: RgbaImage::from_fn(512, 256, |x, y| {
+            pixels: RgbaImage::from_fn(512, 256, |x, y| {
                 image::Rgba([x as u8, y as u8, (x ^ y) as u8, opacity])
-            }),
+            })
+            .into(),
             metadata: ImageMetadata {
                 dimensions: (4000, 2000),
                 alpha,
@@ -2110,7 +2144,7 @@ mod tests {
             let record = parse_record(&bytes, DISK_BASE_RUNG).unwrap();
             assert_eq!(record.metadata, image.metadata);
             let decoded = record.decode(256).unwrap();
-            assert_eq!(decoded.rgba, image.rgba);
+            assert_eq!(decoded.pixels.to_rgba8(), image.pixels.to_rgba8());
             let finished = finish_decoding(decoded).unwrap();
             assert_eq!(finished.rung, 256);
             assert_eq!(finished.bytes, 256 * 128 * 4);

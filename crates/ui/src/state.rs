@@ -7,4 +7,4 @@ pub use app_state::{AppState, AppStateEvent};
 pub use errors::{
     ErrorBannerItem, ErrorCenter, ErrorChannel, ErrorRecoveryAction, ErrorSurfaced, RecoveryHandler,
 };
-pub use preferences::{UiPreferences, WindowGeometryState, WorkspaceLayoutState};
+pub use preferences::{MediaPreviewMode, UiPreferences, WindowGeometryState, WorkspaceLayoutState};

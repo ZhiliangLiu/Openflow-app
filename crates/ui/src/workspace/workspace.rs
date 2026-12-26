@@ -3086,6 +3086,7 @@ impl WorkspaceShell {
             | SnapshotOverlay::ProjectsDelete
             | SnapshotOverlay::LegacyMigration
             | SnapshotOverlay::LegacyMigrationResult
+            | SnapshotOverlay::MediaPreview
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter

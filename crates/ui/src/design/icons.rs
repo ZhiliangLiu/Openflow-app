@@ -66,6 +66,8 @@ pub enum Concept {
     SnapToGrid,
     ZoomIn,
     ZoomOut,
+    EnterFullscreen,
+    ExitFullscreen,
     Tasks,
     Language,
     History,
@@ -156,6 +158,8 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::SnapToGrid => IconName::Magnet,
         Concept::ZoomIn => IconName::ZoomIn,
         Concept::ZoomOut => IconName::ZoomOut,
+        Concept::EnterFullscreen => IconName::Maximize,
+        Concept::ExitFullscreen => IconName::Minimize,
         Concept::Tasks => IconName::Inbox,
         Concept::Language => IconName::Languages,
         Concept::History => IconName::Clock,
@@ -281,6 +285,8 @@ mod tests {
         assert_eq!(concept(Concept::SnapToGrid), IconName::Magnet);
         assert_eq!(concept(Concept::ZoomIn), IconName::ZoomIn);
         assert_eq!(concept(Concept::ZoomOut), IconName::ZoomOut);
+        assert_eq!(concept(Concept::EnterFullscreen), IconName::Maximize);
+        assert_eq!(concept(Concept::ExitFullscreen), IconName::Minimize);
         assert_eq!(concept(Concept::Tasks), IconName::Inbox);
         assert_eq!(concept(Concept::Language), IconName::Languages);
         assert_eq!(concept(Concept::History), IconName::Clock);
@@ -408,6 +414,8 @@ mod tests {
             Concept::SnapToGrid,
             Concept::ZoomIn,
             Concept::ZoomOut,
+            Concept::EnterFullscreen,
+            Concept::ExitFullscreen,
             Concept::Tasks,
             Concept::Language,
             Concept::History,

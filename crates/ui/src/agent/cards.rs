@@ -30,7 +30,7 @@ use crate::design::media::cache::{
     DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
-use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::{
     DiffLine, DiffLineTone, DiffView, Disclosure, IconButton, ScrollRegion, StatusBadge,
     StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, ToggleChip,
@@ -182,9 +182,10 @@ fn attachment_frame(
             width: px(width),
             height: px(height),
         }));
-    if let Some(presentation) = presentation {
+    if let Some(presentation) = presentation.clone() {
         frame = frame.presentation(presentation);
     }
+    let item_id = item.id().clone();
     let label = item.label().clone();
     let app = app.clone();
     div()
@@ -198,11 +199,17 @@ fn attachment_frame(
         .focus_visible(move |style| style.shadow(focus_ring))
         .cursor_default()
         .on_click(move |_, window, cx| {
+            let origin = window.focused(cx).zip(presentation.clone()).map(
+                |(focus, presentation)| {
+                    ViewerOrigin::new(item_id.clone(), Bounds::default(), focus)
+                        .thumbnail(presentation)
+                },
+            );
             let outcome = MediaViewer::open(
                 app.clone(),
                 images.as_ref().clone(),
                 index,
-                None,
+                origin,
                 window,
                 cx,
             );

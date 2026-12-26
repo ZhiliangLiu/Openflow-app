@@ -286,6 +286,12 @@ chapter = "09-assets-and-media-viewer.md"
 shows = "Assets：全高网格/行卡片、无永久虚线画廊边框、frameless drop target、去重且零计数淡化的类型筛选、单一计数、紧凑工具栏与分组、统一缩略图状态、选中卡片显示勾选标记、右侧详情面板（Close header）与带图标的预览…/添加到画布/在访达中显示/删除操作行，以及多选详情操作与文件夹不显示删除。"
 
 [[screenshot]]
+id = "media-preview"
+overlay = "media-preview"
+chapter = "09-assets-and-media-viewer.md"
+shows = "Media viewer 的对话框形态：遮罩上居中的面板、标题与序号、上一项/下一项、全屏查看与关闭按钮，媒体按原始宽高比完整显示。"
+
+[[screenshot]]
 id = "media-viewer"
 overlay = "media-viewer"
 chapter = "09-assets-and-media-viewer.md"

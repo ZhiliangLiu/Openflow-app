@@ -29,11 +29,12 @@ use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 use super::audio::AudioPlayer;
 use super::cache::{
     DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+    drop_if_unique,
 };
 use super::compare::{CompareMode, CompareState, CompareView};
 use super::frame::{MediaFit, MediaFrame, MediaItem, RevealTarget};
 use super::info::MediaInfo;
-use super::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
+use super::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path, stop_current};
 use super::video::VideoPlayer;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::{
@@ -43,6 +44,7 @@ use crate::design::{
 use crate::format;
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+use crate::state::{MediaPreviewMode, UiPreferences};
 
 const TOP_BAND_HEIGHT: f32 = 48.;
 const FILMSTRIP_HEIGHT: f32 = 72.;
@@ -55,6 +57,10 @@ const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.;
 const ZOOM_STEP: f32 = 1.25;
 const DRAG_THRESHOLD: f32 = 4.;
+const DIALOG_VIEWPORT_FRACTION: f32 = 0.85;
+const DIALOG_DEFAULT_ASPECT: f32 = 16. / 9.;
+const DIALOG_AUDIO_HEIGHT: f32 = 180.;
+const PLACEHOLDER_EDGE: f32 = 256.;
 const VIEWER_CACHE_BYTES: usize = 192 << 20;
 const CHROME_TIMEOUT: Duration = Duration::new(2, 0);
 const OPACITY_EPSILON: f32 = 0.001;
@@ -175,9 +181,7 @@ impl HoverRegions {
     }
 
     fn chrome_hovered(self, filmstrip_visible: bool, nav_visible: bool) -> bool {
-        self.top_band
-            || (nav_visible && self.any_nav())
-            || (filmstrip_visible && self.filmstrip)
+        self.top_band || (nav_visible && self.any_nav()) || (filmstrip_visible && self.filmstrip)
     }
 
     fn nav_hovered(self, nav_visible: bool) -> bool {
@@ -498,12 +502,6 @@ fn compare_queue_steps(items: &[MediaItem], index: usize) -> (bool, bool) {
 
 fn stage_inset(cx: &App) -> Pixels {
     cx.global::<AppTheme>().style.space.panel_padding
-}
-
-fn drop_if_unique(image: Arc<RenderImage>, window: Option<&mut Window>, cx: &mut App) {
-    if Arc::strong_count(&image) == 1 {
-        cx.drop_image(image, window);
-    }
 }
 
 struct RasterFade {
@@ -946,7 +944,7 @@ fn next_backdrop(backdrop: MediaBackdrop) -> MediaBackdrop {
 
 #[derive(Clone, Copy, Debug)]
 struct ViewerLayout {
-    viewport: GeometrySize<Pixels>,
+    panel: Bounds<Pixels>,
     stage: Bounds<Pixels>,
     center: Bounds<Pixels>,
     filmstrip: Option<Bounds<Pixels>>,
@@ -1008,11 +1006,113 @@ fn layout_for(
         )
     });
     ViewerLayout {
-        viewport,
+        panel: Bounds::new(Point::default(), viewport),
         stage,
         center,
         filmstrip,
         info,
+    }
+}
+
+fn contain(aspect: f32, limit: GeometrySize<f32>) -> GeometrySize<f32> {
+    let width = limit.width.min(limit.height * aspect);
+    GeometrySize {
+        width,
+        height: width / aspect,
+    }
+}
+
+fn dialog_layout_for(
+    viewport: GeometrySize<Pixels>,
+    asset_type: AssetType,
+    native: Option<NativeExtent>,
+    theme: &AppTheme,
+) -> ViewerLayout {
+    let inset = theme.style.space.panel_padding.as_f32();
+    let margin = theme.style.layout.overlay_edge_margin.as_f32() * 2.;
+    let panel_limit = GeometrySize {
+        width: (viewport.width.as_f32() * DIALOG_VIEWPORT_FRACTION)
+            .min(viewport.width.as_f32() - margin)
+            .max(0.),
+        height: (viewport.height.as_f32() * DIALOG_VIEWPORT_FRACTION)
+            .min(viewport.height.as_f32() - margin)
+            .max(0.),
+    };
+    let chrome = GeometrySize {
+        width: inset * 2.,
+        height: TOP_BAND_HEIGHT + inset * 2.,
+    };
+    let limit = GeometrySize {
+        width: (panel_limit.width - chrome.width).max(1.),
+        height: (panel_limit.height - chrome.height).max(1.),
+    };
+    let native = native
+        .filter(|native| native.measurable && native.size.width > 0. && native.size.height > 0.)
+        .map(|native| native.size);
+    let content = match (asset_type, native) {
+        (AssetType::Audio, _) => GeometrySize {
+            width: theme.style.layout.dialog_lg.as_f32(),
+            height: DIALOG_AUDIO_HEIGHT,
+        },
+        (AssetType::Image, Some(native)) => {
+            let zoom = fit_zoom(native, limit).unwrap_or(1.);
+            GeometrySize {
+                width: native.width * zoom,
+                height: native.height * zoom,
+            }
+        }
+        (_, native) => contain(
+            native.map_or(DIALOG_DEFAULT_ASPECT, |native| native.width / native.height),
+            limit,
+        ),
+    };
+    let minimum_height = match asset_type {
+        AssetType::Audio => 0.,
+        _ => theme.style.layout.dialog_sm.as_f32(),
+    };
+    let size = GeometrySize {
+        width: px((content.width + chrome.width)
+            .max(theme.style.layout.dialog_md.as_f32())
+            .min(panel_limit.width)),
+        height: px((content.height + chrome.height)
+            .max(minimum_height)
+            .min(panel_limit.height)),
+    };
+    let panel = Bounds::new(
+        Point {
+            x: (viewport.width - size.width) / 2.,
+            y: (viewport.height - size.height) / 2.,
+        },
+        size,
+    );
+    let top = px(TOP_BAND_HEIGHT);
+    let stage = Bounds::new(
+        Point {
+            x: panel.origin.x,
+            y: panel.origin.y + top,
+        },
+        GeometrySize {
+            width: size.width,
+            height: (size.height - top).max(px(0.)),
+        },
+    );
+    let inset = px(inset);
+    let center = Bounds::new(
+        Point {
+            x: stage.origin.x + inset,
+            y: stage.origin.y + inset,
+        },
+        GeometrySize {
+            width: (stage.size.width - inset * 2.).max(px(0.)),
+            height: (stage.size.height - inset * 2.).max(px(0.)),
+        },
+    );
+    ViewerLayout {
+        panel,
+        stage,
+        center,
+        filmstrip: None,
+        info: None,
     }
 }
 
@@ -1078,6 +1178,7 @@ struct SessionRequest {
     index: usize,
     origin: Option<ViewerOrigin>,
     compare: Option<ComparePair>,
+    mode: MediaPreviewMode,
 }
 
 struct CenterGeometry {
@@ -1115,6 +1216,8 @@ struct ViewerSession {
     items: Vec<MediaItem>,
     index: usize,
     generation: u64,
+    mode: MediaPreviewMode,
+    returns_to_dialog: bool,
     phase: ViewerPhase,
     origin: Option<ViewerOrigin>,
     restore_focus: Option<WeakFocusHandle>,
@@ -1154,6 +1257,7 @@ pub struct MediaViewer {
     info_preference: bool,
     hover: HoverRegions,
     chrome_task: Option<Task<()>>,
+    interest_task: Option<Task<()>>,
     filmstrip_scroll: VirtualListScrollHandle,
     generation: u64,
 }
@@ -1194,6 +1298,7 @@ impl MediaViewer {
             info_preference: false,
             hover: HoverRegions::default(),
             chrome_task: None,
+            interest_task: None,
             filmstrip_scroll: VirtualListScrollHandle::new(),
             generation: 0,
         }
@@ -1219,10 +1324,14 @@ impl MediaViewer {
         if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
             return ViewerOpenResult::OverlayActive;
         }
+        let mode = UiPreferences::global(cx)
+            .map(|preferences| preferences.read(cx).media_preview_mode())
+            .unwrap_or_default();
         viewer.update(cx, |viewer, cx| {
             if viewer.session.is_some() {
                 return ViewerOpenResult::OverlayActive;
             }
+            stop_current(cx);
             viewer.start_session(
                 SessionRequest {
                     app: Some(app),
@@ -1230,6 +1339,7 @@ impl MediaViewer {
                     index,
                     origin,
                     compare: None,
+                    mode,
                 },
                 window,
                 cx,
@@ -1276,6 +1386,7 @@ impl MediaViewer {
                     index: 0,
                     origin,
                     compare: Some(pair),
+                    mode: MediaPreviewMode::Fullscreen,
                 },
                 window,
                 cx,
@@ -1294,6 +1405,15 @@ impl MediaViewer {
         viewer.update(cx, |viewer, cx| viewer.request_close(window, cx));
     }
 
+    pub(crate) fn modal_active(window: &mut Window, cx: &mut App) -> bool {
+        window.has_active_dialog(cx)
+            || window
+                .root::<Root>()
+                .flatten()
+                .and_then(|root| root.read(cx).plugin::<MediaViewer>())
+                .is_some_and(|viewer| viewer.read(cx).is_open())
+    }
+
     pub fn is_open(&self) -> bool {
         self.session.is_some()
     }
@@ -1310,6 +1430,7 @@ impl MediaViewer {
             index,
             origin,
             compare,
+            mode,
         } = request;
         let Some(index) = clamp_index(index, items.len()) else {
             return;
@@ -1320,8 +1441,9 @@ impl MediaViewer {
             self.app = Some(app.clone());
             if self.cache.is_none() {
                 let cache = cx.new(|cx| ThumbnailCache::new(app, VIEWER_CACHE_BYTES, cx));
-                let observation = cx.observe(&cache, |this, _, cx| {
+                let observation = cx.observe_in(&cache, window, |this, _, window, cx| {
                     if this.session.is_some() {
+                        this.update_interest(window, cx);
                         cx.notify();
                     }
                 });
@@ -1359,6 +1481,7 @@ impl MediaViewer {
                 .as_ref()
                 .is_some_and(|presentation| presentation.image().is_some());
             (compare.is_none()
+                && mode == MediaPreviewMode::Fullscreen
                 && has_source_image
                 && item
                     .as_ref()
@@ -1376,6 +1499,8 @@ impl MediaViewer {
             items,
             index,
             generation,
+            mode,
+            returns_to_dialog: mode == MediaPreviewMode::Dialog,
             phase: ViewerPhase::OpenPriming,
             origin,
             restore_focus,
@@ -1764,7 +1889,41 @@ impl MediaViewer {
         cx.notify();
     }
 
+    fn in_dialog(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.mode == MediaPreviewMode::Dialog)
+    }
+
+    fn set_preview_mode(
+        &mut self,
+        mode: MediaPreviewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.mode == mode || session.phase != ViewerPhase::Open || session.compare.is_some() {
+            return;
+        }
+        session.mode = mode;
+        session.returns_to_dialog = true;
+        session.transform = ViewerTransform::fit();
+        session.filmstrip_centered = None;
+        session.drag = None;
+        session.chrome_visible = true;
+        self.reconcile_hover_regions(window, cx);
+        self.update_interest(window, cx);
+        self.focus.focus(window, cx);
+        self.arm_chrome_timer(window, cx);
+        cx.notify();
+    }
+
     fn adjust_zoom(&mut self, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_dialog() {
+            return;
+        }
         if self
             .session
             .as_ref()
@@ -1788,16 +1947,11 @@ impl MediaViewer {
             return;
         };
         let scale = window.scale_factor();
-        let layout = layout_for(
-            session.window_viewport,
-            session.info_open && session.compare.is_none(),
-            self.filmstrip_allowed(session),
-            stage_inset(cx),
-        );
+        let layout = self.fullscreen_layout(session, cx);
         let Some(item) = session.items.get(session.index) else {
             return;
         };
-        let presentation = self.current_presentation(session, &layout, scale, cx);
+        let presentation = self.current_presentation(session, scale, cx);
         let Some(native) = viewer_native(item, presentation.as_ref(), scale) else {
             return;
         };
@@ -1814,21 +1968,25 @@ impl MediaViewer {
                 .zoom_by(factor, Point::default(), native.size, viewport)
         });
         if changed {
-            self.update_interest(window, cx);
+            self.settle_interest(window, cx);
             self.arm_chrome_timer(window, cx);
             cx.notify();
         }
     }
 
     fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_dialog() {
+            return;
+        }
         if self
             .session
             .as_ref()
             .is_some_and(|session| session.compare.is_some())
         {
-            let changed = self.compare_state.as_ref().is_some_and(|state| {
-                state.update(cx, |state, cx| state.reset_view(cx))
-            });
+            let changed = self
+                .compare_state
+                .as_ref()
+                .is_some_and(|state| state.update(cx, |state, cx| state.reset_view(cx)));
             if changed {
                 self.arm_chrome_timer(window, cx);
                 cx.notify();
@@ -1865,34 +2023,100 @@ impl MediaViewer {
         native.measurable.then_some(native.size)
     }
 
+    fn fullscreen_layout(&self, session: &ViewerSession, cx: &App) -> ViewerLayout {
+        layout_for(
+            session.window_viewport,
+            session.info_open && session.compare.is_none(),
+            self.filmstrip_allowed(session),
+            stage_inset(cx),
+        )
+    }
+
+    fn session_layout(
+        &self,
+        session: &ViewerSession,
+        native: Option<NativeExtent>,
+        cx: &App,
+    ) -> ViewerLayout {
+        match session.mode {
+            MediaPreviewMode::Fullscreen => self.fullscreen_layout(session, cx),
+            MediaPreviewMode::Dialog => dialog_layout_for(
+                session.window_viewport,
+                session
+                    .items
+                    .get(session.index)
+                    .map(MediaItem::asset_type)
+                    .unwrap_or(AssetType::Image),
+                native,
+                cx.global::<AppTheme>(),
+            ),
+        }
+    }
+
+    fn presentation_for(
+        &self,
+        session: &ViewerSession,
+        request: &ThumbnailRequest,
+        cx: &App,
+    ) -> Option<ThumbnailPresentation> {
+        let cache = self.cache.as_ref().map(|cache| cache.read(cx));
+        let cached = cache.map(|cache| cache.presentation(request));
+        if cached
+            .as_ref()
+            .is_some_and(|presentation| presentation.image().is_some())
+            || cache.is_some_and(|cache| cache.has_failed(&request.item))
+        {
+            return cached;
+        }
+        session
+            .origin
+            .as_ref()
+            .filter(|origin| origin.item_id() == request.item.id())
+            .and_then(|origin| origin.presentation.clone())
+            .filter(|presentation| presentation.image().is_some())
+            .or(cached)
+    }
+
+    fn current_request(
+        &self,
+        session: &ViewerSession,
+        scale: f32,
+        cx: &App,
+    ) -> Option<ThumbnailRequest> {
+        let item = session.items.get(session.index)?;
+        let viewport = self.fullscreen_layout(session, cx).center.size;
+        let fitted = request_for(item, viewport, scale, DecodeTier::Viewer);
+        let known = self.presentation_for(session, &fitted, cx);
+        let displayed = viewer_native(item, known.as_ref(), scale).and_then(|native| {
+            session.transform.displayed(
+                native.size,
+                GeometrySize {
+                    width: viewport.width.as_f32(),
+                    height: viewport.height.as_f32(),
+                },
+            )
+        });
+        Some(match displayed {
+            Some((size, _)) => request_for(
+                item,
+                GeometrySize {
+                    width: px(size.width.max(1.)),
+                    height: px(size.height.max(1.)),
+                },
+                scale,
+                DecodeTier::Viewer,
+            ),
+            None => fitted,
+        })
+    }
+
     fn current_presentation(
         &self,
         session: &ViewerSession,
-        layout: &ViewerLayout,
         scale: f32,
         cx: &App,
     ) -> Option<ThumbnailPresentation> {
-        let cache = self.cache.as_ref()?.read(cx);
-        let item = session.items.get(session.index)?;
-        let native = viewer_native(item, None, scale);
-        let frame = match native {
-            Some(native) => session
-                .transform
-                .displayed(
-                    native.size,
-                    GeometrySize {
-                        width: layout.center.size.width.as_f32(),
-                        height: layout.center.size.height.as_f32(),
-                    },
-                )
-                .map(|(size, _)| GeometrySize {
-                    width: px(size.width),
-                    height: px(size.height),
-                })
-                .unwrap_or(layout.center.size),
-            None => layout.center.size,
-        };
-        Some(cache.presentation(&request_for(item, frame, scale, DecodeTier::Viewer)))
+        self.presentation_for(session, &self.current_request(session, scale, cx)?, cx)
     }
 
     fn requests(
@@ -1933,28 +2157,36 @@ impl MediaViewer {
                 .collect::<Vec<_>>();
             return (visible, Vec::new());
         }
-        let Some(current) = session.items.get(session.index) else {
+        let Some(current) = self.current_request(session, scale, cx) else {
             return (Vec::new(), Vec::new());
         };
-        let native = viewer_native(current, None, scale);
-        let displayed = native
-            .and_then(|native| {
-                session.transform.displayed(
-                    native.size,
+        let settled = self
+            .cache
+            .as_ref()
+            .is_none_or(|cache| cache.read(cx).is_settled(&current));
+        if !settled {
+            let shown = self
+                .presentation_for(session, &current, cx)
+                .is_some_and(|presentation| presentation.image().is_some());
+            let placeholder = (!shown).then(|| {
+                request_for(
+                    &current.item,
                     GeometrySize {
-                        width: layout.center.size.width.as_f32(),
-                        height: layout.center.size.height.as_f32(),
+                        width: px(PLACEHOLDER_EDGE),
+                        height: px(PLACEHOLDER_EDGE),
                     },
+                    scale,
+                    DecodeTier::Thumbnail,
                 )
-            })
-            .map(|(size, _)| GeometrySize {
-                width: px(size.width.max(1.)),
-                height: px(size.height.max(1.)),
-            })
-            .unwrap_or(layout.center.size);
+            });
+            return (
+                placeholder.into_iter().chain([current]).collect(),
+                Vec::new(),
+            );
+        }
         let gap = cx.global::<AppTheme>().style.space.control_gap;
         let sizes = strip_widths(&session.items, gap);
-        let strip = if filmstrip {
+        let strip = if filmstrip && session.mode == MediaPreviewMode::Fullscreen {
             let viewport = session.strip_viewport.map(Pixels::as_f32).unwrap_or(
                 layout
                     .filmstrip
@@ -1975,13 +2207,16 @@ impl MediaViewer {
             .visible
             .iter()
             .filter_map(|index| {
+                if *index == session.index {
+                    return Some(current.clone());
+                }
                 let item = session.items.get(*index)?;
-                let frame = if *index == session.index {
-                    displayed
-                } else {
-                    layout.center.size
-                };
-                Some(request_for(item, frame, scale, DecodeTier::Viewer))
+                Some(request_for(
+                    item,
+                    layout.center.size,
+                    scale,
+                    DecodeTier::Viewer,
+                ))
             })
             .collect();
         let prefetch = plan
@@ -2009,7 +2244,20 @@ impl MediaViewer {
         filmstrip_allowed_for(session.window_viewport, session.compare.is_some())
     }
 
+    fn settle_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let delay = cx.global::<AppTheme>().style.motion.normal;
+        self.interest_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Err(error) = this.update_in(cx, |viewer, window, cx| {
+                viewer.update_interest(window, cx);
+            }) {
+                logging::debug!(reason = %error, "media viewer zoom request dropped");
+            }
+        }));
+    }
+
     fn update_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.interest_task = None;
         let Some(session) = self.session.as_ref() else {
             return;
         };
@@ -2064,14 +2312,9 @@ impl MediaViewer {
             .as_ref()
             .filter(|_| item_unchanged)
             .and_then(|origin| origin.resolve(window, cx));
-        let layout = layout_for(
-            session.window_viewport,
-            session.info_open && single_mode,
-            self.filmstrip_allowed(session),
-            stage_inset(cx),
-        );
         let scale = window.scale_factor();
         let native = item.and_then(|item| viewer_native(item, cached.as_ref(), scale));
+        let layout = self.session_layout(session, native, cx);
         let current_rect = frame_bounds(native, layout.center, session.transform);
         let origin_visible =
             resolved.is_some_and(|bounds| visible_origin(bounds, window.fully_visible_bounds()));
@@ -2088,7 +2331,8 @@ impl MediaViewer {
             raster_available,
             single_mode,
             raster_intersects,
-        }) && matches!(phase, ViewerPhase::Open);
+        }) && matches!(phase, ViewerPhase::Open)
+            && session.mode == MediaPreviewMode::Fullscreen;
         {
             let Some(session) = self.session.as_mut() else {
                 return;
@@ -2110,13 +2354,22 @@ impl MediaViewer {
     }
 
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.session.take() else {
+        let Some(mut session) = self.session.take() else {
             return;
         };
         self.cancel_chrome_timer();
+        self.interest_task = None;
         self.clear_interest(window, cx);
         self.raster_fade
             .update(cx, |fade, cx| fade.clear(Some(&mut *window), cx));
+        let placeholder = session
+            .origin
+            .as_mut()
+            .and_then(|origin| origin.presentation.take())
+            .and_then(ThumbnailPresentation::into_image);
+        for image in [session.sprite.take(), placeholder].into_iter().flatten() {
+            drop_if_unique(image, Some(&mut *window), cx);
+        }
         self.hover = HoverRegions::default();
         if let Some(origin) = session.origin {
             origin.restore_focus(window, cx);
@@ -2243,6 +2496,7 @@ impl MediaViewer {
             return;
         };
         if session.phase != ViewerPhase::Open
+            || session.mode == MediaPreviewMode::Dialog
             || !session.chrome_visible
             || !window.is_window_active()
         {
@@ -2255,11 +2509,7 @@ impl MediaViewer {
             .compare_state
             .as_ref()
             .is_some_and(|state| state.read(cx).is_dragging());
-        if self.chrome_hovered()
-            || session.drag.is_some()
-            || compare_dragging
-            || control_focused
-        {
+        if self.chrome_hovered() || session.drag.is_some() || compare_dragging || control_focused {
             return;
         }
         self.chrome_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2320,9 +2570,9 @@ impl MediaViewer {
     }
 
     fn filmstrip_visible(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| self.filmstrip_allowed(session))
+        self.session.as_ref().is_some_and(|session| {
+            session.mode == MediaPreviewMode::Fullscreen && self.filmstrip_allowed(session)
+        })
     }
 
     fn nav_visible(&self) -> bool {
@@ -2449,6 +2699,11 @@ impl MediaViewer {
             .session
             .as_ref()
             .is_some_and(|session| session.compare.is_some());
+        let in_dialog = self.in_dialog();
+        let returns_to_dialog = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.returns_to_dialog);
         let compare_from_viewer = self
             .session
             .as_ref()
@@ -2481,6 +2736,8 @@ impl MediaViewer {
                     cx.notify();
                 } else if compare_open && compare_from_viewer {
                     self.exit_compare(window, cx);
+                } else if !in_dialog && !compare_open && returns_to_dialog {
+                    self.set_preview_mode(MediaPreviewMode::Dialog, window, cx);
                 } else {
                     self.request_close(window, cx);
                 }
@@ -2515,14 +2772,27 @@ impl MediaViewer {
                 self.zoom_native(window, cx);
                 cx.stop_propagation();
             }
+            "f" if plain => {
+                self.set_preview_mode(
+                    match in_dialog {
+                        true => MediaPreviewMode::Fullscreen,
+                        false => MediaPreviewMode::Dialog,
+                    },
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+            }
             "i" if plain => {
-                if !compare_open {
+                if !compare_open && !in_dialog {
                     self.toggle_info(window, cx);
                 }
                 cx.stop_propagation();
             }
             "c" if plain => {
-                self.toggle_compare(window, cx);
+                if !in_dialog {
+                    self.toggle_compare(window, cx);
+                }
                 cx.stop_propagation();
             }
             _ => {}
@@ -2530,6 +2800,9 @@ impl MediaViewer {
     }
 
     fn zoom_native(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_dialog() {
+            return;
+        }
         if self
             .session
             .as_ref()
@@ -2539,9 +2812,7 @@ impl MediaViewer {
                 return;
             };
             let changed = self.compare_state.as_ref().is_some_and(|state| {
-                state.update(cx, |state, cx| {
-                    state.zoom_to_native(true, native, cx)
-                })
+                state.update(cx, |state, cx| state.zoom_to_native(true, native, cx))
             });
             if changed {
                 self.arm_chrome_timer(window, cx);
@@ -2553,16 +2824,11 @@ impl MediaViewer {
             return;
         };
         let scale = window.scale_factor();
-        let layout = layout_for(
-            session.window_viewport,
-            session.info_open && session.compare.is_none(),
-            self.filmstrip_allowed(session),
-            stage_inset(cx),
-        );
+        let layout = self.fullscreen_layout(session, cx);
         let Some(item) = session.items.get(session.index) else {
             return;
         };
-        let presentation = self.current_presentation(session, &layout, scale, cx);
+        let presentation = self.current_presentation(session, scale, cx);
         let Some(native) = viewer_native(item, presentation.as_ref(), scale) else {
             return;
         };
@@ -2587,16 +2853,10 @@ impl MediaViewer {
 
     fn center_geometry(&self, window: &Window, cx: &App) -> Option<CenterGeometry> {
         let session = self.session.as_ref()?;
-        let info_open = session.info_open && session.compare.is_none();
-        let layout = layout_for(
-            session.window_viewport,
-            info_open,
-            self.filmstrip_allowed(session),
-            stage_inset(cx),
-        );
         let item = session.items.get(session.index)?.clone();
-        let presentation = self.current_presentation(session, &layout, window.scale_factor(), cx);
+        let presentation = self.current_presentation(session, window.scale_factor(), cx);
         let native = viewer_native(&item, presentation.as_ref(), window.scale_factor());
+        let layout = self.session_layout(session, native, cx);
         Some(CenterGeometry {
             layout,
             item,
@@ -2619,11 +2879,11 @@ impl MediaViewer {
         else {
             return;
         };
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.phase != ViewerPhase::Open || session.compare.is_some())
-        {
+        if self.session.as_ref().is_some_and(|session| {
+            session.phase != ViewerPhase::Open
+                || session.compare.is_some()
+                || session.mode == MediaPreviewMode::Dialog
+        }) {
             return;
         }
         let Some(native) = native else {
@@ -2690,7 +2950,7 @@ impl MediaViewer {
             }),
         };
         if changed {
-            self.update_interest(window, cx);
+            self.settle_interest(window, cx);
             self.arm_chrome_timer(window, cx);
             cx.notify();
         }
@@ -2700,11 +2960,11 @@ impl MediaViewer {
     }
 
     fn on_center_pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.phase != ViewerPhase::Open || session.compare.is_some())
-        {
+        if self.session.as_ref().is_some_and(|session| {
+            session.phase != ViewerPhase::Open
+                || session.compare.is_some()
+                || session.mode == MediaPreviewMode::Dialog
+        }) {
             return;
         }
         let Some(CenterGeometry {
@@ -2737,7 +2997,7 @@ impl MediaViewer {
                 .zoom_by(factor, anchor, native.size, viewport)
         });
         if changed {
-            self.update_interest(window, cx);
+            self.settle_interest(window, cx);
             self.arm_chrome_timer(window, cx);
             cx.notify();
         }
@@ -2762,7 +3022,10 @@ impl MediaViewer {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if session.phase != ViewerPhase::Open || session.compare.is_some() {
+        if session.phase != ViewerPhase::Open
+            || session.compare.is_some()
+            || session.mode == MediaPreviewMode::Dialog
+        {
             return;
         }
         let Some(native) = native else {
@@ -3046,6 +3309,26 @@ impl MediaViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_for_test_in(
+            MediaPreviewMode::Fullscreen,
+            items,
+            index,
+            origin,
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(test)]
+    fn start_for_test_in(
+        &mut self,
+        mode: MediaPreviewMode,
+        items: Vec<MediaItem>,
+        index: usize,
+        origin: Option<ViewerOrigin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.start_session(
             SessionRequest {
                 app: None,
@@ -3053,6 +3336,7 @@ impl MediaViewer {
                 index,
                 origin,
                 compare: None,
+                mode,
             },
             window,
             cx,
@@ -3076,22 +3360,16 @@ impl Render for MediaViewer {
         let generation = session.generation;
         let phase = session.phase;
         let compare = session.compare.clone();
-        let info_open = session.info_open && compare.is_none();
-        let filmstrip = self.filmstrip_allowed(session);
-        let layout = layout_for(
-            session.window_viewport,
-            info_open,
-            filmstrip,
-            theme.style.space.panel_padding,
-        );
-        let compare_presentations = compare
-            .as_ref()
-            .map(|pair| self.compare_presentations(pair, &layout, session.compare_mode, scale, cx));
+        let in_dialog = session.mode == MediaPreviewMode::Dialog;
         let Some(item) = session.items.get(session.index).cloned() else {
             return div().into_any_element();
         };
-        let presentation = self.current_presentation(session, &layout, scale, cx);
+        let presentation = self.current_presentation(session, scale, cx);
         let native = viewer_native(&item, presentation.as_ref(), scale);
+        let layout = self.session_layout(session, native, cx);
+        let compare_presentations = compare
+            .as_ref()
+            .map(|pair| self.compare_presentations(pair, &layout, session.compare_mode, scale, cx));
         let aspect = aspect_of(native, presentation.as_ref());
         let transform = session.transform;
         let frame = frame_bounds(native, layout.center, transform);
@@ -3144,6 +3422,7 @@ impl Render for MediaViewer {
             window,
             cx,
         );
+        let chrome_opacity = if in_dialog { 1. } else { chrome_opacity };
         let backdrop_opacity = match phase {
             ViewerPhase::OpenPriming => motion::transition(
                 ElementId::NamedInteger("media-viewer-backdrop".into(), generation),
@@ -3304,7 +3583,7 @@ impl Render for MediaViewer {
             && item.asset_type() == AssetType::Image
             && native.is_some_and(|native| native.measurable)
         {
-            native.and_then(|native| {
+            native.filter(|_| !in_dialog).and_then(|native| {
                 transform.zoom_value(
                     native.size,
                     GeometrySize {
@@ -3336,8 +3615,7 @@ impl Render for MediaViewer {
         let can_compare = self.pair_indices().is_some();
         let compare_supported = item.asset_type() == AssetType::Image;
         let compare_active = compare.is_some();
-        let compare_sync_label: SharedString =
-            t!("media.viewer.compare_sync").into_owned().into();
+        let compare_sync_label: SharedString = t!("media.viewer.compare_sync").into_owned().into();
         let queue_visible = session.items.len() > 1;
         let (prev_enabled, next_enabled) = if compare_active {
             compare_queue_steps(&session.items, session.index)
@@ -3405,6 +3683,80 @@ impl Render for MediaViewer {
             )
             .when(queue_visible, |row| row.child(queue_next));
 
+        let mode_control = {
+            let (id, icon, label, mode) = match session.mode {
+                MediaPreviewMode::Dialog => (
+                    "media-viewer-expand",
+                    Concept::EnterFullscreen,
+                    t!("media.viewer.enter_fullscreen"),
+                    MediaPreviewMode::Fullscreen,
+                ),
+                MediaPreviewMode::Fullscreen => (
+                    "media-viewer-restore",
+                    Concept::ExitFullscreen,
+                    t!("media.viewer.exit_fullscreen"),
+                    MediaPreviewMode::Dialog,
+                ),
+            };
+            IconButton::new(id, Icon::new(concept(icon)), label.into_owned())
+                .with_size(TOP_BAR_CONTROL_SIZE)
+                .disabled(!interactive)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_preview_mode(mode, window, cx);
+                }))
+        };
+        let zoom_controls = zoom_visible.then(|| {
+            let zoom_button = |id: &'static str, icon: Concept, label: String| {
+                IconButton::new(id, Icon::new(concept(icon)), label)
+                    .with_size(TOP_BAR_CONTROL_SIZE)
+                    .disabled(!interactive)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .children((!compare_active).then(|| {
+                    zoom_button(
+                        "media-viewer-zoom-out",
+                        Concept::ZoomOut,
+                        t!("media.viewer.zoom_out").into_owned(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.adjust_zoom(1. / ZOOM_STEP, window, cx);
+                    }))
+                }))
+                .child(
+                    typography(
+                        div(),
+                        TypographyRole::Metadata,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .whitespace_nowrap()
+                    .child(zoom_label),
+                )
+                .children((!compare_active).then(|| {
+                    zoom_button(
+                        "media-viewer-zoom-in",
+                        Concept::ZoomIn,
+                        t!("media.viewer.zoom_in").into_owned(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.adjust_zoom(ZOOM_STEP, window, cx);
+                    }))
+                }))
+                .children((!compare_active).then(|| {
+                    zoom_button(
+                        "media-viewer-zoom-fit",
+                        Concept::Focus,
+                        t!("media.viewer.zoom_fit").into_owned(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reset_zoom(window, cx);
+                    }))
+                }))
+        });
         let mut action_group: Vec<AnyElement> = Vec::new();
         if compare_active {
             let mode = session.compare_mode;
@@ -3444,7 +3796,7 @@ impl Render for MediaViewer {
                     .into_any_element(),
             );
             action_group.push(ToolbarSeparator::new().into_any_element());
-        } else {
+        } else if !in_dialog {
             if compare_supported {
                 let compare_tooltip = if can_compare {
                     t!("media.viewer.compare").into_owned()
@@ -3484,26 +3836,28 @@ impl Render for MediaViewer {
             t!("media.viewer.backdrop", mode = backdrop_label(backdrop))
                 .into_owned()
                 .into();
-        action_group.push(
-            IconButton::new(
-                "media-viewer-backdrop",
-                Icon::new(concept(Concept::Appearance)),
-                backdrop_control_label,
-            )
-            .with_size(TOP_BAR_CONTROL_SIZE)
-            .disabled(!interactive)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.cycle_backdrop(window, cx);
-            }))
-            .into_any_element(),
-        );
+        if !in_dialog {
+            action_group.push(
+                IconButton::new(
+                    "media-viewer-backdrop",
+                    Icon::new(concept(Concept::Appearance)),
+                    backdrop_control_label,
+                )
+                .with_size(TOP_BAR_CONTROL_SIZE)
+                .disabled(!interactive)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.cycle_backdrop(window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
         let reveal_available = item.reveal().is_some() && self.app.is_some() && compare.is_none();
         let reveal_label: SharedString = if reveal_available {
             t!("media.viewer.reveal").into_owned().into()
         } else {
             t!("media.viewer.reveal_unavailable").into_owned().into()
         };
-        if compare.is_none() {
+        if compare.is_none() && !in_dialog {
             action_group.push(
                 IconButton::new(
                     "media-viewer-reveal",
@@ -3517,6 +3871,9 @@ impl Render for MediaViewer {
                 }))
                 .into_any_element(),
             );
+        }
+        if compare.is_none() {
+            action_group.push(mode_control.into_any_element());
         }
         let close_label: SharedString = t!("media.viewer.close").into_owned().into();
         let close = IconButton::new(
@@ -3544,13 +3901,9 @@ impl Render for MediaViewer {
                     name = pair.after.label()
                 )
                 .into_owned();
-                t!(
-                    "media.viewer.compare_title",
-                    before = before,
-                    after = after
-                )
-                .into_owned()
-                .into()
+                t!("media.viewer.compare_title", before = before, after = after)
+                    .into_owned()
+                    .into()
             }
             None => item.label().clone(),
         };
@@ -3558,15 +3911,15 @@ impl Render for MediaViewer {
         let top_band = div()
             .id("media-viewer-top")
             .absolute()
-            .top_0()
-            .left_0()
-            .w(layout.viewport.width)
+            .top(layout.panel.origin.y)
+            .left(layout.panel.origin.x)
+            .w(layout.panel.size.width)
             .h(px(TOP_BAND_HEIGHT))
             .px(theme.style.space.panel_padding)
             .flex()
             .items_center()
             .gap(theme.style.space.section_gap)
-            .bg(theme.colors.surface.raised)
+            .when(!in_dialog, |band| band.bg(theme.colors.surface.raised))
             .border_b(theme.style.border.width)
             .border_color(theme.colors.border.default)
             .opacity(chrome_opacity)
@@ -3588,20 +3941,8 @@ impl Render for MediaViewer {
                             .child(filename),
                     ),
             )
-            .child(queue)
-            .when(zoom_visible, |band| {
-                band.child(
-                    typography(
-                        div(),
-                        TypographyRole::Metadata,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .text_color(theme.colors.text.secondary)
-                    .whitespace_nowrap()
-                    .child(zoom_label),
-                )
-            })
+            .when(queue_visible || !in_dialog, |band| band.child(queue))
+            .children(zoom_controls)
             .when(compare_active, |band| {
                 band.child(
                     StatusBadge::new(StatusTone::Neutral, compare_sync_label)
@@ -3636,7 +3977,7 @@ impl Render for MediaViewer {
         let prev = div()
             .id("media-viewer-prev-hover")
             .absolute()
-            .left(theme.style.layout.canvas_edge_margin)
+            .left(layout.stage.origin.x + theme.style.layout.canvas_edge_margin)
             .top(px(nav_center))
             .on_hover(cx.listener(|this, hovered, window, cx| {
                 this.set_hover_region(HoverRegion::Previous, *hovered, window, cx);
@@ -3752,9 +4093,8 @@ impl Render for MediaViewer {
                 }),
             )
             .when_some(compare.clone(), |surface, pair| {
-                let (before_presentation, after_presentation) = compare_presentations
-                    .clone()
-                    .unwrap_or((None, None));
+                let (before_presentation, after_presentation) =
+                    compare_presentations.clone().unwrap_or((None, None));
                 let Some(state) = self.compare_state.clone() else {
                     return surface;
                 };
@@ -4047,15 +4387,44 @@ impl Render for MediaViewer {
             .on_key_down(cx.listener(|this, event, window, cx| {
                 this.on_key_down(event, window, cx);
             }))
-            .child(self.backdrop_layer(
-                &theme,
-                backdrop,
-                if phase == ViewerPhase::OpenPriming {
+            .map(|root| {
+                let opacity = if phase == ViewerPhase::OpenPriming {
                     0.
                 } else {
                     backdrop_opacity
-                },
-            ))
+                };
+                if !in_dialog {
+                    return root.child(self.backdrop_layer(&theme, backdrop, opacity));
+                }
+                root.child(
+                    div()
+                        .id("media-viewer-scrim")
+                        .absolute()
+                        .inset_0()
+                        .bg(theme.colors.surface.scrim)
+                        .opacity(opacity)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.request_close(window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("media-viewer-panel")
+                        .test_support()
+                        .absolute()
+                        .left(layout.panel.origin.x)
+                        .top(layout.panel.origin.y)
+                        .w(layout.panel.size.width)
+                        .h(layout.panel.size.height)
+                        .occlude()
+                        .bg(theme.colors.surface.raised)
+                        .border(theme.style.border.width)
+                        .border_color(theme.colors.border.default)
+                        .rounded(theme.style.radius.overlay)
+                        .shadow(theme.floating_shadow(theme::Elevation::Overlay)),
+                )
+            })
             .children(sprite_element)
             .child(top_band)
             .child(center_surface)
@@ -4064,17 +4433,13 @@ impl Render for MediaViewer {
             .children(strip)
             .children(info)
             .when_some(alert, |root, alert| {
-                let right_inset = if info_open {
-                    px(INFO_WIDTH) + theme.style.space.panel_padding
-                } else {
-                    theme.style.space.panel_padding
-                };
+                let padding = theme.style.space.panel_padding;
                 root.child(
                     div()
                         .absolute()
-                        .left(theme.style.space.panel_padding)
-                        .top(px(TOP_BAND_HEIGHT) + theme.style.space.control_gap)
-                        .right(right_inset)
+                        .left(layout.stage.origin.x + padding)
+                        .top(layout.stage.origin.y + theme.style.space.control_gap)
+                        .w((layout.stage.size.width - padding * 2.).max(px(0.)))
                         .child(alert),
                 )
             })
@@ -4674,9 +5039,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn filmstrip_hover_rearms_chrome_timeout_when_filmstrip_disappears(
-        cx: &mut TestAppContext,
-    ) {
+    fn filmstrip_hover_rearms_chrome_timeout_when_filmstrip_disappears(cx: &mut TestAppContext) {
         cx.update(install_theme);
         let app = cx.clone();
         let (viewer, window) = cx.add_window_view(|window, cx| {
@@ -4766,10 +5129,7 @@ mod tests {
             (HoverRegion::TopBand, HoverRegion::Previous),
             (HoverRegion::Previous, HoverRegion::Next),
         ] {
-            for events in [
-                [(from, false), (to, true)],
-                [(to, true), (from, false)],
-            ] {
+            for events in [[(from, false), (to, true)], [(to, true), (from, false)]] {
                 window.update(|window, cx| {
                     viewer.update(cx, |viewer, cx| {
                         viewer.hover = HoverRegions::default();
@@ -5210,20 +5570,19 @@ mod tests {
             });
             window.run_until_parked();
         }
-        assert!(window.update(|_, cx| viewer
-            .read(cx)
-            .session
-            .as_ref()
-            .is_some_and(|session| session.compare.is_some())));
+        assert!(window.update(|_, cx| {
+            viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .is_some_and(|session| session.compare.is_some())
+        }));
         assert!(
             window
                 .update(|window, _| window.try_find("media-viewer-compare-sync"))
                 .is_some()
         );
-        assert!(window.update(|window, cx| viewer
-            .read(cx)
-            .focus
-            .contains_focused(window, cx)));
+        assert!(window.update(|window, cx| viewer.read(cx).focus.contains_focused(window, cx)));
         let initial = compare_zoom(window, &viewer).expect("compare zoom");
         window.update(|window, cx| {
             viewer.update(cx, |viewer, cx| viewer.adjust_zoom(1.25, window, cx));
@@ -5249,5 +5608,282 @@ mod tests {
             "缩放与平移已同步"
         );
         drop(chinese);
+    }
+
+    fn placeholder(width: u32, height: u32) -> ThumbnailPresentation {
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255])),
+        )]));
+        ThumbnailPresentation::extracted(image, width, height)
+    }
+
+    fn file_item(id: &'static str) -> MediaItem {
+        MediaItem::new(
+            id,
+            id,
+            AssetType::Image,
+            MediaSource::LocalFile(std::path::PathBuf::from(format!("/missing/{id}.png"))),
+        )
+    }
+
+    fn render_frames(window: &mut gpui::VisualTestContext) {
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(200));
+            window.run_until_parked();
+        }
+    }
+
+    fn session_mode(
+        window: &mut gpui::VisualTestContext,
+        viewer: &Entity<MediaViewer>,
+    ) -> Option<MediaPreviewMode> {
+        window.update(|_, cx| viewer.read(cx).session.as_ref().map(|session| session.mode))
+    }
+
+    #[test]
+    fn dialog_wraps_the_media_and_stays_inside_the_window() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let native = |width: f32, height: f32| {
+            Some(NativeExtent {
+                size: extent(width, height),
+                measurable: true,
+            })
+        };
+        for viewport in [size(px(1280.), px(800.)), size(px(960.), px(700.))] {
+            for (asset_type, native) in [
+                (AssetType::Image, native(4000., 2250.)),
+                (AssetType::Image, native(900., 4000.)),
+                (AssetType::Image, native(80., 60.)),
+                (AssetType::Image, None),
+                (AssetType::Video, native(1080., 1920.)),
+                (AssetType::Audio, None),
+            ] {
+                let layout = dialog_layout_for(viewport, asset_type, native, &theme);
+                assert!(layout.panel.origin.x >= theme.style.layout.overlay_edge_margin);
+                assert!(layout.panel.origin.y >= theme.style.layout.overlay_edge_margin);
+                assert!(layout.panel.right() < viewport.width);
+                assert!(layout.panel.bottom() < viewport.height);
+                assert!(layout.center.size.width > px(0.));
+                assert!(layout.center.size.height > px(0.));
+                assert!(layout.filmstrip.is_none() && layout.info.is_none());
+            }
+        }
+        let small = dialog_layout_for(
+            size(px(1280.), px(800.)),
+            AssetType::Image,
+            native(640., 480.),
+            &theme,
+        );
+        assert_eq!(small.center.size, size(px(640.), px(480.)));
+    }
+
+    #[gpui_kit::test]
+    fn preview_switches_between_dialog_and_fullscreen_without_reopening_the_player(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
+        });
+        let (runtime, _fake) = cx.update(test_support::install);
+        let clicks = Rc::new(Cell::new(0));
+        let (root, window) = {
+            let clicks = clicks.clone();
+            cx.add_window_view(move |window, cx| {
+                let background = cx.new(|_| ViewerBackground { clicks });
+                Root::new(background, window, cx)
+            })
+        };
+        let viewer = window.update(|_, cx| {
+            root.read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin")
+        });
+        window.update(|window, cx| {
+            assert!(!MediaViewer::modal_active(window, cx));
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test_in(
+                    MediaPreviewMode::Dialog,
+                    vec![playback_item("mode-video", "clip.webm", AssetType::Video)],
+                    0,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+            assert!(MediaViewer::modal_active(window, cx));
+        });
+        render_frames(window);
+        let player = window
+            .update(|_, cx| runtime.read(cx).current().map(|session| session.id()))
+            .expect("player session");
+        window.update(|window, cx| {
+            assert!(window.try_find("media-viewer-panel").is_some());
+            assert!(window.try_find("media-viewer-info").is_none());
+            window.click("media-viewer-expand", cx);
+        });
+        render_frames(window);
+        assert_eq!(
+            session_mode(window, &viewer),
+            Some(MediaPreviewMode::Fullscreen)
+        );
+        window.update(|window, cx| {
+            assert!(window.try_find("media-viewer-panel").is_none());
+            window.press("escape", cx);
+        });
+        render_frames(window);
+        assert_eq!(
+            session_mode(window, &viewer),
+            Some(MediaPreviewMode::Dialog)
+        );
+        window.update(|window, cx| window.press("f", cx));
+        render_frames(window);
+        window.update(|window, cx| window.click("media-viewer-restore", cx));
+        render_frames(window);
+        assert_eq!(
+            session_mode(window, &viewer),
+            Some(MediaPreviewMode::Dialog)
+        );
+        assert_eq!(
+            window.update(|_, cx| runtime.read(cx).current().map(|session| session.id())),
+            Some(player)
+        );
+        window.simulate_click(point(px(4.), px(4.)), Modifiers::default());
+        render_frames(window);
+        assert_eq!(session_mode(window, &viewer), None);
+        assert_eq!(clicks.get(), 0);
+        assert!(!window.update(MediaViewer::modal_active));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_a_preview_that_opened_in_fullscreen(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (viewer, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            viewer.start_for_test(vec![image_item("direct")], 0, None, window, cx);
+            viewer
+        });
+        render_frames(window);
+        window.update(|window, cx| window.press("escape", cx));
+        render_frames(window);
+        assert_eq!(session_mode(window, &viewer), None);
+    }
+
+    #[gpui_kit::test]
+    fn zoom_works_in_fullscreen_only_and_requests_a_sharper_image(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (viewer, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            let origin = ViewerOrigin::new(
+                "zoomed".into(),
+                Bounds::default(),
+                window.focused(cx).unwrap_or_else(|| cx.focus_handle()),
+            )
+            .thumbnail(placeholder(8000, 4000));
+            viewer.start_for_test_in(
+                MediaPreviewMode::Dialog,
+                vec![image_item("zoomed")],
+                0,
+                Some(origin),
+                window,
+                cx,
+            );
+            viewer
+        });
+        render_frames(window);
+        let frame = |window: &mut gpui::VisualTestContext| {
+            window.update(|window, cx| {
+                let viewer = viewer.read(cx);
+                let session = viewer.session.as_ref().expect("session");
+                viewer
+                    .current_request(session, window.scale_factor(), cx)
+                    .expect("request")
+                    .frame
+            })
+        };
+        let dialog = frame(window);
+        window.update(|window, cx| window.press("+", cx));
+        assert_eq!(frame(window), dialog, "the dialog does not zoom");
+        window.update(|window, cx| window.press("f", cx));
+        render_frames(window);
+        assert_eq!(
+            frame(window),
+            dialog,
+            "both modes share one decoded image size"
+        );
+        window.update(|window, cx| window.click("media-viewer-zoom-in", cx));
+        render_frames(window);
+        assert!(frame(window).width > dialog.width);
+        window.update(|window, cx| window.click("media-viewer-zoom-fit", cx));
+        render_frames(window);
+        assert_eq!(frame(window), dialog);
+    }
+
+    #[gpui_kit::test]
+    fn unfinished_image_shows_its_placeholder_and_is_requested_alone(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        cx.update(install_theme);
+        let focus = cx.update(|cx| cx.focus_handle());
+        let (viewer, window) = cx.add_window_view(MediaViewer::new);
+        let mut open = |origin: Option<ViewerOrigin>| {
+            window.update(|window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.cache =
+                        Some(cx.new(|cx| ThumbnailCache::new(harness.handle(), 1 << 20, cx)));
+                    viewer.start_for_test(
+                        vec![file_item("one"), file_item("two"), file_item("three")],
+                        1,
+                        origin,
+                        window,
+                        cx,
+                    );
+                    let session = viewer.session.as_ref().expect("session");
+                    let (visible, prefetch) = viewer.requests(session, 1., cx);
+                    let shown = viewer
+                        .current_presentation(session, 1., cx)
+                        .is_some_and(|presentation| presentation.image().is_some());
+                    assert!(prefetch.is_empty());
+                    let requests = visible
+                        .iter()
+                        .map(|request| (request.item.id().clone(), request.tier))
+                        .collect::<Vec<_>>();
+                    (requests, shown)
+                })
+            })
+        };
+        let two = ElementId::from("two");
+        assert_eq!(
+            open(None),
+            (
+                vec![
+                    (two.clone(), DecodeTier::Thumbnail),
+                    (two.clone(), DecodeTier::Viewer),
+                ],
+                false,
+            )
+        );
+        let origin =
+            ViewerOrigin::new(two.clone(), Bounds::default(), focus).thumbnail(placeholder(80, 40));
+        assert_eq!(open(Some(origin)), (vec![(two, DecodeTier::Viewer)], true));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

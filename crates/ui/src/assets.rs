@@ -36,6 +36,8 @@ gpui_kit::assets::icon_assets!(
         Logs,
         Magnet,
         MapPin,
+        Maximize,
+        Minimize,
         MousePointer2,
         Music,
         Package,

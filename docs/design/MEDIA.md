@@ -146,16 +146,34 @@ Generation result placeholders are drawn **at the requested ratio from the start
 
 The viewer is a **NEW** MediaViewer replacing the Dialog version in `home/asset_viewer.rs`; composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-full-screen-media-viewer).
 
-Canvas cards open a compact modal preview dialog instead of the full-window viewer. The image or video fits the window at its aspect ratio, audio plays in the same dialog, and the dialog closes with its Close action, `Escape` or the backdrop. It reuses `MediaFrame`, `VideoPlayer` and `AudioPlayer`; the full-window viewer remains the entry point from the asset library, messages and creative studio.
+Every preview entry (canvas cards, candidates, Inspector, asset library, trash, messages, tasks, file tree) opens through `MediaViewer::open`. Do not add a second preview surface.
+
+One session has two presentations, and switching keeps the item, the player and the decoded image:
+
+| Presentation | Content | Leaves with |
+| --- | --- | --- |
+| Dialog (default) | Panel fitted to the media, at most 85% of the window, on `surface.scrim`; title, queue, full screen and close. The top bar stays visible. No zoom, filmstrip, info column, backdrop or comparison | `Esc`, close, click on the scrim |
+| Full screen | Full layout with zoom, filmstrip, info column, backdrop, comparison | `Esc` or `F` back to the dialog; `Esc` closes when the session never was a dialog |
+
+`Settings > General > Media preview` selects the presentation a session starts in; switching inside a session does not change it. Comparison always runs in full screen.
+
+### Loading Order
+
+- The first frame shows the thumbnail the caller passes in `ViewerOrigin::thumbnail`; it stays until the decoded image is ready, so callers pass it whenever they have one. Without it, a small Thumbnail-tier decode of the current item runs first.
+- Until the current item is ready, only the current item is requested. Neighbors and the filmstrip follow.
+- The dialog decodes at the full-screen Fit size, so switching needs no second decode.
+- After zooming stops for `motion.normal`, the image is requested at the displayed size.
 
 ### Opening and Closing
 
-- Opening from the grid or a message image passes the source frame position. The viewer draws a moving image itself: using the cached thumbnail, it transitions from the source frame to the Contain target frame with `motion.slow` + `easing_move`; the background fades in with `motion.normal`; the top bar and filmstrip fade in with `motion.fast` after the transition ends. This is absolute positioning and size transition inside the viewer, requiring no element transforms. Canvas cards do not use this transition; they open the preview dialog described above.
+- Opening from the grid or a message image passes the source frame position. The viewer draws a moving image itself: using the cached thumbnail, it transitions from the source frame to the Contain target frame with `motion.slow` + `easing_move`; the background fades in with `motion.normal`; the top bar and filmstrip fade in with `motion.fast` after the transition ends. This is absolute positioning and size transition inside the viewer, requiring no element transforms. The dialog presentation does not use this transition; it fades in with its scrim.
 - On closing, if the source item is still in the visible area, reverse back to the source frame; otherwise fade out with `motion.fast`.
 - Reduced motion: `motion.fast` cross-fade, no movement.
 - After opening, focus is in the viewer; after closing, focus returns to the source item, which scrolls into view.
 
 ### Zoom and Pan
+
+Zoom is available in full screen only. Returning to the dialog resets it to fit.
 
 | Operation | Behavior |
 | --- | --- |
@@ -165,6 +183,7 @@ Canvas cards open a compact modal preview dialog instead of the full-window view
 | Unmodified wheel / two-finger scroll | Pan when zoomed in; does nothing in fit state. The current "wheel zooms directly" (`asset_viewer.rs:303-310`) changes to this rule |
 | Drag | Pan when zoomed in; image edges can be dragged at most to the viewport center and cannot be dragged out of view |
 | `+` / `-` / `0` / `1` | Zoom in, zoom out, fit, 100% |
+| Top bar buttons | Zoom in, zoom out, fit; hidden in comparison, where the top bar needs the space |
 
 Zoom percentage is shown in the top bar as `Metadata`; zoom value changes are not animated, and panning follows the pointer.
 
@@ -188,7 +207,7 @@ The divider handle can receive focus, and `←` / `→` move it 5% each time. Wh
 
 ### Keyboard
 
-`←` `→` previous / next; `Esc` close; `+` `-` `0` `1` zoom; `Space` play / pause (video, audio); `I` info column; `C` compare; `Delete` enter delete (undoable assets use the hold-to-confirm toolbar button; holding the key down also works).
+`←` `→` previous / next; `Esc` step back or close; `F` dialog / full screen; `+` `-` `0` `1` zoom; `Space` play / pause (video, audio); `I` info column; `C` compare; `Delete` enter delete (undoable assets use the hold-to-confirm toolbar button; holding the key down also works).
 
 ## Playback Backends
 

@@ -60,13 +60,9 @@ use crate::design::media::frame::{
 use crate::design::media::generation::{
     AmbientMotion, GenerationFrame, GenerationStatus, canvas_ambient_allowed,
 };
-use crate::design::media::playback::{
-    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path, stop_current,
+use crate::design::media::viewer::{
+    MediaViewer, ViewerOpenResult, ViewerOrigin, visible_origin,
 };
-use crate::design::media::preview::{
-    MediaPreview, open_playback_preview_dialog, preview_dialog_size, preview_display_size,
-};
-use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, DropZone, EmptyState, EmptyStateVariant, FloatingToolbar,
@@ -2849,8 +2845,6 @@ pub struct SemanticCanvasPanel {
     thumbnail_cache: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
     thumbnails: CanvasThumbnails,
-    preview_request: Rc<RefCell<Option<ThumbnailRequest>>>,
-    applied_preview_request: Rc<RefCell<Option<ThumbnailRequest>>>,
     card_layouts: CardLayouts,
     card_fingerprints: HashMap<NodeId, u64>,
     card_focus: HashMap<NodeId, FocusHandle>,
@@ -3066,8 +3060,6 @@ impl SemanticCanvasPanel {
             thumbnail_cache,
             extraction,
             thumbnails: CanvasThumbnails::default(),
-            preview_request: Rc::new(RefCell::new(None)),
-            applied_preview_request: Rc::new(RefCell::new(None)),
             card_layouts: CardLayouts::default(),
             card_fingerprints: HashMap::new(),
             card_focus: HashMap::new(),
@@ -3858,12 +3850,7 @@ impl SemanticCanvasPanel {
         let Some(item) = card_preview_media(&card) else {
             return;
         };
-        let origin_rect = self
-            .thumbnails
-            .borrow()
-            .get(node)
-            .map(|thumbnail| thumbnail.bounds);
-        self.open_media_preview(node, item, card.title().clone(), origin_rect, window, cx);
+        self.open_media_preview(node, item, window, cx);
     }
 
     pub fn selected_node_ids(&self) -> Vec<app::NodeId> {
@@ -3929,8 +3916,6 @@ impl SemanticCanvasPanel {
             thumbnail_cache,
             extraction,
             thumbnails: CanvasThumbnails::default(),
-            preview_request: Rc::new(RefCell::new(None)),
-            applied_preview_request: Rc::new(RefCell::new(None)),
             card_layouts: CardLayouts::default(),
             card_fingerprints: HashMap::new(),
             card_focus: HashMap::new(),
@@ -5879,56 +5864,40 @@ impl SemanticCanvasPanel {
         &mut self,
         node: &NodeId,
         item: MediaItem,
-        title: SharedString,
-        origin_rect: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match item.asset_type() {
-            app::AssetType::Image => {
-                self.open_image_preview(node, item, title, window, cx);
-                return;
-            }
-            app::AssetType::Video | app::AssetType::Audio => {
-                self.open_playback_preview(node, item, title, window, cx);
-                return;
-            }
-            _ => {}
-        }
         let handle = self.app_state.read(cx).handle().clone();
-        let origin = origin_rect.and_then(|bounds| {
-            let presentation = self
-                .thumbnails
-                .borrow()
-                .get(node)
-                .filter(|thumbnail| thumbnail.request.item.id() == item.id())?
-                .presentation
-                .clone()?;
+        let shown = self
+            .thumbnails
+            .borrow()
+            .get(node)
+            .filter(|thumbnail| thumbnail.request.item.id() == item.id())
+            .and_then(|thumbnail| Some((thumbnail.bounds, thumbnail.presentation.clone()?)));
+        let origin = shown.map(|(bounds, presentation)| {
             let panel = cx.weak_entity();
             let node = node.clone();
             let item_id = item.id().clone();
             let focus = window
                 .focused(cx)
                 .unwrap_or_else(|| self.focus_handle.clone());
-            Some(
-                ViewerOrigin::new(item_id.clone(), bounds, focus)
-                    .thumbnail(presentation)
-                    .current_bounds(move |_, cx| {
-                        let panel = panel.upgrade()?;
-                        let panel = panel.read(cx);
-                        if panel.loading {
-                            return None;
-                        }
-                        let thumbnails = panel.thumbnails.borrow();
-                        let thumbnail = thumbnails.get(&node)?;
-                        let ready = thumbnail.request.item.id() == &item_id
-                            && thumbnail.presentation.is_some();
-                        ready.then_some(thumbnail.bounds)
-                    }),
-            )
+            ViewerOrigin::new(item_id.clone(), bounds, focus)
+                .thumbnail(presentation)
+                .current_bounds(move |_, cx| {
+                    let panel = panel.upgrade()?;
+                    let panel = panel.read(cx);
+                    if panel.loading {
+                        return None;
+                    }
+                    let thumbnails = panel.thumbnails.borrow();
+                    let thumbnail = thumbnails.get(&node)?;
+                    let ready = thumbnail.request.item.id() == &item_id
+                        && thumbnail.presentation.is_some();
+                    ready.then_some(thumbnail.bounds)
+                })
         });
         let result =
-            crate::home::asset_viewer::open_image_viewer(handle, vec![item], 0, origin, window, cx);
+            MediaViewer::open(handle, vec![item], 0, origin, window, cx);
         match result {
             ViewerOpenResult::Opened
             | ViewerOpenResult::Empty
@@ -5937,127 +5906,6 @@ impl SemanticCanvasPanel {
                 self.show_notice(t!("canvas.semantic.preview_unavailable").into(), cx);
             }
         }
-    }
-
-    fn open_image_preview(
-        &mut self,
-        node: &NodeId,
-        item: MediaItem,
-        title: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        stop_current(cx);
-        let cache = self.thumbnail_cache.clone();
-        let theme = cx.global::<AppTheme>().clone();
-        let viewport = window.viewport_size();
-        let cached_natural = self
-            .thumbnails
-            .borrow()
-            .get(node)
-            .and_then(|thumbnail| thumbnail.presentation.as_ref())
-            .and_then(|presentation| presentation.image_metadata())
-            .cloned()
-            .or_else(|| {
-                let probe = ThumbnailRequest::new(
-                    item.clone(),
-                    gpui_kit::Size {
-                        width: px(1.0),
-                        height: px(1.0),
-                    },
-                    1.0,
-                    MediaFit::Contain,
-                    DecodeTier::Viewer,
-                );
-                cache
-                    .read(cx)
-                    .presentation(&probe)
-                    .image_metadata()
-                    .cloned()
-            })
-            .and_then(|metadata| metadata.oriented_size());
-        let natural = cached_natural.unwrap_or(viewport);
-        let display = preview_display_size(natural, viewport, &theme);
-        let request = ThumbnailRequest::new(
-            item,
-            display,
-            window.scale_factor(),
-            MediaFit::Contain,
-            DecodeTier::Viewer,
-        );
-        self.preview_request.borrow_mut().replace(request.clone());
-        let dialog_size = preview_dialog_size(display, viewport, &theme);
-        let max_height = dialog_size.height;
-        let preview_view = cx.new(|cx| MediaPreview::new(cache, request, display, cx));
-        let dialog_id = SharedString::from(format!("canvas-image-preview-{}", node.as_str()));
-        let panel = cx.weak_entity();
-        let preview_request = self.preview_request.clone();
-        window.open_app_dialog(cx, move |_, _| {
-            let panel = panel.clone();
-            let preview_request = preview_request.clone();
-            AppDialog::new(dialog_id.clone())
-                .title(title.clone())
-                .width(dialog_size.width)
-                .max_h(max_height)
-                .actions(DialogActions::new().cancel(t!("shell.action.close")))
-                .child(preview_view.clone())
-                .on_cancel(move |_, _, cx| {
-                    preview_request.borrow_mut().take();
-                    if let Some(panel) = panel.upgrade() {
-                        panel.update(cx, |_, cx| cx.notify());
-                    }
-                })
-        });
-        cx.notify();
-    }
-
-    fn open_playback_preview(
-        &mut self,
-        node: &NodeId,
-        item: MediaItem,
-        title: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let source = item.source().clone();
-        let asset_type = item.asset_type();
-        let dialog_id = format!("canvas-playback-preview-{}", node.as_str());
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = resolve_source_path(Some(&handle), &source).await else {
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |panel, cx| {
-                        panel.show_notice(
-                            t!("canvas.semantic.preview_unavailable").into(),
-                            cx,
-                        );
-                    });
-                }
-                return;
-            };
-            let result = cx.update(|window, cx| {
-                let kind = match asset_type {
-                    app::AssetType::Video => PlaybackKind::Video,
-                    app::AssetType::Audio => PlaybackKind::Audio,
-                    _ => return,
-                };
-                let source = PlaybackSource::new(path)
-                    .label(title.clone())
-                    .origin(PlaybackOrigin::Viewer);
-                open_playback_preview_dialog(
-                    dialog_id.clone(),
-                    title.clone(),
-                    kind,
-                    source,
-                    window,
-                    cx,
-                );
-            });
-            if let Err(error) = result {
-                logging::debug!(reason = %error, "canvas playback preview dropped");
-            }
-        })
-        .detach();
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
@@ -7487,20 +7335,8 @@ impl SemanticCanvasPanel {
                     self.pick_media_file_for_node(node_id.clone(), kind, window, cx);
                     return;
                 }
-                let origin_rect = self
-                    .thumbnails
-                    .borrow()
-                    .get(&node_id)
-                    .map(|thumbnail| thumbnail.bounds);
                 if let Some(item) = card_preview_media(card) {
-                    self.open_media_preview(
-                        &node_id,
-                        item,
-                        card.title().clone(),
-                        origin_rect,
-                        window,
-                        cx,
-                    );
+                    self.open_media_preview(&node_id, item, window, cx);
                     if let Some(started) = started {
                         self.log_interaction(InteractionKind::Preview, started, 1, window, cx);
                     }
@@ -7654,8 +7490,6 @@ impl SemanticCanvasPanel {
         let render_cache = thumbnail_cache.clone();
         let extraction = self.extraction.clone();
         let render_extraction = extraction.clone();
-        let preview_request = self.preview_request.clone();
-        let applied_preview_request = self.applied_preview_request.clone();
         let controller = self.controller.clone();
         let selection = self.selection.clone();
         let graph = self.graph.clone();
@@ -7914,13 +7748,10 @@ impl SemanticCanvasPanel {
             .overflow_hidden()
             .on_children_prepainted(move |bounds, window, cx| {
                 if let Some(bounds) = bounds.first() {
-                    let preview_request = preview_request.borrow().clone();
                     settle_canvas_thumbnails(
                         *bounds,
                         &thumbnails,
                         &measured_thumbnails,
-                        preview_request,
-                        &applied_preview_request,
                         &thumbnail_cache,
                         &extraction,
                         in_motion,
@@ -8840,7 +8671,6 @@ fn semantic_generation_video_frame(
     let play_label: SharedString = t!("media.player.play").into_owned().into();
     let node = card.id().clone();
     let click_item = item.clone();
-    let title = card.title().clone();
     let click_panel = panel;
     let visual = MediaFrame::new(item.id().clone(), item.source().clone())
         .asset_type(app::AssetType::Video)
@@ -8923,9 +8753,8 @@ fn semantic_generation_video_frame(
                             if let Some(panel) = click_panel.upgrade() {
                                 let node = node.clone();
                                 let item = click_item.clone();
-                                let title = title.clone();
                                 panel.update(cx, |panel, cx| {
-                                    panel.open_playback_preview(&node, item, title, window, cx);
+                                    panel.open_media_preview(&node, item, window, cx);
                                 });
                             }
                         })
@@ -9075,8 +8904,6 @@ fn settle_canvas_thumbnails(
     viewport: Bounds<Pixels>,
     thumbnails: &CanvasThumbnails,
     measured: &CanvasThumbnails,
-    preview_request: Option<ThumbnailRequest>,
-    applied_preview: &RefCell<Option<ThumbnailRequest>>,
     cache: &Entity<ThumbnailCache>,
     extraction: &Entity<ExtractionService>,
     in_motion: bool,
@@ -9084,12 +8911,7 @@ fn settle_canvas_thumbnails(
     cx: &mut App,
 ) {
     let mut current = std::mem::take(&mut *measured.borrow_mut());
-    let preview_changed = match (&*applied_preview.borrow(), &preview_request) {
-        (None, None) => false,
-        (Some(applied), Some(request)) => !request_equals(applied, request),
-        _ => true,
-    };
-    if current.is_empty() && thumbnails.borrow().is_empty() && !preview_changed {
+    if current.is_empty() && thumbnails.borrow().is_empty() {
         return;
     }
     for thumbnail in current.values_mut() {
@@ -9111,7 +8933,7 @@ fn settle_canvas_thumbnails(
                         node == other_node && thumbnail.needs_the_same_decode(other, cache_ref)
                     })
         };
-        !preview_changed && (deferred || unchanged())
+        deferred || unchanged()
     };
     if keep_interest {
         for (node, existing) in thumbnails.borrow_mut().iter_mut() {
@@ -9129,8 +8951,7 @@ fn settle_canvas_thumbnails(
             .filter(move |thumbnail| thumbnail.overscan == overscan)
             .map(|thumbnail| thumbnail.request.clone())
     };
-    let mut requests: Vec<ThumbnailRequest> = preview_request.iter().cloned().collect();
-    requests.extend(requests_for(false));
+    let requests: Vec<ThumbnailRequest> = requests_for(false).collect();
     let prefetch: Vec<ThumbnailRequest> = requests_for(true).collect();
     let video_items: Vec<MediaItem> = requests
         .iter()
@@ -9138,7 +8959,6 @@ fn settle_canvas_thumbnails(
         .map(|request| request.item.clone())
         .collect();
     let active_ids = video_items.iter().map(|item| item.id().clone()).collect();
-    *applied_preview.borrow_mut() = preview_request;
     thumbnails.replace(current);
     let cache = cache.clone();
     let extraction = extraction.clone();
@@ -11269,6 +11089,7 @@ mod tests {
         settle_canvas_thumbnails, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::{AUDIO_MEDIA_ASPECT, CardTier};
+    use crate::design::media::viewer::MediaViewer;
     use crate::design::StatusTone;
     use crate::design::icons::Concept;
     use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -11282,12 +11103,11 @@ mod tests {
         SymbolId, ViewPatch, WorkspacePath,
     };
     use gpui_kit::base::test_support::texts;
-    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Context, TestAppContext, px};
     use project_model::EntityKind;
     use rust_i18n::t;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -12958,7 +12778,6 @@ mod tests {
             )
         };
         let thumbnails = CanvasThumbnails::default();
-        let applied_preview = RefCell::new(None);
         let settle = |window: &mut gpui_kit::VisualTestContext,
                       placed: &[(&'static str, f32)],
                       in_motion: bool| {
@@ -12985,8 +12804,6 @@ mod tests {
                     },
                     &thumbnails,
                     &measured,
-                    None,
-                    &applied_preview,
                     &cache,
                     &extraction,
                     in_motion,
@@ -14413,6 +14230,8 @@ mod tests {
                     .resolve(&theme::ThemePreference::default(), None),
                 cx,
             );
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
         });
         let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
         let panel = cx.update(|cx| {
@@ -14437,9 +14256,9 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.has_active_dialog(cx));
+            assert!(MediaViewer::modal_active(window, cx));
             assert!(!panel.read(cx).focus_handle.is_focused(window));
-            window.click("canvas-image-preview-media-card-cancel", cx);
+            window.click("media-viewer-close", cx);
         });
         window.run_until_parked();
         window
@@ -14449,7 +14268,7 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(!window.has_active_dialog(cx));
+            assert!(!MediaViewer::modal_active(window, cx));
             assert!(
                 panel
                     .read(cx)
@@ -14472,7 +14291,7 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.has_active_dialog(cx));
+            assert!(MediaViewer::modal_active(window, cx));
             assert!(!panel.read(cx).focus_handle.is_focused(window));
             window.press("escape", cx);
         });
@@ -14484,7 +14303,7 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(!window.has_active_dialog(cx));
+            assert!(!MediaViewer::modal_active(window, cx));
             assert!(
                 panel
                     .read(cx)
@@ -15259,6 +15078,8 @@ mod tests {
                     .resolve(&theme::ThemePreference::default(), None),
                 cx,
             );
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
         });
         let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
         let panel = cx.update(|cx| {
@@ -15291,20 +15112,20 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.has_active_dialog(cx));
+            assert!(MediaViewer::modal_active(window, cx));
             assert!(
                 window
-                    .try_find("canvas-image-preview-plain-image-card-cancel")
+                    .try_find("media-viewer-close")
                     .is_some()
             );
         });
         window.update(|window, cx| {
-            window.click("canvas-image-preview-plain-image-card-cancel", cx);
+            window.click("media-viewer-close", cx);
         });
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(!window.has_active_dialog(cx));
+            assert!(!MediaViewer::modal_active(window, cx));
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

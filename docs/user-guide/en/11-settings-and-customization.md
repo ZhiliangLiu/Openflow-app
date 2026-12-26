@@ -10,7 +10,7 @@ The Settings sidebar groups its ten sections under **Application** (General, App
 
 | Section | Purpose |
 | --- | --- |
-| **General** | Language, appearance mode, notifications, restore last project, asset folders and canvas connections |
+| **General** | Language, appearance mode, media preview, notifications, restore last project, asset folders and canvas connections |
 | **Text models** | Language model providers, API keys, model discovery, token limits, and reasoning levels (see [Chapter 10](10-models-connectors-and-plugins.md#text-models)) |
 | **Media models** | Image/video/audio providers, balances, cost reminders, and legacy `.ts` provider cleanup (see [Chapter 10](10-models-connectors-and-plugins.md#media-models)) |
 | **Appearance** | Style, palette, mode, accent color, interface scale, motion preferences, startup animation, and live preview |
@@ -29,12 +29,13 @@ The Settings sidebar groups its ten sections under **Application** (General, App
 
 ![General settings page in Openflow](../assets/screenshots/en/settings-general.png)
 
-Use `Preferences` for language, appearance, notifications, restore last project, and asset folders. The `Canvas` card controls connection animation and highlighting.
+Use `Preferences` for language, appearance, media preview, notifications, restore last project, and asset folders. The `Canvas` card controls connection animation and highlighting.
 
 | Setting | Description |
 | --- | --- |
 | **Language** | Choose **Follow system**, **English**, or **简体中文** for menus and controls. |
 | **Appearance mode** | Quick switch between **System**, **Light**, and **Dark** (synchronized with **Appearance**). |
+| **Media preview** | Choose whether images, video, and audio open in a **Dialog** (default) or in **Full screen**. Switching during a preview does not change this setting. |
 | **Assistant notifications** | Toggle desktop notifications for AI assistant activity and completed long-running tasks. |
 | **Restore last project on launch** | Off by default. Turn it on to reopen the project you last worked on when Openflow starts; when off, Openflow opens on `Home`. |
 | **Expand asset folders** | Automatically expand folder trees when opening the **Asset library**. |

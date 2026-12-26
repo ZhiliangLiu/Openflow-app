@@ -676,11 +676,14 @@ impl ProjectTrashPanel {
             let Some(item) = items.get(index).cloned() else {
                 return;
             };
-            let origin = ViewerOrigin::new(
+            let mut origin = ViewerOrigin::new(
                 item.id().clone(),
                 Bounds::default(),
                 self.focus_handle.clone(),
             );
+            if let Some(presentation) = self.thumbnail_cache.read(cx).best_contained(&item) {
+                origin = origin.thumbnail(presentation);
+            }
             MediaViewer::open(handle, items, index, Some(origin), window, cx)
         } else {
             let title = self.entry_title(&entry, cx);

@@ -58,12 +58,7 @@ use crate::design::media::frame::{
     MediaBadge, MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
 };
 use crate::design::media::generation::GenerationStatus;
-use crate::design::media::playback::{
-    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path, stop_current,
-};
-use crate::design::media::preview::{
-    MediaPreview, open_playback_preview_dialog, preview_dialog_size, preview_display_size,
-};
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 
 use crate::design::toast::Toast;
 use crate::design::{
@@ -857,7 +852,6 @@ pub struct SemanticInspector {
     incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
-    media_preview_request: Option<ThumbnailRequest>,
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
     last_saved_description: String,
@@ -1294,7 +1288,6 @@ impl SemanticInspector {
             incompatible_params: BTreeSet::new(),
             thumbnails,
             extraction,
-            media_preview_request: None,
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
             last_saved_description: String::new(),
@@ -2246,7 +2239,6 @@ impl SemanticInspector {
     }
 
     fn reset_thumbnails(&mut self, cx: &mut Context<Self>) {
-        self.media_preview_request = None;
         self.thumbnails.update(cx, |cache, cx| cache.clear(cx));
     }
 
@@ -10647,7 +10639,6 @@ impl Render for SemanticInspector {
         let media_interests = media
             .iter()
             .filter_map(|media| self.media_request(media, window))
-            .chain(self.media_preview_request.iter().cloned())
             .chain(generation_interests)
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnails.clone();
@@ -16098,52 +16089,6 @@ impl SemanticInspector {
             .into_any_element()
     }
 
-    fn open_generation_output_playback(
-        &mut self,
-        item: MediaItem,
-        dialog_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let source = item.source().clone();
-        let title = item.label().clone();
-        let asset_type = item.asset_type();
-        cx.spawn_in(window, async move |_this, cx| {
-            let Some(path) = resolve_source_path(Some(&handle), &source).await else {
-                if let Err(error) = cx.update(|window, cx| {
-                    Toast::error(t!("canvas.semantic.preview_unavailable").into_owned())
-                        .push(window, cx);
-                }) {
-                    logging::debug!(reason = %error, "inspector playback preview dropped");
-                }
-                return;
-            };
-            let result = cx.update(|window, cx| {
-                let kind = match asset_type {
-                    app::AssetType::Video => PlaybackKind::Video,
-                    app::AssetType::Audio => PlaybackKind::Audio,
-                    _ => return,
-                };
-                let source = PlaybackSource::new(path)
-                    .label(title.clone())
-                    .origin(PlaybackOrigin::Viewer);
-                open_playback_preview_dialog(
-                    dialog_id.clone(),
-                    title.clone(),
-                    kind,
-                    source,
-                    window,
-                    cx,
-                );
-            });
-            if let Err(error) = result {
-                logging::debug!(reason = %error, "inspector playback preview dropped");
-            }
-        })
-        .detach();
-    }
-
     fn generation_output_block(
         &self,
         row: &app::SymbolRow,
@@ -16166,38 +16111,6 @@ impl SemanticInspector {
             .filter(|aspect| aspect.is_finite() && *aspect > 0.)
             .map(|aspect| aspect.clamp(0.5, 2.0))
             .unwrap_or(OUTPUT_THUMBNAIL_ASPECT);
-        let image_preview = if output.asset_type == app::AssetType::Image {
-            request.as_ref().map(|request| {
-                let metadata = presentation
-                    .as_ref()
-                    .and_then(ThumbnailPresentation::image_metadata);
-                let natural = metadata.and_then(ImageMetadata::oriented_size);
-                let display = natural
-                    .map(|natural| preview_display_size(natural, window.viewport_size(), &theme))
-                    .unwrap_or(gpui_kit::Size {
-                        width: px(640.),
-                        height: px(360.),
-                    });
-                let mut preview_request = request.clone();
-                preview_request.frame = display;
-                preview_request.fit = MediaFit::Contain;
-                preview_request.tier = DecodeTier::Viewer;
-                MediaPreviewOpen {
-                    id: SharedString::from(format!(
-                        "semantic-output-{}",
-                        row.root().as_str()
-                    )),
-                    name: output.item.label().clone(),
-                    request: preview_request,
-                    display,
-                    dimensions: metadata
-                        .map(ImageMetadata::dimensions)
-                        .unwrap_or((0, 0)),
-                }
-            })
-        } else {
-            None
-        };
         let visual = match output.asset_type {
             app::AssetType::Audio => h_flex()
                 .w_full()
@@ -16292,8 +16205,7 @@ impl SemanticInspector {
         };
         let click_panel = cx.weak_entity();
         let click_item = output.item.clone();
-        let click_dialog = format!("semantic-output-preview-{}", row.root().as_str());
-        let click_output = output.clone();
+        let click_presentation = presentation.clone();
         let card = Surface::new()
             .variant(SurfaceVariant::Card)
             .padding(theme.style.space.control_gap)
@@ -16306,26 +16218,14 @@ impl SemanticInspector {
                 let Some(panel) = click_panel.upgrade() else {
                     return;
                 };
-                match click_output.asset_type {
-                    app::AssetType::Image => {
-                        if let Some(preview) = image_preview.clone() {
-                            panel.update(cx, |inspector, cx| {
-                                inspector.open_media_preview(preview, window, cx);
-                            });
-                        }
-                    }
-                    app::AssetType::Video | app::AssetType::Audio => {
-                        panel.update(cx, |inspector, cx| {
-                            inspector.open_generation_output_playback(
-                                click_item.clone(),
-                                click_dialog.clone(),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    _ => {}
-                }
+                panel.update(cx, |inspector, cx| {
+                    inspector.open_media_preview(
+                        click_item.clone(),
+                        click_presentation.clone(),
+                        window,
+                        cx,
+                    );
+                });
             })
             .child(visual);
         let reveal_path = output.path.clone();
@@ -18814,22 +18714,10 @@ impl SemanticInspector {
             .map(|presentation| presentation.state() == &MediaState::Missing)
             .unwrap_or(false);
         let selected = selected_media.contains(&media.id);
-        let preview = presentation.as_ref().and_then(|presentation| {
-            let metadata = presentation.image_metadata()?;
-            let natural = metadata.oriented_size()?;
-            let display = preview_display_size(natural, window.viewport_size(), &theme);
-            let mut request = request.as_ref()?.clone();
-            request.frame = display;
-            request.fit = MediaFit::Contain;
-            request.tier = DecodeTier::Viewer;
-            Some(MediaPreviewOpen {
-                id: SharedString::from(media.id.clone()),
-                name: SharedString::from(media.name.clone()),
-                request,
-                display,
-                dimensions: metadata.dimensions(),
-            })
-        });
+        let preview = request
+            .as_ref()
+            .filter(|_| !missing)
+            .map(|request| (request.item.clone(), presentation.clone()));
         let media_id = media.id.clone();
         let panel = cx.entity();
         let menu_panel = panel.downgrade();
@@ -19205,8 +19093,8 @@ impl SemanticInspector {
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let extend = event.modifiers().secondary(cx) || event.modifiers().shift;
-                if !extend && let Some(preview) = preview.clone() {
-                    this.open_media_preview(preview, window, cx);
+                if !extend && let Some((item, presentation)) = preview.clone() {
+                    this.open_media_preview(item, presentation, window, cx);
                 } else {
                     this.select_media(&card_id, extend, cx);
                 }
@@ -19239,68 +19127,25 @@ impl SemanticInspector {
 
     fn open_media_preview(
         &mut self,
-        preview: MediaPreviewOpen,
+        item: MediaItem,
+        presentation: Option<ThumbnailPresentation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        stop_current(cx);
-        let theme = cx.global::<AppTheme>().clone();
-        let MediaPreviewOpen {
-            id,
-            name,
-            request,
-            display,
-            dimensions,
-        } = preview;
-        let title = if dimensions.0 > 0 && dimensions.1 > 0 {
-            SharedString::from(format!(
-                "{} · {}",
-                name,
-                crate::format::dimensions(dimensions.0, dimensions.1)
-            ))
-        } else {
-            name.clone()
-        };
-        let dialog_size = preview_dialog_size(display, window.viewport_size(), &theme);
-        let max_height = dialog_size.height;
-        let thumbnails = self.thumbnails.clone();
-        let preview_view = cx.new(|cx| MediaPreview::new(thumbnails, request.clone(), display, cx));
-        let panel = cx.weak_entity();
-        self.media_preview_request = Some(request);
-        let dialog_id = SharedString::from(format!("semantic-media-preview-{id}"));
-        window.open_app_dialog(cx, move |_, _| {
-            AppDialog::new(dialog_id.clone())
-                .title(title.clone())
-                .width(dialog_size.width)
-                .max_h(max_height)
-                .actions(
-                    DialogActions::new()
-                        .cancel(SharedString::from(t!("shell.action.close").into_owned())),
-                )
-                .child(preview_view.clone())
-                .on_cancel({
-                    let panel = panel.clone();
-                    move |_, _, cx| {
-                        if let Some(panel) = panel.upgrade() {
-                            panel.update(cx, |inspector, cx| {
-                                inspector.media_preview_request = None;
-                                cx.notify();
-                            });
-                        }
-                    }
-                })
+        let origin = window.focused(cx).zip(presentation).map(|(focus, presentation)| {
+            ViewerOrigin::new(item.id().clone(), Bounds::default(), focus).thumbnail(presentation)
         });
-        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        match MediaViewer::open(handle, vec![item], 0, origin, window, cx) {
+            ViewerOpenResult::Opened
+            | ViewerOpenResult::Empty
+            | ViewerOpenResult::OverlayActive => {}
+            ViewerOpenResult::HostUnavailable => {
+                Toast::error(t!("canvas.semantic.preview_unavailable").into_owned())
+                    .push(window, cx);
+            }
+        }
     }
-}
-
-#[derive(Clone)]
-struct MediaPreviewOpen {
-    id: SharedString,
-    name: SharedString,
-    request: ThumbnailRequest,
-    display: gpui_kit::Size<Pixels>,
-    dimensions: (u32, u32),
 }
 
 struct MediaDrag {

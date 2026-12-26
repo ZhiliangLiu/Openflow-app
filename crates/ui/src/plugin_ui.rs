@@ -22,6 +22,7 @@ use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
 };
 use crate::design::icons::{Concept, concept};
+use crate::design::media::viewer::MediaViewer;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, Field, FieldRow, IconButton, InlineAlert,
@@ -1218,7 +1219,7 @@ pub fn show_plugin_contribution_confirmation(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if window.has_active_dialog(cx) {
+    if MediaViewer::modal_active(window, cx) {
         return;
     }
     let answered = Rc::new(Cell::new(false));
@@ -1341,7 +1342,7 @@ pub fn show_plugin_policy_confirmation(
     plugin_name: String,
     changes: Vec<app::PluginPolicyConfirmChange>,
 ) {
-    if window.has_active_dialog(cx) {
+    if MediaViewer::modal_active(window, cx) {
         return;
     }
     let answered = Arc::new(AtomicBool::new(false));

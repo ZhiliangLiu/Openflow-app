@@ -124,6 +124,7 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Indeterminate / minus | `Minus` | — |
 | Attachment | `Paperclip` | — |
 | Preview | `Eye` | — |
+| Full screen / restore dialog | `Maximize` / `Minimize` | — |
 | Share | `Share2` | — |
 | Show in Finder | `FolderOpen` | — |
 | Terminal, developer | `SquareTerminal` | — |

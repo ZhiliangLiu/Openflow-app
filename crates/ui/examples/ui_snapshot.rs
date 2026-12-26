@@ -30,7 +30,7 @@ use node_graph::Viewport as CanvasViewport;
 use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
-use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
+use ui::bench_fixtures::{generated_png, snapshot_media_items, snapshot_video_bytes, snapshot_wav};
 use ui::canvas::nodes::semantic::SemanticInspectorTarget;
 use ui::design::gallery::{GalleryPage, GalleryView};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
@@ -2298,6 +2298,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::ProjectsDelete
         | SnapshotOverlay::LegacyMigration
         | SnapshotOverlay::LegacyMigrationResult
+        | SnapshotOverlay::MediaPreview
         | SnapshotOverlay::MediaViewer
         | SnapshotOverlay::MediaViewerCompare
         | SnapshotOverlay::TaskCenter
@@ -4529,7 +4530,9 @@ fn capture_overlay(
     }
     if matches!(
         overlay,
-        SnapshotOverlay::MediaViewer | SnapshotOverlay::MediaViewerCompare
+        SnapshotOverlay::MediaPreview
+        | SnapshotOverlay::MediaViewer
+        | SnapshotOverlay::MediaViewerCompare
     ) {
         if let Err(error) =
             capture_media_overlay(window_handle, shell, harness, options, mode, overlay, cx)
@@ -5571,7 +5574,21 @@ fn capture_media_overlay(
     let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
     let handle = harness.handle();
     let media_directory = harness.data_directory().join("assets");
-    let items = snapshot_playback_items(&media_directory);
+    let (items, index) = if overlay == SnapshotOverlay::MediaPreview {
+        let items = (1..=3)
+            .map(|index| {
+                MediaItem::new(
+                    format!("snapshot-preview-{index}"),
+                    format!("frame-{index:02}.png"),
+                    AssetType::Image,
+                    MediaSource::Encoded(generated_png(index, 2560, 1440)),
+                )
+            })
+            .collect();
+        (items, 0)
+    } else {
+        (snapshot_playback_items(&media_directory), 1)
+    };
     let comparing = overlay == SnapshotOverlay::MediaViewerCompare;
     let pair = if comparing {
         Some(compare_media_items()?)
@@ -5589,7 +5606,7 @@ fn capture_media_overlay(
             Some((before, after)) => {
                 MediaViewer::open_compare(handle.clone(), before, after, None, window, cx)
             }
-            None => MediaViewer::open(handle.clone(), items, 1, None, window, cx),
+            None => MediaViewer::open(handle.clone(), items, index, None, window, cx),
         })
         .map_err(|error| format!("window unavailable for {}: {error}", overlay.slug()))?;
     match opened {
@@ -5607,6 +5624,21 @@ fn capture_media_overlay(
     let capture = (|| {
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        if overlay == SnapshotOverlay::MediaPreview {
+            return save_capture(window_handle, &output_path, overlay.slug(), cx);
+        }
+        cx.update_window(window_handle, |_, window, cx| {
+            if window.try_find("media-viewer-expand").is_some() {
+                window.click("media-viewer-expand", cx);
+            }
+        })
+        .map_err(|error| {
+            format!("window unavailable for {} full screen: {error}", overlay.slug())
+        })?;
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         cx.update_window(window_handle, |_, window, cx| {
             if comparing && window.try_find("media-viewer-mode-slider").is_some() {
                 window.click("media-viewer-mode-slider", cx);

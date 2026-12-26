@@ -251,6 +251,21 @@ media.viewer.last:
 media.viewer.info:
   en: 'File info'
   zh-CN: '文件信息'
+media.viewer.enter_fullscreen:
+  en: 'Full screen'
+  zh-CN: '全屏查看'
+media.viewer.exit_fullscreen:
+  en: 'Back to dialog'
+  zh-CN: '恢复对话框'
+media.viewer.zoom_in:
+  en: 'Zoom in'
+  zh-CN: '放大'
+media.viewer.zoom_out:
+  en: 'Zoom out'
+  zh-CN: '缩小'
+media.viewer.zoom_fit:
+  en: 'Fit to screen'
+  zh-CN: '适应屏幕'
 media.viewer.compare:
   en: 'Compare images'
   zh-CN: '对比图片'

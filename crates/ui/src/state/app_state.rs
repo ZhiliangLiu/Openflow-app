@@ -8,9 +8,10 @@ use app::{
     PendingApproval, PendingQuestion, ProjectSummary, SemanticSnapshot, TaskSnapshot, UpdateStatus,
     WorkspacePath,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, SharedString};
 use theme::MotionTokens;
+
+use crate::design::media::viewer::MediaViewer;
 
 #[derive(Clone, Debug)]
 pub enum PluginAvailability {
@@ -1061,7 +1062,7 @@ impl AppState {
             let plugin_name = SharedString::from(next.plugin_name.clone());
             let kinds = next.kinds.clone();
             let blocked = window_handle.update(cx, |_, window, cx| {
-                if window.has_active_dialog(cx) {
+                if MediaViewer::modal_active(window, cx) {
                     return true;
                 }
                 crate::plugin_ui::show_plugin_contribution_confirmation(
@@ -1092,7 +1093,7 @@ impl AppState {
                                     };
                                     let ready = cx
                                         .update_window(window_handle, |_, window, cx| {
-                                            !window.has_active_dialog(cx)
+                                            !MediaViewer::modal_active(window, cx)
                                         })
                                         .unwrap_or(true);
                                     if !ready {
@@ -1163,7 +1164,7 @@ impl AppState {
             let show_handle = handle.clone();
             let show_confirmation_id = confirmation_id.clone();
             let shown = window_handle.update(cx, move |_, window, cx| {
-                if window.has_active_dialog(cx) {
+                if MediaViewer::modal_active(window, cx) {
                     return false;
                 }
                 crate::plugin_ui::show_plugin_policy_confirmation(
@@ -1224,7 +1225,7 @@ impl AppState {
                     break;
                 };
                 let ready = cx
-                    .update_window(window_handle, |_, window, cx| !window.has_active_dialog(cx))
+                    .update_window(window_handle, |_, window, cx| !MediaViewer::modal_active(window, cx))
                     .unwrap_or(true);
                 if !ready {
                     continue;

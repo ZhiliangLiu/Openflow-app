@@ -154,7 +154,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ### G Full-Screen Media Viewer
 
 ```
-│ Top bar 48: file name · 3 / 24              [compare] [info] [show in Finder] [close]  │
+│ Top bar 48: name · 3 / 24 · [−] 100% [+] [fit]  [compare] [info] [Finder] [restore] [×] │
 │                                                                                        │
 │                     Media (Contain, centered, neutral background)                      │
 │  ‹                                                                                  ›  │
@@ -162,6 +162,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 │ Filmstrip 72 (Wide and above, hidden under Short)                  Info column 300 (I) │
 ```
 
+- This is the full-screen presentation; the dialog presentation is a panel over the current page ([Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer)).
 - Covers the entire window content area (above the global sidebar), with a neutral media background ([Media Presentation · Background and Color](MEDIA.md#background-transparency-and-color)).
 - The top bar and filmstrip fade out after the pointer is still for 2 s (`motion.normal`) and fade in when the pointer moves or a keyboard action occurs; under reduced motion they show and hide immediately.
 - Interaction details are in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer).

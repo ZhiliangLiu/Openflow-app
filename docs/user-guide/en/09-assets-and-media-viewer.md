@@ -47,11 +47,22 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 
 ## Media Viewer
 
-Double-click any asset thumbnail or click **Preview…** to open the full-window **Media viewer**. The viewer displays an item counter (`{index} / {total}`), a bottom filmstrip in sufficiently large windows outside comparison mode, zoom/pan controls, backdrop switching, and a collapsible **File info** inspector. On the canvas, double-clicking a media card opens the compact preview dialog described in [Canvas and Generation](04-canvas-and-generation.md).
+Every preview in Openflow opens in the same **Media viewer**: assets in the library, canvas cards, candidate takes, the `Inspector`, Assistant messages, background tasks, the file tree, and the trash.
+
+The viewer has two presentations of the same preview, and switching keeps the current item and its playback position:
+
+- **Dialog**: opens by default. The media fits inside a window over the current page. Use the arrows to move between items, and click outside the dialog or press `Esc` to close it.
+- **Full screen**: click `Full screen` or press `F`. It adds zoom and pan, the filmstrip in sufficiently large windows, backdrop switching, comparison, and the collapsible **File info** inspector. Click `Back to dialog`, press `F`, or press `Esc` to return to the dialog.
+
+To open previews directly in full screen, set **Media preview** in **Settings > General**. `Esc` then closes the viewer, unless you have switched to the dialog during that preview.
+
+![Media viewer in its dialog presentation](../assets/screenshots/en/media-preview.png)
 
 ![Video playback controls and the Details panel](../assets/screenshots/en/media-viewer.png)
 
 On supported platforms, play or seek in the bar over the video. Open `File info` to see `Details` on the right. For image comparisons, use the viewer’s comparison controls.
+
+In full screen, use `Zoom in`, `Zoom out`, and `Fit to screen` in the top bar, pinch, or hold `Cmd`/`Ctrl` and scroll. Double-click toggles between Fit and 100%. The image is drawn again at the new size shortly after you stop zooming.
 
 Zoom and pan work on both single images and comparisons. In **Compare** mode the two images share one zoom and pan transform, and the top bar shows the shared zoom percentage with the `Zoom & pan linked` status.
 
@@ -59,16 +70,17 @@ Zoom and pan work on both single images and comparisons. In **Compare** mode the
 
 | Key | Action |
 | --- | --- |
-| `Esc` | Cancel active drag, exit comparison mode (if opened from viewer), or close the viewer |
+| `Esc` | Cancel active drag, exit comparison mode (if opened from viewer), return from full screen to the dialog, or close the viewer |
+| `F` | Switch between the dialog and full screen |
 | `←` / `→` | Navigate to **Previous item** or **Next item** |
-| `+` / `=` | Zoom in |
-| `-` | Zoom out |
-| `0` | Reset zoom to fit viewport |
-| `1` | Zoom to 100% native pixel size (images) |
-| `I` | Toggle the **File info** metadata drawer |
-| `C` | Toggle **Compare images** mode |
+| `+` / `=` | Zoom in (full screen) |
+| `-` | Zoom out (full screen) |
+| `0` | Reset zoom to fit viewport (full screen) |
+| `1` | Zoom to 100% native pixel size (images, full screen) |
+| `I` | Toggle the **File info** metadata drawer (full screen) |
+| `C` | Toggle **Compare images** mode (full screen) |
 
-Drag inside a zoomed image to pan; the pointer shows a grab cursor when panning is available. Viewer chrome auto-hides during uninterrupted viewing and reappears on pointer movement or key press; the previous and next navigation arrows stay visible while focused, and at the first or last item they are disabled with the `This is the first item` / `This is the last item` labels. In comparison mode, `+` / `=`, `-`, `0`, `1`, double-click, `Cmd`/`Ctrl` + scroll, and drag also act on both images together.
+Drag inside a zoomed image to pan; the pointer shows a grab cursor when panning is available. In full screen, viewer chrome auto-hides during uninterrupted viewing and reappears on pointer movement or key press; the previous and next navigation arrows stay visible while focused, and at the first or last item they are disabled with the `This is the first item` / `This is the last item` labels. In comparison mode, `+` / `=`, `-`, `0`, `1`, double-click, `Cmd`/`Ctrl` + scroll, and drag also act on both images together.
 
 ### Backdrop Switcher
 
@@ -114,7 +126,7 @@ Click **Exit comparison** or press `Esc` to return to single-item viewing.
 
 ## Native Video and Audio Playback
 
-Openflow embeds a native **VideoPlayer** and **AudioPlayer** across the Asset library, Media viewer, canvas preview dialogs, and Inspector, backed by a persistent **MiniPlayer** when you navigate away while media is playing. Closing a preview dialog (with its Close button, `Escape`, or the backdrop), closing the Media viewer, or switching or closing the project stops playback and releases the player session.
+Openflow embeds a native **VideoPlayer** and **AudioPlayer** across the Asset library, Media viewer, and Inspector, backed by a persistent **MiniPlayer** when you navigate away while media is playing. Closing the Media viewer, or switching or closing the project stops playback and releases the player session.
 
 ### VideoPlayer and AudioPlayer Controls
 

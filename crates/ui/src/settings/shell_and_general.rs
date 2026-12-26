@@ -32,7 +32,7 @@ use crate::shell::root::{
     Navigate, NavigateBack, Route, SettingsSection, reduce_motion_value, stored_reduce_motion,
 };
 use crate::snapshot::SnapshotOverlay;
-use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, MediaPreviewMode, UiPreferences};
 
 const MAX_PERSONALIZATION_CHARACTERS: usize = 20_000;
 
@@ -82,7 +82,7 @@ const REDUCE_MOTION_CHOICES: [(ReduceMotionPreference, &str); 3] = [
 const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
 const REPOSITORY_URL: &str = "https://github.com/OpenflowAI/Openflow";
 
-const GENERAL_PREFERENCES_ROWS: [(&str, &str); 5] = [
+const GENERAL_PREFERENCES_ROWS: [(&str, &str); 6] = [
     (
         "settings.general.language",
         "settings.general.language_description",
@@ -90,6 +90,10 @@ const GENERAL_PREFERENCES_ROWS: [(&str, &str); 5] = [
     (
         "settings.appearance.mode",
         "settings.general.appearance_description",
+    ),
+    (
+        "settings.general.media_preview",
+        "settings.general.media_preview_description",
     ),
     (
         "settings.general.notifications",
@@ -1135,6 +1139,7 @@ impl SettingsShell {
             | SnapshotOverlay::ProjectsDelete
             | SnapshotOverlay::LegacyMigration
             | SnapshotOverlay::LegacyMigrationResult
+            | SnapshotOverlay::MediaPreview
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter
@@ -1716,12 +1721,35 @@ impl SettingsShell {
                 });
                 cx.notify();
             }));
+        let media_preview = SegmentedControl::new(
+            "general-media-preview",
+            self.prefs.read(cx).media_preview_mode(),
+        )
+        .item(
+            SegmentedItem::text(
+                MediaPreviewMode::Dialog,
+                t!("settings.general.media_preview_dialog"),
+            )
+            .id("general-media-preview-dialog"),
+        )
+        .item(
+            SegmentedItem::text(
+                MediaPreviewMode::Fullscreen,
+                t!("settings.general.media_preview_fullscreen"),
+            )
+            .id("general-media-preview-fullscreen"),
+        )
+        .on_change(cx.listener(|this, mode: &MediaPreviewMode, _, cx| {
+            this.prefs
+                .update(cx, |prefs, cx| prefs.set_media_preview_mode(*mode, cx));
+            cx.notify();
+        }));
         let notifications_enabled = self.prefs.read(cx).notifications_enabled();
         let notifications = on_switch_change(
             SwitchField::new("general-notifications", notifications_enabled)
                 .label(t!("settings.general.notifications"))
                 .description(t!("settings.general.notifications_description"))
-                .divider(row_divider(2, GENERAL_PREFERENCES_ROWS.len())),
+                .divider(row_divider(3, GENERAL_PREFERENCES_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1735,7 +1763,7 @@ impl SettingsShell {
             SwitchField::new("general-restore-last-project", restore_last_project_enabled)
                 .label(t!("settings.general.restore_last_project"))
                 .description(t!("settings.general.restore_last_project_description"))
-                .divider(row_divider(3, GENERAL_PREFERENCES_ROWS.len())),
+                .divider(row_divider(4, GENERAL_PREFERENCES_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1749,7 +1777,7 @@ impl SettingsShell {
             SwitchField::new("general-assets-expanded", asset_folders_expanded)
                 .label(t!("settings.general.asset_folders"))
                 .description(t!("settings.general.asset_folders_description"))
-                .divider(row_divider(4, GENERAL_PREFERENCES_ROWS.len())),
+                .divider(row_divider(5, GENERAL_PREFERENCES_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1843,6 +1871,7 @@ impl SettingsShell {
             [
                 GeneralCardControl::Setting(language.into_any_element()),
                 GeneralCardControl::Setting(appearance_control.into_any_element()),
+                GeneralCardControl::Setting(media_preview.into_any_element()),
                 GeneralCardControl::Switch(notifications.into_any_element()),
                 GeneralCardControl::Switch(restore_last_project.into_any_element()),
                 GeneralCardControl::Switch(asset_folders.into_any_element()),
@@ -3370,16 +3399,20 @@ mod tests {
             error: app::AppError::new(app::ErrorCode::from_static("app.unavailable")),
         };
         assert!(update_row_description(&failed).is_none());
-        assert!(update_row_description(&UpdateStatus::Idle {
-            channel: "stable".to_owned(),
-            checked_at_ms: None,
-        })
-        .is_some());
-        assert!(update_row_description(&UpdateStatus::Unavailable {
-            channel: "stable".to_owned(),
-            reason: "update.unavailable".to_owned(),
-        })
-        .is_some());
+        assert!(
+            update_row_description(&UpdateStatus::Idle {
+                channel: "stable".to_owned(),
+                checked_at_ms: None,
+            })
+            .is_some()
+        );
+        assert!(
+            update_row_description(&UpdateStatus::Unavailable {
+                channel: "stable".to_owned(),
+                reason: "update.unavailable".to_owned(),
+            })
+            .is_some()
+        );
     }
 
     #[test]
@@ -3511,8 +3544,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn canvas_perf_switch_persists_and_applies_live(cx: &mut TestAppContext) {
-        let _locale_guard =
-            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         crate::canvas::perf::set_detailed(false);
         let (runtime, harness) = start_app();
         let handle = harness.handle();
@@ -3797,9 +3829,7 @@ mod tests {
             window.press("up", cx);
             window.render_frame(cx);
             assert_eq!(
-                window
-                    .find("settings-nav-settings.section.about")
-                    .focused(),
+                window.find("settings-nav-settings.section.about").focused(),
                 Some(true)
             );
         });
@@ -4308,9 +4338,7 @@ mod tests {
         });
         window.update(|window, cx| {
             let edge_color_hex = shell.read(cx).edge_color_hex.clone();
-            edge_color_hex.update(cx, |input, cx| {
-                input.replace_all("#ff8800", window, cx)
-            });
+            edge_color_hex.update(cx, |input, cx| input.replace_all("#ff8800", window, cx));
         });
         wait_for_setting(
             &runtime,

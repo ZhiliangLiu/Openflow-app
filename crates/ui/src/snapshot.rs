@@ -124,6 +124,7 @@ pub enum SnapshotOverlay {
     ProjectsDelete,
     LegacyMigration,
     LegacyMigrationResult,
+    MediaPreview,
     MediaViewer,
     MediaViewerCompare,
     TaskCenter,
@@ -138,7 +139,7 @@ pub enum SnapshotOverlay {
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 34] = [
+    pub const ALL: [SnapshotOverlay; 35] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -162,6 +163,7 @@ impl SnapshotOverlay {
         SnapshotOverlay::ProjectsDelete,
         SnapshotOverlay::LegacyMigration,
         SnapshotOverlay::LegacyMigrationResult,
+        SnapshotOverlay::MediaPreview,
         SnapshotOverlay::MediaViewer,
         SnapshotOverlay::MediaViewerCompare,
         SnapshotOverlay::TaskCenter,
@@ -200,6 +202,7 @@ impl SnapshotOverlay {
             SnapshotOverlay::ProjectsDelete => "projects-delete",
             SnapshotOverlay::LegacyMigration => "legacy-migration",
             SnapshotOverlay::LegacyMigrationResult => "legacy-migration-result",
+            SnapshotOverlay::MediaPreview => "media-preview",
             SnapshotOverlay::MediaViewer => "media-viewer",
             SnapshotOverlay::MediaViewerCompare => "media-viewer-compare",
             SnapshotOverlay::TaskCenter => "task-center",
@@ -254,6 +257,7 @@ impl SnapshotOverlay {
             | SnapshotOverlay::WorkspaceFilesDeleteConfirm
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
+            | SnapshotOverlay::MediaPreview
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter

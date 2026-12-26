@@ -11,6 +11,29 @@ use theme::{AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference
 
 use crate::i18n::LocalePreference;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaPreviewMode {
+    #[default]
+    Dialog,
+    Fullscreen,
+}
+
+impl MediaPreviewMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Dialog => "dialog",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+
+    fn parse(value: Option<&Value>) -> Self {
+        match value.and_then(Value::as_str) {
+            Some("fullscreen") => Self::Fullscreen,
+            _ => Self::Dialog,
+        }
+    }
+}
+
 const PREFERENCES_FLUSH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 const AGENT_THINKING_LEVEL_CAPACITY: usize = 64;
 
@@ -159,6 +182,7 @@ pub struct UiPreferences {
     startup_animation: bool,
     media_muted: bool,
     media_volume: f32,
+    media_preview_mode: MediaPreviewMode,
     notifications_enabled: bool,
     restore_last_project: bool,
     asset_folders_expanded: bool,
@@ -220,6 +244,7 @@ impl UiPreferences {
             startup_animation: true,
             media_muted: true,
             media_volume: 1.,
+            media_preview_mode: MediaPreviewMode::default(),
             notifications_enabled: true,
             restore_last_project: false,
             asset_folders_expanded: false,
@@ -379,6 +404,8 @@ impl UiPreferences {
             .unwrap_or(true);
         self.media_muted = parse_media_muted(ui.and_then(|value| value.get("mediaMuted")));
         self.media_volume = parse_media_volume(ui.and_then(|value| value.get("mediaVolume")));
+        self.media_preview_mode =
+            MediaPreviewMode::parse(ui.and_then(|value| value.get("mediaPreviewMode")));
         self.notifications_enabled = general
             .and_then(|value| value.get("agentNotificationsEnabled"))
             .and_then(Value::as_bool)
@@ -685,12 +712,7 @@ impl UiPreferences {
         self.media_volume
     }
 
-    pub fn set_media_audio(
-        &mut self,
-        muted: bool,
-        volume: f32,
-        cx: &mut gpui_kit::Context<Self>,
-    ) {
+    pub fn set_media_audio(&mut self, muted: bool, volume: f32, cx: &mut gpui_kit::Context<Self>) {
         self.media_muted = muted;
         if volume.is_finite() {
             self.media_volume = volume.clamp(0., 1.);
@@ -713,6 +735,28 @@ impl UiPreferences {
             serde_json::json!(self.media_volume),
             cx,
         );
+    }
+
+    pub fn media_preview_mode(&self) -> MediaPreviewMode {
+        self.media_preview_mode
+    }
+
+    pub fn set_media_preview_mode(
+        &mut self,
+        mode: MediaPreviewMode,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.media_preview_mode = mode;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "mediaPreviewMode".to_owned(),
+            ],
+            Value::String(mode.as_str().to_owned()),
+            cx,
+        );
+        cx.notify();
     }
 
     pub fn notifications_enabled(&self) -> bool {
@@ -1289,8 +1333,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, UiPreferences, agent_model_key,
-        format_hex, parse_agent_approval_policy, parse_agent_model_preference,
+        AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, MediaPreviewMode, UiPreferences,
+        agent_model_key, format_hex, parse_agent_approval_policy, parse_agent_model_preference,
         parse_agent_thinking_levels, parse_hex, parse_media_muted, parse_media_volume,
         stored_canvas_perf_detailed, trim_agent_thinking_levels,
     };
@@ -1389,6 +1433,18 @@ mod tests {
     }
 
     #[test]
+    fn media_preview_mode_defaults_to_the_dialog_and_round_trips() {
+        assert_eq!(MediaPreviewMode::parse(None), MediaPreviewMode::Dialog);
+        assert_eq!(
+            MediaPreviewMode::parse(Some(&json!("window"))),
+            MediaPreviewMode::Dialog
+        );
+        for mode in [MediaPreviewMode::Dialog, MediaPreviewMode::Fullscreen] {
+            assert_eq!(MediaPreviewMode::parse(Some(&json!(mode.as_str()))), mode);
+        }
+    }
+
+    #[test]
     fn media_audio_preferences_default_and_clamp() {
         assert!(parse_media_muted(None));
         assert!(parse_media_muted(Some(&json!("yes"))));
@@ -1422,30 +1478,44 @@ mod tests {
         cx.update(|cx| {
             assert!(defaults.read(cx).media_muted());
             assert_eq!(defaults.read(cx).media_volume(), 1.);
+            assert_eq!(
+                defaults.read(cx).media_preview_mode(),
+                MediaPreviewMode::Dialog
+            );
         });
         drop(defaults);
         let current = runtime.block_on(handle.settings()).expect("settings");
         let updated = runtime
-            .block_on(handle.update_settings(
-                current.revision().clone(),
-                SettingsPatch::default()
-                    .with_path(
-                        vec![
-                            "settings".to_owned(),
-                            "ui".to_owned(),
-                            "mediaMuted".to_owned(),
-                        ],
-                        json!(false),
-                    )
-                    .with_path(
-                        vec![
-                            "settings".to_owned(),
-                            "ui".to_owned(),
-                            "mediaVolume".to_owned(),
-                        ],
-                        json!(0.25),
-                    ),
-            ))
+            .block_on(
+                handle.update_settings(
+                    current.revision().clone(),
+                    SettingsPatch::default()
+                        .with_path(
+                            vec![
+                                "settings".to_owned(),
+                                "ui".to_owned(),
+                                "mediaMuted".to_owned(),
+                            ],
+                            json!(false),
+                        )
+                        .with_path(
+                            vec![
+                                "settings".to_owned(),
+                                "ui".to_owned(),
+                                "mediaVolume".to_owned(),
+                            ],
+                            json!(0.25),
+                        )
+                        .with_path(
+                            vec![
+                                "settings".to_owned(),
+                                "ui".to_owned(),
+                                "mediaPreviewMode".to_owned(),
+                            ],
+                            json!("fullscreen"),
+                        ),
+                ),
+            )
             .expect("persist media preferences");
         let prefs =
             cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(updated), cx)));
@@ -1453,6 +1523,7 @@ mod tests {
             prefs.update(cx, |prefs, cx| {
                 assert!(!prefs.media_muted());
                 assert_eq!(prefs.media_volume(), 0.25);
+                assert_eq!(prefs.media_preview_mode(), MediaPreviewMode::Fullscreen);
                 prefs.set_media_audio(true, 2.5, cx);
                 assert!(prefs.media_muted());
                 assert_eq!(prefs.media_volume(), 1.);

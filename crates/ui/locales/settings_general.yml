@@ -302,6 +302,18 @@ settings.general.notifications_description:
 settings.general.asset_folders_description:
   en: 'Expand folders when opening the asset library.'
   zh-CN: '打开素材库时默认展开文件夹。'
+settings.general.media_preview:
+  en: 'Media preview'
+  zh-CN: '媒体预览方式'
+settings.general.media_preview_description:
+  en: 'Choose how images, video and audio open. You can switch at any time while previewing.'
+  zh-CN: '选择打开图片、视频和音频时的显示方式，预览过程中可随时切换。'
+settings.general.media_preview_dialog:
+  en: 'Dialog'
+  zh-CN: '对话框'
+settings.general.media_preview_fullscreen:
+  en: 'Full screen'
+  zh-CN: '全屏'
 settings.general.edge_animation_description:
   en: 'Animate active connections on the canvas.'
   zh-CN: '为画布上活动的连线播放动画。'

@@ -9,7 +9,6 @@ pub mod generation;
 pub mod grid;
 pub mod info;
 pub mod playback;
-pub(crate) mod preview;
 pub mod video;
 pub mod viewer;
 pub mod waveform;

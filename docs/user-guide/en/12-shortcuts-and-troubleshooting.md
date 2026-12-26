@@ -110,14 +110,15 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 
 | Shortcut | Action |
 | --- | --- |
-| `Esc` | Cancel drag, exit Compare mode, or close viewer |
+| `Esc` | Cancel drag, exit Compare mode, return from full screen to the dialog, or close viewer |
+| `F` | Switch between the dialog and full screen |
 | `←` / `→` | **Previous item** / **Next item** |
-| `+` / `=` | Zoom in |
-| `-` | Zoom out |
-| `0` | Reset zoom to fit viewport |
-| `1` | Zoom to 100% native pixel size |
-| `I` | Toggle **File info** metadata drawer |
-| `C` | Toggle **Compare images** mode |
+| `+` / `=` | Zoom in (full screen) |
+| `-` | Zoom out (full screen) |
+| `0` | Reset zoom to fit viewport (full screen) |
+| `1` | Zoom to 100% native pixel size (full screen) |
+| `I` | Toggle **File info** metadata drawer (full screen) |
+| `C` | Toggle **Compare images** mode (full screen) |
 
 ### Video and Audio Players
 

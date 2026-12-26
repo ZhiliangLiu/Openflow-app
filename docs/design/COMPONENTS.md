@@ -631,9 +631,10 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 
 | Item | Content |
 | --- | --- |
-| Purpose | Full-screen media viewing and before/after comparison |
+| Purpose | The only media preview: dialog or full screen, and before/after comparison |
 | API | `MediaViewer::open(app, items: Vec<MediaItem>, index, origin: Option<ViewerOrigin>, window, cx)` and `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
-| Behavior | The viewer uses a measured thumbnail rectangle and its cached raster to animate into the Contain target frame with `motion.slow` and `easing_move`. Closing resolves the current source rectangle. A clipped, missing, or different source uses a `motion.fast` fade, as does reduced motion. Esc returns focus to the source or its collection. The compare slider follows the pointer directly; `CompareState::reset()`, double-clicking the divider, and `Home` / `Space` / `End` (0% / 50% / 100%) settle with `MotionSpring::Control`, and Reduced Motion places the divider immediately. Zoom, pan, and keyboard behavior are in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer). |
+| Behavior | A session opens in the presentation chosen by `UiPreferences::media_preview_mode()` and switches between dialog and full screen in place. In full screen the viewer uses a measured thumbnail rectangle and its cached raster to animate into the Contain target frame with `motion.slow` and `easing_move`. Closing resolves the current source rectangle. A clipped, missing, or different source uses a `motion.fast` fade, as does reduced motion. Esc returns focus to the source or its collection. The compare slider follows the pointer directly; `CompareState::reset()`, double-clicking the divider, and `Home` / `Space` / `End` (0% / 50% / 100%) settle with `MotionSpring::Control`, and Reduced Motion places the divider immediately. Zoom, pan, and keyboard behavior are in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer). |
+| Modal checks | Dialogs opened from background work call `MediaViewer::modal_active(window, cx)` instead of `window.has_active_dialog(cx)`, because the viewer is not an `AppDialog` |
 | Logic and tests | Unit-test the zoom and pan constraints, stopping at the ends, and the slider clip width as pure functions |
 | Replaces | `ImageViewer`, `open_image_viewer`, and `open_video_viewer` in `home/asset_viewer.rs` |
 
