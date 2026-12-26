@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use gpui_kit::BorderStyle;
 use gpui_kit::Bounds;
 use gpui_kit::Corners;
@@ -32,6 +34,7 @@ use crate::contracts::Size;
 use crate::contracts::Viewport;
 use crate::edge_path::EdgeGeometry;
 use crate::edge_path::EdgeHitDetail;
+use crate::edge_path::cubics;
 use crate::viewport::AlignmentGuide;
 use crate::viewport::GuideAxis;
 use crate::viewport::screen_to_world;
@@ -275,23 +278,27 @@ pub(crate) fn arrow_length(zoom: f32) -> f32 {
 pub(crate) fn build_arrowheads<'a>(
     geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
     viewport: Viewport,
-    origin: PixelPoint,
+    canvas: Bounds<Pixels>,
 ) -> Option<Path> {
     let length = arrow_length(viewport.zoom);
-    let mut geometries = geometries.into_iter().peekable();
-    if length <= 0.0 || geometries.peek().is_none() {
+    if length <= 0.0 {
         return None;
     }
     let mut builder = batch_fill();
+    let mut drew = false;
     for geometry in geometries {
-        let tip = screen_point(geometry.to, viewport, origin);
+        let tip = screen_point(geometry.to, viewport, canvas.origin);
+        if !in_canvas(canvas, &[tip]) {
+            continue;
+        }
+        drew = true;
         let [left, right] = arrow_base(geometry.to_side, length);
         builder.move_to(tip);
         builder.line_to(tip + left);
         builder.line_to(tip + right);
         builder.close();
     }
-    builder.build().ok()
+    drew.then(|| builder.build().ok()).flatten()
 }
 
 fn arrow_base(to_side: PortSide, length: f32) -> [PixelPoint; 2] {
@@ -308,121 +315,162 @@ fn arrow_base(to_side: PortSide, length: f32) -> [PixelPoint; 2] {
 pub(crate) fn paint_edge(
     geometry: &EdgeGeometry,
     viewport: Viewport,
-    origin: PixelPoint,
+    canvas: Bounds<Pixels>,
     width: Pixels,
     color: Hsla,
     window: &mut Window,
 ) -> bool {
-    paint_edge_batch(
-        std::iter::once(geometry),
-        viewport,
-        origin,
-        width,
-        color,
-        viewport.zoom < SIMPLIFY_BEZIER_MAX_ZOOM,
-        window,
-    )
+    paint_edge_batch(&[geometry], viewport, canvas, width, color, window)
 }
 
-pub(crate) fn build_edge_batch<'a>(
-    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
+pub(crate) fn paint_active_edges<'a>(
+    edges: impl IntoIterator<Item = (&'a EdgeGeometry, f32)>,
     viewport: Viewport,
-    origin: PixelPoint,
-    width: Pixels,
-    simplify_beziers: bool,
-) -> Result<Option<Path>, ()> {
-    let mut geometries = geometries.into_iter().peekable();
-    if geometries.peek().is_none() {
-        return Ok(None);
-    }
-    let mut builder = PathBuilder::stroke(width);
-    if !geometries
-        .all(|geometry| append_edge(&mut builder, geometry, viewport, origin, simplify_beziers))
-    {
-        return Err(());
-    }
-    builder.build().map(Some).map_err(|_| ())
-}
-
-pub(crate) fn paint_edge_batch<'a>(
-    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
-    viewport: Viewport,
-    origin: PixelPoint,
-    width: Pixels,
+    canvas: Bounds<Pixels>,
     color: Hsla,
-    simplify_beziers: bool,
     window: &mut Window,
 ) -> bool {
-    match build_edge_batch(geometries, viewport, origin, width, simplify_beziers) {
-        Ok(Some(path)) => {
-            window.paint_path(path, color);
-            true
+    let mut by_width: BTreeMap<u32, Vec<&EdgeGeometry>> = BTreeMap::new();
+    for (geometry, width) in edges {
+        by_width.entry(width.to_bits()).or_default().push(geometry);
+    }
+    let mut painted = true;
+    for (width, geometries) in by_width {
+        let width = px(f32::from_bits(width));
+        for group in geometries.chunks(ACTIVE_EDGE_GROUP) {
+            if viewport.zoom < FAR_ZOOM_SHADOW_THRESHOLD {
+                paint_edge_batch_fast(
+                    group.iter().copied(),
+                    viewport,
+                    canvas,
+                    width,
+                    color,
+                    window,
+                );
+            } else {
+                painted &= paint_edge_batch(group, viewport, canvas, width, color, window);
+            }
         }
-        Ok(None) => true,
+    }
+    painted
+}
+
+pub(crate) fn build_edge_batch(
+    geometries: &[&EdgeGeometry],
+    viewport: Viewport,
+    canvas: Bounds<Pixels>,
+    width: Pixels,
+) -> Result<(Option<Path>, usize), ()> {
+    let mut builder = PathBuilder::stroke(width);
+    let mut skipped = 0;
+    let mut drew = false;
+    for geometry in geometries {
+        match append_edge(&mut builder, geometry, viewport, canvas) {
+            Some(visible) => drew |= visible,
+            None => skipped += 1,
+        }
+    }
+    let path = if drew {
+        Some(builder.build().map_err(|_| ())?)
+    } else {
+        None
+    };
+    Ok((path, skipped))
+}
+
+pub(crate) fn paint_edge_batch(
+    geometries: &[&EdgeGeometry],
+    viewport: Viewport,
+    canvas: Bounds<Pixels>,
+    width: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) -> bool {
+    match build_edge_batch(geometries, viewport, canvas, width) {
+        Ok((path, skipped)) => {
+            if let Some(path) = path {
+                window.paint_path(path, color);
+            }
+            skipped == 0
+        }
         Err(()) => false,
     }
+}
+
+fn in_canvas(canvas: Bounds<Pixels>, points: &[PixelPoint]) -> bool {
+    let near = canvas.dilate(px(CANVAS_EDGE_MARGIN_PX));
+    points.iter().any(|point| point.x >= near.left())
+        && points.iter().any(|point| point.x <= near.right())
+        && points.iter().any(|point| point.y >= near.top())
+        && points.iter().any(|point| point.y <= near.bottom())
 }
 
 fn append_edge(
     builder: &mut PathBuilder,
     geometry: &EdgeGeometry,
     viewport: Viewport,
-    origin: PixelPoint,
-    simplify_beziers: bool,
-) -> bool {
+    canvas: Bounds<Pixels>,
+) -> Option<bool> {
+    let first = *geometry.samples.first()?;
     if geometry.style == EdgeStyle::Dashed {
-        return append_dashed_edge(builder, &geometry.samples, viewport, origin);
+        return Some(append_dashed_edge(
+            builder,
+            &geometry.samples,
+            viewport,
+            canvas,
+        ));
     }
-    let Some(first) = geometry.samples.first() else {
-        return false;
+    let screen = |point: Point| screen_point(point, viewport, canvas.origin);
+    if !geometry.points.iter().all(|point| {
+        let point = screen(*point);
+        f32::from(point.x).is_finite() && f32::from(point.y).is_finite()
+    }) {
+        return None;
+    }
+    let mut cursor = screen(first);
+    let mut pen_down = false;
+    let mut drew = false;
+    let mut segment = |points: &[PixelPoint], draw: &mut dyn FnMut(&mut PathBuilder)| {
+        if in_canvas(canvas, points) {
+            if !pen_down && let Some(start) = points.first() {
+                builder.move_to(*start);
+            }
+            draw(builder);
+            drew = true;
+            pen_down = true;
+        } else {
+            pen_down = false;
+        }
     };
-    builder.move_to(screen_point(*first, viewport, origin));
-    match geometry.style {
-        EdgeStyle::Dashed => return false,
-        EdgeStyle::Bezier if simplify_beziers => {
-            let mut index = 1;
-            while geometry.points.len() >= index + 3 {
-                let Some(end) = geometry.points.get(index + 2) else {
-                    return false;
-                };
-                builder.line_to(screen_point(*end, viewport, origin));
-                index += 3;
-            }
+    if geometry.style == EdgeStyle::Polyline {
+        for point in geometry.points.iter().skip(1) {
+            let end = screen(*point);
+            segment(&[cursor, end], &mut |builder| builder.line_to(end));
+            cursor = end;
         }
-        EdgeStyle::Bezier => {
-            let mut index = 1;
-            while geometry.points.len() >= index + 3 {
-                let Some(control_a) = geometry.points.get(index) else {
-                    return false;
-                };
-                let Some(control_b) = geometry.points.get(index + 1) else {
-                    return false;
-                };
-                let Some(end) = geometry.points.get(index + 2) else {
-                    return false;
-                };
-                builder.cubic_bezier_to(
-                    screen_point(*end, viewport, origin),
-                    screen_point(*control_a, viewport, origin),
-                    screen_point(*control_b, viewport, origin),
-                );
-                index += 3;
-            }
-        }
-        EdgeStyle::Polyline => {
-            for sample in geometry.points.iter().skip(1) {
-                builder.line_to(screen_point(*sample, viewport, origin));
-            }
+        return Some(drew);
+    }
+    let simplified = viewport.zoom < SIMPLIFY_BEZIER_MAX_ZOOM;
+    for cubic in cubics(&geometry.points) {
+        let [start, control_a, control_b, end] = cubic.map(screen);
+        if simplified
+            || (start.y == control_a.y && control_a.y == control_b.y && control_b.y == end.y)
+        {
+            segment(&[start, end], &mut |builder| builder.line_to(end));
+        } else {
+            segment(&[start, control_a, control_b, end], &mut |builder| {
+                builder.cubic_bezier_to(end, control_a, control_b)
+            });
         }
     }
-    true
+    Some(drew)
 }
 
 fn append_dashed_edge(
     builder: &mut PathBuilder,
     samples: &[Point],
     viewport: Viewport,
-    origin: PixelPoint,
+    canvas: Bounds<Pixels>,
 ) -> bool {
     const DASH_LENGTH: f32 = 8.0;
     const GAP_LENGTH: f32 = 6.0;
@@ -430,7 +478,7 @@ fn append_dashed_edge(
     let Some(first) = samples.first() else {
         return false;
     };
-    let mut cursor = screen_point(*first, viewport, origin);
+    let mut cursor = screen_point(*first, viewport, canvas.origin);
     let mut pen_down = true;
     let mut remaining = DASH_LENGTH;
     let mut drew = false;
@@ -439,7 +487,8 @@ fn append_dashed_edge(
         if emitted >= MAX_DASH_SEGMENTS {
             break;
         }
-        let target = screen_point(*sample, viewport, origin);
+        let target = screen_point(*sample, viewport, canvas.origin);
+        let hidden = !in_canvas(canvas, &[cursor, target]);
         let dx = f32::from(target.x) - f32::from(cursor.x);
         let dy = f32::from(target.y) - f32::from(cursor.y);
         let length = dx.hypot(dy);
@@ -448,6 +497,9 @@ fn append_dashed_edge(
             continue;
         }
         let mut consumed = 0.0_f32;
+        if hidden {
+            consumed = length - length % (DASH_LENGTH + GAP_LENGTH);
+        }
         while consumed < length && emitted < MAX_DASH_SEGMENTS {
             let step = remaining.min(length - consumed);
             if !step.is_finite() || step <= 0.0001 {
@@ -467,7 +519,7 @@ fn append_dashed_edge(
                 px(f32::from(cursor.x) + dx * end_ratio),
                 px(f32::from(cursor.y) + dy * end_ratio),
             );
-            if pen_down {
+            if pen_down && !hidden {
                 builder.move_to(start);
                 builder.line_to(end);
                 drew = true;
@@ -625,17 +677,16 @@ pub(crate) fn arc_sample(samples: &[Point], progress: f32) -> Option<Point> {
 pub(crate) fn paint_edge_glow(
     geometry: &EdgeGeometry,
     viewport: Viewport,
-    origin: PixelPoint,
+    canvas: Bounds<Pixels>,
     color: Hsla,
     window: &mut Window,
 ) -> bool {
-    paint_edge_batch(
-        std::iter::once(geometry),
+    paint_edge(
+        geometry,
         viewport,
-        origin,
+        canvas,
         px(RUN_GLOW_WIDTH_PX),
         color,
-        viewport.zoom < SIMPLIFY_BEZIER_MAX_ZOOM,
         window,
     )
 }
@@ -713,6 +764,8 @@ pub(crate) fn group_frames_by_color(
 pub(crate) const FAR_ZOOM_SHADOW_THRESHOLD: f32 = 0.45;
 pub(crate) const EDGE_LABEL_MIN_ZOOM: f32 = 0.45;
 pub(crate) const FAR_ZOOM_PORT_THRESHOLD: f32 = 0.40;
+const CANVAS_EDGE_MARGIN_PX: f32 = 16.0;
+const ACTIVE_EDGE_GROUP: usize = 16;
 pub(crate) const FAST_EDGE_COUNT_THRESHOLD: usize = 250;
 
 pub(crate) fn edge_hit_detail(
@@ -736,21 +789,22 @@ pub(crate) fn edge_hit_detail(
 pub(crate) fn paint_edge_batch_fast<'a>(
     geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
     viewport: Viewport,
-    origin: PixelPoint,
+    canvas: Bounds<Pixels>,
     width: Pixels,
     color: Hsla,
     window: &mut Window,
 ) {
     let thickness = f32::from(width).max(1.0);
     let half = thickness * 0.5;
+    let near = canvas.dilate(px(CANVAS_EDGE_MARGIN_PX));
     let mut rects = Vec::new();
     for geometry in geometries {
         for pair in geometry.elbow().windows(2) {
             let [start, end] = pair else {
                 continue;
             };
-            let start = screen_point(*start, viewport, origin);
-            let end = screen_point(*end, viewport, origin);
+            let start = screen_point(*start, viewport, canvas.origin);
+            let end = screen_point(*end, viewport, canvas.origin);
             let (start_x, start_y) = (f32::from(start.x), f32::from(start.y));
             let (end_x, end_y) = (f32::from(end.x), f32::from(end.y));
             let (left, right) = (start_x.min(end_x), start_x.max(end_x));
@@ -760,13 +814,16 @@ pub(crate) fn paint_edge_batch_fast<'a>(
             } else {
                 point(px(left - half), px(top))
             };
-            rects.push(Bounds::new(
+            let rect = Bounds::new(
                 corner,
                 PixelSize::new(
                     px((right - left).max(thickness)),
                     px((bottom - top).max(thickness)),
                 ),
-            ));
+            );
+            if rect.intersects(&near) {
+                rects.push(rect.intersect(&near));
+            }
         }
     }
     if rects.is_empty() {
@@ -907,7 +964,7 @@ pub(crate) fn paint_connection_preview(
     start: (Point, PortSide),
     end: (Point, PortSide),
     viewport: Viewport,
-    origin: PixelPoint,
+    canvas: Bounds<Pixels>,
     theme: &AppTheme,
     window: &mut Window,
 ) -> bool {
@@ -915,7 +972,7 @@ pub(crate) fn paint_connection_preview(
     paint_edge(
         &geometry,
         viewport,
-        origin,
+        canvas,
         px(f32::from(theme.style.canvas.edge_active_width)),
         theme.colors.canvas.edge_active,
         window,
@@ -1126,8 +1183,8 @@ mod tests {
         );
         let near = Viewport::default();
         let far = Viewport { zoom: 0.3, ..near };
-        assert!(build_arrowheads([&geometry], near, PixelPoint::default()).is_some());
-        assert!(build_arrowheads([&geometry], far, PixelPoint::default()).is_none());
+        assert!(build_arrowheads([&geometry], near, window_canvas()).is_some());
+        assert!(build_arrowheads([&geometry], far, window_canvas()).is_none());
     }
 
     #[test]
@@ -1139,6 +1196,10 @@ mod tests {
         assert!(visible_edge_strength(0.4, 1.0, 0.0) < 0.2);
         assert_eq!(focus_dim(false), 1.0);
         assert_eq!(focus_dim(true), DIMMED_EDGE_OPACITY);
+    }
+
+    fn window_canvas() -> Bounds<Pixels> {
+        Bounds::new(PixelPoint::default(), PixelSize::new(px(800.0), px(600.0)))
     }
 
     #[test]
@@ -1159,26 +1220,36 @@ mod tests {
         );
         let mut builder = PathBuilder::stroke(px(1.0));
         let viewport = Viewport::default();
-        let origin = PixelPoint::default();
-        assert!(append_edge(&mut builder, &bezier, viewport, origin, false));
-        assert!(append_edge(&mut builder, &bezier, viewport, origin, true));
-        assert!(append_edge(
-            &mut builder,
-            &polyline,
-            viewport,
-            origin,
-            false
-        ));
+        let mut far = viewport;
+        far.zoom = SIMPLIFY_BEZIER_MAX_ZOOM * 0.5;
+        let canvas = window_canvas();
+        for (geometry, viewport) in [(&bezier, viewport), (&bezier, far), (&polyline, viewport)] {
+            assert_eq!(
+                append_edge(&mut builder, geometry, viewport, canvas),
+                Some(true)
+            );
+        }
         assert!(builder.build().is_ok());
         polyline.samples.clear();
         let mut builder = PathBuilder::stroke(px(1.0));
-        assert!(!append_edge(
-            &mut builder,
-            &polyline,
-            viewport,
-            origin,
-            false
-        ));
+        assert_eq!(append_edge(&mut builder, &polyline, viewport, canvas), None);
+    }
+
+    #[test]
+    fn edge_batch_skips_hidden_and_invalid_lines() {
+        let line = |from: Point, to: Point| {
+            EdgeGeometry::compute(EdgeStyle::Bezier, from, PortSide::Right, to, PortSide::Left)
+        };
+        let shown = line(Point::new(-5000.0, 40.0), Point::new(100.0, 50.0));
+        let hidden = line(Point::new(0.0, 3000.0), Point::new(100.0, 3050.0));
+        let invalid = line(Point::new(f32::NAN, 0.0), Point::new(100.0, 50.0));
+        let build = |geometries: &[&EdgeGeometry]| {
+            build_edge_batch(geometries, Viewport::default(), window_canvas(), px(2.0))
+                .map(|(path, skipped)| (path.is_some(), skipped))
+        };
+        assert_eq!(build(&[&shown, &invalid, &hidden]), Ok((true, 1)));
+        assert_eq!(build(&[&hidden]), Ok((false, 0)));
+        assert_eq!(build(&[]), Ok((false, 0)));
     }
 
     #[test]
@@ -1225,15 +1296,14 @@ mod tests {
     #[test]
     fn append_dashed_edge_terminates_and_caps_huge_or_overflowing_segments() {
         let viewport = Viewport::default();
-        let origin = point(px(0.0), px(0.0));
         let mut builder = PathBuilder::stroke(px(1.0));
         let huge = [Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)];
-        assert!(append_dashed_edge(&mut builder, &huge, viewport, origin));
+        assert!(append_dashed_edge(&mut builder, &huge, viewport, window_canvas()));
         assert!(builder.build().is_ok());
 
         let mut builder_overflow = PathBuilder::stroke(px(1.0));
         let overflowing = [Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)];
-        append_dashed_edge(&mut builder_overflow, &overflowing, viewport, origin);
+        append_dashed_edge(&mut builder_overflow, &overflowing, viewport, window_canvas());
         assert!(builder_overflow.build().is_ok());
 
         let mut builder_inf = PathBuilder::stroke(px(1.0));
@@ -1242,7 +1312,7 @@ mod tests {
             &mut builder_inf,
             &non_finite,
             viewport,
-            origin
+            window_canvas()
         ));
     }
 }

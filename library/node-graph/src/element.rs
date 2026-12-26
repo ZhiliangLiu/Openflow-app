@@ -987,7 +987,7 @@ impl Element for GraphCanvas {
                         if !render::paint_edge_glow(
                             &edge.geometry,
                             inputs.viewport,
-                            frame.bounds.origin,
+                            frame.bounds,
                             frame.run_glow_color,
                             window,
                         ) && !frame.edge_skip_warned.replace(true)
@@ -995,18 +995,19 @@ impl Element for GraphCanvas {
                             warn!(count = 1, "edge glow path skipped");
                         }
                     }
-                    for edge in frame.edges.iter().filter(|edge| edge.active) {
-                        if !render::paint_edge(
-                            &edge.geometry,
-                            inputs.viewport,
-                            frame.bounds.origin,
-                            px(edge.stroke.width),
-                            frame.active_edge_color,
-                            window,
-                        ) && !frame.edge_skip_warned.replace(true)
-                        {
-                            warn!(count = 1, "edge path skipped");
-                        }
+                    if !render::paint_active_edges(
+                        frame
+                            .edges
+                            .iter()
+                            .filter(|edge| edge.active)
+                            .map(|edge| (edge.geometry.as_ref(), edge.stroke.width)),
+                        inputs.viewport,
+                        frame.bounds,
+                        frame.active_edge_color,
+                        window,
+                    ) && !frame.edge_skip_warned.replace(true)
+                    {
+                        warn!(count = 1, "edge path skipped");
                     }
                     if let Some(path) = render::build_arrowheads(
                         frame
@@ -1015,7 +1016,7 @@ impl Element for GraphCanvas {
                             .filter(|edge| edge.active)
                             .map(|edge| edge.geometry.as_ref()),
                         inputs.viewport,
-                        frame.bounds.origin,
+                        frame.bounds,
                     ) {
                         window.paint_path(path, frame.active_edge_color);
                     }
@@ -1074,7 +1075,7 @@ impl Element for GraphCanvas {
                             start,
                             end,
                             inputs.viewport,
-                            frame.bounds.origin,
+                            frame.bounds,
                             &frame.theme,
                             window,
                         ) && !frame.edge_skip_warned.replace(true)
@@ -1260,11 +1261,10 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
         return;
     }
     let viewport = frame.inputs.viewport;
-    let origin = frame.bounds.origin;
+    let canvas = frame.bounds;
     let inactive_count = frame.edges.iter().filter(|edge| !edge.active).count();
     let fast = viewport.zoom < render::FAR_ZOOM_SHADOW_THRESHOLD
         || (frame.software_mode && inactive_count > render::FAST_EDGE_COUNT_THRESHOLD);
-    let simplify_beziers = viewport.zoom < render::SIMPLIFY_BEZIER_MAX_ZOOM;
     let mut paths = Vec::new();
     let mut batch_failed = false;
     let mut skipped = 0;
@@ -1280,22 +1280,17 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
                 .edge
                 .opacity(f32::from(step) / EDGE_STRENGTH_STEPS),
         );
-        if let Some(path) = render::build_arrowheads(geometries.iter().copied(), viewport, origin) {
+        if let Some(path) = render::build_arrowheads(geometries.iter().copied(), viewport, canvas) {
             window.paint_path(path.clone(), color);
             paths.push((path, color));
         }
         if fast {
-            render::paint_edge_batch_fast(geometries, viewport, origin, width, color, window);
+            render::paint_edge_batch_fast(geometries, viewport, canvas, width, color, window);
             continue;
         }
-        match render::build_edge_batch(
-            geometries.iter().copied(),
-            viewport,
-            origin,
-            width,
-            simplify_beziers,
-        ) {
-            Ok(path) => {
+        match render::build_edge_batch(&geometries, viewport, canvas, width) {
+            Ok((path, invalid)) => {
+                skipped += invalid;
                 if let Some(path) = path {
                     window.paint_path(path.clone(), color);
                     paths.push((path, color));
@@ -1304,7 +1299,7 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
             Err(()) => {
                 batch_failed = true;
                 for geometry in geometries {
-                    if !render::paint_edge(geometry, viewport, origin, width, color, window) {
+                    if !render::paint_edge(geometry, viewport, canvas, width, color, window) {
                         skipped += 1;
                     }
                 }
@@ -1313,7 +1308,7 @@ fn paint_inactive_edges(frame: &CanvasFrame, window: &mut Window) {
     }
     *frame.inactive_edge_cache.borrow_mut() =
         (!fast && !batch_failed).then_some(CachedInactiveEdgePaths { key, paths });
-    if batch_failed && !frame.edge_batch_warned.replace(true) {
+    if (batch_failed || skipped > 0) && !frame.edge_batch_warned.replace(true) {
         warn!(
             skipped,
             "edge batch path failed, painted inactive edges individually"
