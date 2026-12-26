@@ -16,6 +16,7 @@ const MAX_LEVELS: usize = 5;
 const MAX_SPAN_VISITS: usize = 32;
 const ENDPOINT_STEP: f32 = 4.0;
 const MAX_ENDPOINT_SPREAD: f32 = 24.0;
+const DIRECTION_GAP: f32 = 16.0;
 const PIECE_LENGTH: f32 = 160.0;
 const MAX_PIECES: usize = 8;
 const PIECE_SEGMENTS: usize = 12;
@@ -142,6 +143,39 @@ fn side_range(side: PortSide, rect: Rect) -> (f32, f32) {
     match side {
         PortSide::Left | PortSide::Right => (rect.origin.y, rect.size.height),
         PortSide::Top | PortSide::Bottom => (rect.origin.x, rect.size.width),
+    }
+}
+
+pub(crate) fn runs_backward(side: PortSide, outgoing: bool) -> bool {
+    outgoing == matches!(side, PortSide::Left | PortSide::Top)
+}
+
+pub(crate) fn backward_shift(
+    anchor: Point,
+    side: PortSide,
+    rect: Rect,
+    (first, last): (f32, f32),
+    (backward_first, backward_last): (f32, f32),
+    after: bool,
+) -> f32 {
+    let (start, length) = side_range(side, rect);
+    let anchor = position_on_side(anchor, side);
+    let shift = |after: bool| {
+        if after {
+            last + DIRECTION_GAP - backward_first
+        } else {
+            first - DIRECTION_GAP - backward_last
+        }
+    };
+    let fits = |shift: f32| {
+        anchor + shift + backward_first >= start && anchor + shift + backward_last <= start + length
+    };
+    let preferred = shift(after);
+    let other = shift(!after);
+    if !fits(preferred) && fits(other) {
+        other
+    } else {
+        preferred
     }
 }
 
@@ -1404,6 +1438,25 @@ mod tests {
         assert!(crowded.windows(2).all(|pair| pair[0] < pair[1]));
         assert_close(crowded[0], -MAX_ENDPOINT_SPREAD, 1e-3);
         assert_close(crowded[29], 0.0, 1e-3);
+    }
+
+    #[test]
+    fn backward_ends_keep_away_from_forward_ends_on_the_card() {
+        let rect = Rect::new(Point::new(0.0, 0.0), Size::new(200.0, 70.0));
+        let shift = |anchor: f32, after: bool| {
+            backward_shift(
+                Point::new(0.0, anchor),
+                PortSide::Left,
+                rect,
+                (-2.0, 2.0),
+                (0.0, 0.0),
+                after,
+            )
+        };
+        assert_eq!(shift(32.0, true), 18.0);
+        assert_eq!(shift(32.0, false), -18.0);
+        assert_eq!(shift(60.0, true), -18.0);
+        assert_eq!(shift(10.0, false), 18.0);
     }
 
     #[test]

@@ -14,10 +14,12 @@ use crate::edge_path::EdgeEnds;
 use crate::edge_path::EdgeGeometry;
 use crate::edge_path::EdgeHitDetail;
 use crate::edge_path::ROUTE_REACH;
+use crate::edge_path::backward_shift;
 use crate::edge_path::departure_slope;
 use crate::edge_path::endpoint_offset;
 use crate::edge_path::port_anchor;
 use crate::edge_path::position_on_side;
+use crate::edge_path::runs_backward;
 use crate::spatial::MarqueeRule;
 use crate::spatial::PortGrid;
 use crate::spatial::PortHit;
@@ -146,6 +148,27 @@ struct SideEnd<'a> {
     edge: &'a EdgeId,
     slot: usize,
     outgoing: bool,
+}
+
+impl SideEnd<'_> {
+    fn backward(&self) -> bool {
+        runs_backward(self.side, self.outgoing)
+    }
+}
+
+fn side_offsets(ends: &[SideEnd], rect: Rect) -> Vec<f32> {
+    ends.iter()
+        .enumerate()
+        .map(|(position, end)| endpoint_offset(end.anchor, end.side, rect, position, ends.len()))
+        .collect()
+}
+
+fn offset_range(offsets: &[f32]) -> Option<(f32, f32)> {
+    Some((*offsets.first()?, *offsets.last()?))
+}
+
+fn mean_slope(ends: &[SideEnd]) -> f32 {
+    ends.iter().map(|end| end.slope).sum::<f32>() / ends.len() as f32
 }
 
 #[derive(Default)]
@@ -1707,6 +1730,7 @@ impl GraphData {
                     position_on_side(left.anchor, left.side)
                         .total_cmp(&position_on_side(right.anchor, right.side))
                 })
+                .then_with(|| left.backward().cmp(&right.backward()))
                 .then_with(|| left.slope.total_cmp(&right.slope))
                 .then_with(|| left.edge.cmp(right.edge))
                 .then_with(|| left.outgoing.cmp(&right.outgoing))
@@ -1715,9 +1739,29 @@ impl GraphData {
         for group in
             side_ends.chunk_by(|left, right| left.side == right.side && left.anchor == right.anchor)
         {
-            for (position, end) in group.iter().enumerate() {
-                let offset = endpoint_offset(end.anchor, end.side, rect, position, group.len());
+            let (forward, backward) = group.split_at(group.partition_point(|end| !end.backward()));
+            let forward_offsets = side_offsets(forward, rect);
+            let backward_offsets = side_offsets(backward, rect);
+            let shift = match (
+                forward.first(),
+                offset_range(&forward_offsets),
+                offset_range(&backward_offsets),
+            ) {
+                (Some(end), Some(forward_range), Some(backward_range)) => backward_shift(
+                    end.anchor,
+                    end.side,
+                    rect,
+                    forward_range,
+                    backward_range,
+                    mean_slope(backward) >= mean_slope(forward),
+                ),
+                _ => 0.0,
+            };
+            for (end, offset) in forward.iter().zip(forward_offsets) {
                 offsets.push((end.slot, end.outgoing, offset));
+            }
+            for (end, offset) in backward.iter().zip(backward_offsets) {
+                offsets.push((end.slot, end.outgoing, offset + shift));
             }
         }
         let mut moved = Vec::new();
@@ -2412,6 +2456,36 @@ mod tests {
             data.edge_at(Point::new(350.0, 25.0), 4.0),
             Some(EdgeId::new("back"))
         );
+    }
+
+    #[test]
+    fn opposite_directions_on_one_side_keep_apart() {
+        let card = |id: &str, x: f32, y: f32| {
+            let mut card = node(id, x, y, 200.0, 71.0);
+            card.ports = vec![port("in", PortSide::Left), port("out", PortSide::Right)];
+            card
+        };
+        let data = GraphData::new(
+            vec![
+                card("first", 0.0, 0.0),
+                card("bridge", 0.0, 167.0),
+                card("shot", 400.0, 0.0),
+                card("next", 400.0, 167.0),
+            ],
+            vec![
+                edge("into-shot", ("first", "out"), ("shot", "in")),
+                edge("back", ("shot", "out"), ("bridge", "in")),
+                edge("into-next", ("bridge", "out"), ("next", "in")),
+            ],
+        );
+        let ends = |id: &str| {
+            let geometry = data.edge_geometry(&EdgeId::new(id)).expect("edge geometry");
+            (geometry.from.y, geometry.to.y)
+        };
+        let port_y = 25.0;
+        assert_eq!(ends("into-shot").1, port_y);
+        assert_eq!(ends("back"), (port_y + 16.0, port_y + 167.0 - 16.0));
+        assert_eq!(ends("into-next").0, port_y + 167.0);
     }
 
     #[test]
