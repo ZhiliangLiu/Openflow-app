@@ -166,6 +166,11 @@ impl MediaItem {
         }
     }
 
+    pub(crate) fn labeled(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
     pub fn revision(mut self, revision: u64) -> Self {
         self.revision = revision;
         self

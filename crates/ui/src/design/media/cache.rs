@@ -435,6 +435,21 @@ impl ThumbnailCache {
         self.evicted_while_requested.clear();
     }
 
+    pub(crate) fn end_session(&mut self, cx: &mut App) {
+        let (kept, unversioned) = std::mem::take(&mut self.resident)
+            .into_iter()
+            .partition(|(key, _)| key.revision.revision != 0);
+        self.resident = kept;
+        for (key, resident) in unversioned {
+            self.forget_resident(&key);
+            self.bytes_used = self.bytes_used.saturating_sub(resident.bytes);
+            drop_if_unique(resident.image, None, cx);
+        }
+        self.order.retain(|key| self.resident.contains_key(key));
+        self.metadata.retain(|key, _| key.revision != 0);
+        self.states.clear();
+    }
+
     pub fn resident_bytes(&self) -> usize {
         self.bytes_used
     }
@@ -548,7 +563,19 @@ impl ThumbnailCache {
             let cancel_for_worker = cancel.clone();
             let app = app.clone();
             let completion_key = key.clone();
+            let preview = request.tier == DecodeTier::Viewer
+                && !self.resident_rungs.contains_key(&key.revision);
             let work = cx.spawn(async move |this, cx| {
+                if preview
+                    && let Some(decoded) = cx
+                        .background_spawn(load_cached_base(app.clone(), request.clone()))
+                        .await
+                    && let Err(error) = this.update(cx, |cache, cx| {
+                        cache.show_preview(&completion_key, generation, decoded, cx);
+                    })
+                {
+                    logging::debug!(reason = %error, "thumbnail preview dropped");
+                }
                 let loaded = cx
                     .background_spawn({
                         let app = app.clone();
@@ -670,38 +697,8 @@ impl ThumbnailCache {
             Ok(decoded) => {
                 self.metadata
                     .insert(key.revision.clone(), decoded.metadata.clone());
-                let resolved = CacheKey {
-                    revision: key.revision.clone(),
-                    rung: decoded.rung,
-                };
                 self.states.remove(&key.revision);
-                if let Some(existing) = self.resident.get_mut(&resolved) {
-                    self.bytes_used = self.bytes_used.saturating_sub(existing.bytes);
-                    let previous = std::mem::replace(&mut existing.image, decoded.image);
-                    drop_if_unique(previous, None, cx);
-                    existing.bytes = decoded.bytes;
-                    existing.metadata = decoded.metadata;
-                    existing.requested_at = requested_at;
-                    existing.ready_at = cx.background_executor().now();
-                    self.bytes_used = self.bytes_used.saturating_add(existing.bytes);
-                } else {
-                    let resident = Resident {
-                        image: decoded.image,
-                        bytes: decoded.bytes,
-                        metadata: decoded.metadata,
-                        requested_at,
-                        ready_at: cx.background_executor().now(),
-                    };
-                    self.resident.insert(resolved.clone(), resident);
-                    self.bytes_used = self.bytes_used.saturating_add(decoded.bytes);
-                }
-                self.record_resident(&resolved);
-                self.touch(&resolved);
-                let dropped = self.enforce_budget();
-                for image in dropped {
-                    drop_if_unique(image, None, cx);
-                }
-                cx.notify();
+                self.store(key.revision, decoded, requested_at, cx);
             }
             Err(state) => {
                 self.states.insert(key.revision.clone(), state);
@@ -709,6 +706,56 @@ impl ThumbnailCache {
             }
         }
         self.launch_jobs(cx);
+    }
+
+    fn show_preview(
+        &mut self,
+        key: &CacheKey,
+        generation: u64,
+        decoded: DecodedImage,
+        cx: &mut Context<Self>,
+    ) {
+        let wanted = self.jobs.iter().any(|job| {
+            job.key == *key
+                && job.generation == generation
+                && !job.cancel.load(Ordering::Relaxed)
+        });
+        if wanted {
+            let requested_at = self.requested_at.get(key).copied();
+            self.store(key.revision.clone(), decoded, requested_at, cx);
+        }
+    }
+
+    fn store(
+        &mut self,
+        revision: RevisionKey,
+        decoded: DecodedImage,
+        requested_at: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) {
+        let resolved = CacheKey {
+            revision,
+            rung: decoded.rung,
+        };
+        let resident = Resident {
+            image: decoded.image,
+            bytes: decoded.bytes,
+            metadata: decoded.metadata,
+            requested_at,
+            ready_at: cx.background_executor().now(),
+        };
+        self.bytes_used = self.bytes_used.saturating_add(resident.bytes);
+        if let Some(previous) = self.resident.insert(resolved.clone(), resident) {
+            self.bytes_used = self.bytes_used.saturating_sub(previous.bytes);
+            drop_if_unique(previous.image, None, cx);
+        }
+        self.record_resident(&resolved);
+        self.touch(&resolved);
+        let dropped = self.enforce_budget();
+        for image in dropped {
+            drop_if_unique(image, None, cx);
+        }
+        cx.notify();
     }
 
     fn touch(&mut self, key: &CacheKey) {
@@ -1169,12 +1216,18 @@ async fn persist_entries(app: AppHandle, entries: Vec<DiskEntry>) {
     }
 }
 
-async fn load_and_decode(
+async fn load_cached_base(app: AppHandle, request: ThumbnailRequest) -> Option<DecodedImage> {
+    let (_, stamp) = resolve_input(&app, &request.item).await.ok()?;
+    let bytes = read_entry(&app, &stamp?, DISK_BASE_RUNG).await?;
+    let base = parse_record(&bytes, DISK_BASE_RUNG)?.decode(DISK_BASE_RUNG)?;
+    finish_decoding(base).ok()
+}
+
+async fn resolve_input(
     app: &AppHandle,
-    request: &ThumbnailRequest,
-) -> Result<(DecodedImage, Vec<DiskEntry>), MediaState> {
-    let item = &request.item;
-    let (input, stamp) = match item.source() {
+    item: &MediaItem,
+) -> Result<(JobInput, Option<SourceStamp>), MediaState> {
+    Ok(match item.source() {
         MediaSource::Placeholder(state) => return Err(state.clone()),
         MediaSource::Encoded(bytes) => {
             if bytes.len() as u64 > MAX_INPUT_BYTES {
@@ -1219,7 +1272,14 @@ async fn load_and_decode(
             };
             (JobInput::ProjectFile(path.clone()), Some(stamp))
         }
-    };
+    })
+}
+
+async fn load_and_decode(
+    app: &AppHandle,
+    request: &ThumbnailRequest,
+) -> Result<(DecodedImage, Vec<DiskEntry>), MediaState> {
+    let (input, stamp) = resolve_input(app, &request.item).await?;
     let Some(stamp) = stamp else {
         let decoded = input.decode(app, request).await?;
         return Ok((finish_decoding(decoded)?, Vec::new()));
@@ -1893,6 +1953,60 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn ending_a_session_forgets_failures_and_images_without_a_revision(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1024));
+        cache.update(cx, |cache, cx| {
+            cache.insert_for_test(key("shared-path", 0, 128), 4);
+            cache.insert_for_test(key("versioned", 7, 128), 8);
+            cache
+                .states
+                .insert(revision("failed", 7), MediaState::Missing);
+            cache.end_session(cx);
+            assert!(!cache.has_resident_image(&item("shared-path", 0)));
+            assert!(!cache.metadata.contains_key(&revision("shared-path", 0)));
+            assert!(cache.has_resident_image(&item("versioned", 7)));
+            assert!(!cache.has_failed(&item("failed", 7)));
+            assert_eq!(cache.resident_bytes(), 8);
+            assert_eq!(cache.resident_keys(), vec![key("versioned", 7, 128)]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cached_preview_shows_while_the_single_full_decode_continues(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1 << 20));
+        let request = request(
+            Size {
+                width: px(900.),
+                height: px(900.),
+            },
+            MediaFit::Contain,
+            DecodeTier::Viewer,
+        );
+        let decoded = || {
+            finish_decoding(RawImage {
+                rung: DISK_BASE_RUNG,
+                ..raw_image(false)
+            })
+            .expect("decoded image")
+        };
+        cache.update(cx, |cache, cx| {
+            let key = CacheKey {
+                revision: RevisionKey::new(&request.item),
+                rung: 0,
+            };
+            cache.visible = vec![request.clone()];
+            cache.show_preview(&key, 1, decoded(), cx);
+            assert!(!cache.has_resident_image(&request.item));
+            cache.jobs.push(running_job(key.clone()));
+            cache.show_preview(&key, 1, decoded(), cx);
+            assert!(cache.presentation(&request).image().is_some());
+            assert!(!cache.is_settled(&request));
+            assert!(cache.interest_keys().contains(&key));
+            assert!(cache.job_plan(MAX_JOBS).is_empty());
+        });
+    }
+
     #[test]
     fn schedules_only_visible_and_prefetch() {
         let mut cache = cache(1024);
@@ -2265,6 +2379,13 @@ mod tests {
         runtime.block_on(persist_entries(handle.clone(), entries));
 
         write_with_modified(&path, &vec![0; original.len()], modified);
+        let base = runtime
+            .block_on(load_cached_base(
+                handle.clone(),
+                local_request(&path, 4000.),
+            ))
+            .expect("cached base");
+        assert_eq!(base.rung, DISK_BASE_RUNG);
         for (edge, rung) in [(100., 128), (300., 384), (500., 512)] {
             let (decoded, entries) = runtime
                 .block_on(load_and_decode(&handle, &local_request(&path, edge)))

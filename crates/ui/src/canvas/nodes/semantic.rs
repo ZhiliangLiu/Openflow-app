@@ -5868,12 +5868,20 @@ impl SemanticCanvasPanel {
         cx: &mut Context<Self>,
     ) {
         let handle = self.app_state.read(cx).handle().clone();
+        let item = match self.projection.card(node) {
+            Some(card) => item.labeled(card.title().clone()),
+            None => item,
+        };
         let shown = self
             .thumbnails
             .borrow()
             .get(node)
             .filter(|thumbnail| thumbnail.request.item.id() == item.id())
-            .and_then(|thumbnail| Some((thumbnail.bounds, thumbnail.presentation.clone()?)));
+            .and_then(|thumbnail| Some((thumbnail.bounds, thumbnail.presentation.clone()?)))
+            .or_else(|| {
+                let presentation = self.thumbnail_cache.read(cx).best_contained(&item)?;
+                Some((Bounds::default(), presentation))
+            });
         let origin = shown.map(|(bounds, presentation)| {
             let panel = cx.weak_entity();
             let node = node.clone();
@@ -14218,7 +14226,9 @@ mod tests {
                 NodeId::parse("media-card").expect("media id"),
                 CanvasNodeData::Media(
                     MediaContent::new("media/imports/portrait.png".to_owned())
-                        .expect("media content"),
+                        .expect("media content")
+                        .with_label("Hero portrait".to_owned())
+                        .expect("media label"),
                 ),
                 Point::new(40.0, 40.0).expect("point"),
             )])
@@ -14245,7 +14255,7 @@ mod tests {
                 )
             })
         });
-        let (_root, window) = cx.add_window_view(|window, cx| {
+        let (root, window) = cx.add_window_view(|window, cx| {
             gpui_kit::component::Root::new(panel.clone(), window, cx)
         });
         window.update(|window, cx| {
@@ -14257,6 +14267,17 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(MediaViewer::modal_active(window, cx));
+            let viewer = root
+                .read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin");
+            assert_eq!(
+                viewer
+                    .read(cx)
+                    .current_item()
+                    .map(|item| item.label().as_ref()),
+                Some("Hero portrait")
+            );
             assert!(!panel.read(cx).focus_handle.is_focused(window));
             window.click("media-viewer-close", cx);
         });

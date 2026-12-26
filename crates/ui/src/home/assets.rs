@@ -1796,9 +1796,16 @@ impl AssetLibraryView {
         self.focus_viewer_source(&id, window, cx);
         let origin = items
             .get(index)
-            .filter(|_| from_collection)
             .and_then(|item| {
-                let (bounds, presentation) = self.grid_state.read(cx).visible_raster(item)?;
+                let (bounds, presentation) = from_collection
+                    .then(|| self.grid_state.read(cx).visible_raster(item))
+                    .flatten()
+                    .or_else(|| {
+                        let presentation = [&self.details_cache, &self.grid_cache]
+                            .into_iter()
+                            .find_map(|cache| cache.read(cx).best_contained(item))?;
+                        Some((Bounds::default(), presentation))
+                    })?;
                 let focus = window.focused(cx)?;
                 let grid = self.grid_state.downgrade();
                 let item = item.clone();

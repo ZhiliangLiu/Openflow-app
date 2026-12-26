@@ -19,6 +19,7 @@ use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
 };
 use crate::design::icons::{Concept, concept};
+use crate::design::media::viewer::MediaViewer;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, InputField,
     SectionHeader, SettingRow, StatusBadge, StatusBadgeVariant, StatusTone, Surface, SwitchField,
@@ -1148,7 +1149,7 @@ impl PluginsSettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
+        if MediaViewer::modal_active(window, cx) {
             return;
         }
         let Some(summary) = self.summary(cx, &plugin) else {

@@ -159,10 +159,11 @@ One session has two presentations, and switching keeps the item, the player and 
 
 ### Loading Order
 
-- The first frame shows the thumbnail the caller passes in `ViewerOrigin::thumbnail`; it stays until the decoded image is ready, so callers pass it whenever they have one. Without it, a small Thumbnail-tier decode of the current item runs first.
+- The first frame shows the thumbnail the caller passes in `ViewerOrigin::thumbnail`; it stays until the decoded image is ready, so callers pass it whenever they have one. Without it, the 512 px copy in the disk cache shows first when there is one. The original is decoded once either way.
 - Until the current item is ready, only the current item is requested. Neighbors and the filmstrip follow.
 - The dialog decodes at the full-screen Fit size, so switching needs no second decode.
-- After zooming stops for `motion.normal`, the image is requested at the displayed size.
+- After zooming stops for `motion.normal`, the image is requested at the displayed size. Panning requests nothing.
+- Closing the viewer drops failed items and images of items with `revision` 0, so the next session reads the file again. Pass the modification time as `revision` to keep a decoded image between sessions.
 
 ### Opening and Closing
 

@@ -11,9 +11,10 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Category, TypographyRole};
+use theme::{AppTheme, Category, MotionTokens, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
+use crate::design::media::viewer::MediaViewer;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, PageScaffold, PageWidth,
@@ -225,6 +226,11 @@ impl PluginsView {
             let result = handle
                 .inspect_plugin_package(path, locale, app::CancellationToken::new())
                 .await;
+            while cx.update(MediaViewer::modal_active).unwrap_or(false) {
+                cx.background_executor()
+                    .timer(MotionTokens::default().slow)
+                    .await;
+            }
             if let Some(this) = this.upgrade()
                 && let Err(error) = this.update_in(cx, |view, window, cx| {
                     view.installing = false;

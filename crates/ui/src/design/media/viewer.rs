@@ -34,7 +34,7 @@ use super::cache::{
 use super::compare::{CompareMode, CompareState, CompareView};
 use super::frame::{MediaFit, MediaFrame, MediaItem, RevealTarget};
 use super::info::MediaInfo;
-use super::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path, stop_current};
+use super::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
 use super::video::VideoPlayer;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::{
@@ -60,7 +60,6 @@ const DRAG_THRESHOLD: f32 = 4.;
 const DIALOG_VIEWPORT_FRACTION: f32 = 0.85;
 const DIALOG_DEFAULT_ASPECT: f32 = 16. / 9.;
 const DIALOG_AUDIO_HEIGHT: f32 = 180.;
-const PLACEHOLDER_EDGE: f32 = 256.;
 const VIEWER_CACHE_BYTES: usize = 192 << 20;
 const CHROME_TIMEOUT: Duration = Duration::new(2, 0);
 const OPACITY_EPSILON: f32 = 0.001;
@@ -1331,7 +1330,6 @@ impl MediaViewer {
             if viewer.session.is_some() {
                 return ViewerOpenResult::OverlayActive;
             }
-            stop_current(cx);
             viewer.start_session(
                 SessionRequest {
                     app: Some(app),
@@ -1442,10 +1440,17 @@ impl MediaViewer {
             if self.cache.is_none() {
                 let cache = cx.new(|cx| ThumbnailCache::new(app, VIEWER_CACHE_BYTES, cx));
                 let observation = cx.observe_in(&cache, window, |this, _, window, cx| {
-                    if this.session.is_some() {
+                    let Some(session) = this.session.as_ref() else {
+                        return;
+                    };
+                    let closing = matches!(
+                        session.phase,
+                        ViewerPhase::ClosePriming | ViewerPhase::Closing
+                    );
+                    if !closing && this.interest_task.is_none() {
                         this.update_interest(window, cx);
-                        cx.notify();
                     }
+                    cx.notify();
                 });
                 self.cache = Some(cache);
                 self._cache_observation = Some(observation);
@@ -1556,7 +1561,6 @@ impl MediaViewer {
         }
         self.release_player(cx);
         let app = self.app.clone();
-        self.player_request = self.player_request.wrapping_add(1);
         let request = self.player_request;
         let id = item.id().clone();
         let revision = item.revision_tag();
@@ -1684,6 +1688,7 @@ impl MediaViewer {
     }
 
     fn release_player(&mut self, cx: &mut Context<Self>) {
+        self.player_request = self.player_request.wrapping_add(1);
         let Some(player) = self.player.take() else {
             return;
         };
@@ -2061,19 +2066,23 @@ impl MediaViewer {
     ) -> Option<ThumbnailPresentation> {
         let cache = self.cache.as_ref().map(|cache| cache.read(cx));
         let cached = cache.map(|cache| cache.presentation(request));
-        if cached
+        let ready = cached
             .as_ref()
-            .is_some_and(|presentation| presentation.image().is_some())
-            || cache.is_some_and(|cache| cache.has_failed(&request.item))
-        {
+            .is_some_and(|presentation| presentation.image().is_some());
+        if cache.is_some_and(|cache| {
+            cache.has_failed(&request.item) || (ready && cache.is_settled(request))
+        }) {
             return cached;
         }
+        let width = |presentation: &ThumbnailPresentation| {
+            presentation.image().map(|image| image.size(0).width)
+        };
         session
             .origin
             .as_ref()
             .filter(|origin| origin.item_id() == request.item.id())
             .and_then(|origin| origin.presentation.clone())
-            .filter(|presentation| presentation.image().is_some())
+            .filter(|shown| width(shown) > cached.as_ref().and_then(width))
             .or(cached)
     }
 
@@ -2165,24 +2174,7 @@ impl MediaViewer {
             .as_ref()
             .is_none_or(|cache| cache.read(cx).is_settled(&current));
         if !settled {
-            let shown = self
-                .presentation_for(session, &current, cx)
-                .is_some_and(|presentation| presentation.image().is_some());
-            let placeholder = (!shown).then(|| {
-                request_for(
-                    &current.item,
-                    GeometrySize {
-                        width: px(PLACEHOLDER_EDGE),
-                        height: px(PLACEHOLDER_EDGE),
-                    },
-                    scale,
-                    DecodeTier::Thumbnail,
-                )
-            });
-            return (
-                placeholder.into_iter().chain([current]).collect(),
-                Vec::new(),
-            );
+            return (vec![current], Vec::new());
         }
         let gap = cx.global::<AppTheme>().style.space.control_gap;
         let sizes = strip_widths(&session.items, gap);
@@ -2360,6 +2352,9 @@ impl MediaViewer {
         self.cancel_chrome_timer();
         self.interest_task = None;
         self.clear_interest(window, cx);
+        if let Some(cache) = self.cache.clone() {
+            cache.update(cx, |cache, cx| cache.end_session(cx));
+        }
         self.raster_fade
             .update(cx, |fade, cx| fade.clear(Some(&mut *window), cx));
         let placeholder = session
@@ -2950,7 +2945,9 @@ impl MediaViewer {
             }),
         };
         if changed {
-            self.settle_interest(window, cx);
+            if matches!(action, WheelAction::Zoom { .. }) {
+                self.settle_interest(window, cx);
+            }
             self.arm_chrome_timer(window, cx);
             cx.notify();
         }
@@ -3110,7 +3107,6 @@ impl MediaViewer {
             )
         };
         if changed {
-            self.update_interest(window, cx);
             cx.notify();
         }
     }
@@ -3298,6 +3294,12 @@ impl MediaViewer {
         presentation: Option<&ThumbnailPresentation>,
     ) -> MediaItem {
         merge_info_item(item, presentation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_item(&self) -> Option<&MediaItem> {
+        let session = self.session.as_ref()?;
+        session.items.get(session.index)
     }
 
     #[cfg(test)]
@@ -3552,7 +3554,9 @@ impl Render for MediaViewer {
         };
         let commit = match phase {
             ViewerPhase::OpenPriming => Some((ViewerPhase::OpenPriming, ViewerPhase::Opening)),
-            ViewerPhase::Opening if spatial >= 1. => {
+            ViewerPhase::Opening
+                if spatial >= 1. || (session.origin_rect.is_none() && open_fade >= 1.) =>
+            {
                 Some((ViewerPhase::Opening, ViewerPhase::Open))
             }
             ViewerPhase::ClosePriming => Some((ViewerPhase::ClosePriming, ViewerPhase::Closing)),
@@ -3705,11 +3709,25 @@ impl Render for MediaViewer {
                     this.set_preview_mode(mode, window, cx);
                 }))
         };
+        let can_zoom = |factor: f32| {
+            native.is_some_and(|native| {
+                let mut target = transform;
+                target.zoom_by(
+                    factor,
+                    Point::default(),
+                    native.size,
+                    GeometrySize {
+                        width: layout.center.size.width.as_f32(),
+                        height: layout.center.size.height.as_f32(),
+                    },
+                )
+            })
+        };
         let zoom_controls = zoom_visible.then(|| {
-            let zoom_button = |id: &'static str, icon: Concept, label: String| {
+            let zoom_button = |id: &'static str, icon: Concept, label: String, enabled: bool| {
                 IconButton::new(id, Icon::new(concept(icon)), label)
                     .with_size(TOP_BAR_CONTROL_SIZE)
-                    .disabled(!interactive)
+                    .disabled(!interactive || !enabled)
             };
             div()
                 .flex()
@@ -3720,6 +3738,7 @@ impl Render for MediaViewer {
                         "media-viewer-zoom-out",
                         Concept::ZoomOut,
                         t!("media.viewer.zoom_out").into_owned(),
+                        can_zoom(1. / ZOOM_STEP),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.adjust_zoom(1. / ZOOM_STEP, window, cx);
@@ -3741,6 +3760,7 @@ impl Render for MediaViewer {
                         "media-viewer-zoom-in",
                         Concept::ZoomIn,
                         t!("media.viewer.zoom_in").into_owned(),
+                        can_zoom(ZOOM_STEP),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.adjust_zoom(ZOOM_STEP, window, cx);
@@ -3751,6 +3771,7 @@ impl Render for MediaViewer {
                         "media-viewer-zoom-fit",
                         Concept::Focus,
                         t!("media.viewer.zoom_fit").into_owned(),
+                        transform != ViewerTransform::fit(),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.reset_zoom(window, cx);
@@ -5824,12 +5845,136 @@ mod tests {
             dialog,
             "both modes share one decoded image size"
         );
+        let disabled = |window: &mut gpui::VisualTestContext| {
+            window.update(|window, _| {
+                ["zoom-out", "zoom-in", "zoom-fit"].map(|name| {
+                    window
+                        .find(format!("media-viewer-{name}"))
+                        .disabled()
+                        .unwrap_or_default()
+                })
+            })
+        };
+        assert_eq!(disabled(window), [true, false, true]);
         window.update(|window, cx| window.click("media-viewer-zoom-in", cx));
         render_frames(window);
         assert!(frame(window).width > dialog.width);
+        assert_eq!(disabled(window), [false, false, false]);
         window.update(|window, cx| window.click("media-viewer-zoom-fit", cx));
         render_frames(window);
         assert_eq!(frame(window), dialog);
+    }
+
+    #[gpui_kit::test]
+    fn closing_before_the_source_resolves_never_starts_playback(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (runtime, _fake) = cx.update(test_support::install);
+        let (viewer, window) = cx.add_window_view(MediaViewer::new);
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test(
+                    vec![playback_item("late", "late.webm", AssetType::Video)],
+                    0,
+                    None,
+                    window,
+                    cx,
+                );
+                viewer.request_close(window, cx);
+            });
+        });
+        window.run_until_parked();
+        assert!(window.update(|_, cx| viewer.read(cx).is_open()));
+        assert!(window.update(|_, cx| runtime.read(cx).current().is_none()));
+        assert!(window.update(|_, cx| viewer.read(cx).player.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn dialog_accepts_input_once_it_has_faded_in(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let motion = cx.update(|cx| cx.global::<AppTheme>().style.motion.clone());
+        let (viewer, window) = cx.add_window_view(MediaViewer::new);
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test_in(
+                    MediaPreviewMode::Dialog,
+                    vec![image_item("faded")],
+                    0,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+        });
+        let step = Duration::from_millis(10);
+        let mut elapsed = Duration::ZERO;
+        let open = |window: &mut gpui::VisualTestContext| {
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                viewer
+                    .read(cx)
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.phase == ViewerPhase::Open)
+            })
+        };
+        while !open(window) && elapsed < motion.slow {
+            window.background_executor.advance_clock(step);
+            window.run_until_parked();
+            elapsed += step;
+        }
+        assert!(elapsed >= motion.fast, "opened after {elapsed:?}");
+        assert!(elapsed < motion.normal, "opened after {elapsed:?}");
+    }
+
+    #[gpui_kit::test]
+    fn finished_decodes_do_not_cut_the_zoom_delay_short(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (viewer, window) = cx.add_window_view(MediaViewer::new);
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_session(
+                    SessionRequest {
+                        app: Some(harness.handle()),
+                        items: vec![sized_image_item("delayed")],
+                        index: 0,
+                        origin: None,
+                        compare: None,
+                        mode: MediaPreviewMode::Fullscreen,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        render_frames(window);
+        let waiting = |window: &mut gpui::VisualTestContext| {
+            window.update(|_, cx| viewer.read(cx).interest_task.is_some())
+        };
+        window.update(|window, cx| window.press("+", cx));
+        assert!(waiting(window));
+        window.update(|_, cx| {
+            let cache = viewer.read(cx).cache.clone().expect("viewer cache");
+            cache.update(cx, |_, cx| cx.notify());
+        });
+        window.run_until_parked();
+        assert!(waiting(window));
+        render_frames(window);
+        assert!(!waiting(window));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
@@ -5871,16 +6016,7 @@ mod tests {
             })
         };
         let two = ElementId::from("two");
-        assert_eq!(
-            open(None),
-            (
-                vec![
-                    (two.clone(), DecodeTier::Thumbnail),
-                    (two.clone(), DecodeTier::Viewer),
-                ],
-                false,
-            )
-        );
+        assert_eq!(open(None), (vec![(two.clone(), DecodeTier::Viewer)], false));
         let origin =
             ViewerOrigin::new(two.clone(), Bounds::default(), focus).thumbnail(placeholder(80, 40));
         assert_eq!(open(Some(origin)), (vec![(two, DecodeTier::Viewer)], true));

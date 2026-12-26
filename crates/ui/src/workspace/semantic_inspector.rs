@@ -19132,7 +19132,8 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let origin = window.focused(cx).zip(presentation).map(|(focus, presentation)| {
+        let origin = presentation.map(|presentation| {
+            let focus = window.focused(cx).unwrap_or_else(|| cx.focus_handle());
             ViewerOrigin::new(item.id().clone(), Bounds::default(), focus).thumbnail(presentation)
         });
         let handle = self.app_state.read(cx).handle().clone();

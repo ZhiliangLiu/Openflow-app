@@ -1501,7 +1501,7 @@ pub(crate) fn show_install_confirmation(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if window.has_active_dialog(cx) {
+    if MediaViewer::modal_active(window, cx) {
         return;
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
@@ -1922,7 +1922,7 @@ pub(crate) fn show_uninstall_confirmation(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if window.has_active_dialog(cx) {
+    if MediaViewer::modal_active(window, cx) {
         return;
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
@@ -2074,7 +2074,7 @@ pub(crate) fn show_delete_data_confirmation(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if window.has_active_dialog(cx) {
+    if MediaViewer::modal_active(window, cx) {
         return;
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
@@ -2225,7 +2225,7 @@ pub(crate) fn show_plugin_action_confirmation(
     cx: &mut App,
     on_confirm: PluginDialogHandler,
 ) {
-    if window.has_active_dialog(cx) {
+    if MediaViewer::modal_active(window, cx) {
         return;
     }
     restore.focus(window, cx);

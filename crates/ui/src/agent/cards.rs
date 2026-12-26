@@ -199,12 +199,10 @@ fn attachment_frame(
         .focus_visible(move |style| style.shadow(focus_ring))
         .cursor_default()
         .on_click(move |_, window, cx| {
-            let origin = window.focused(cx).zip(presentation.clone()).map(
-                |(focus, presentation)| {
-                    ViewerOrigin::new(item_id.clone(), Bounds::default(), focus)
-                        .thumbnail(presentation)
-                },
-            );
+            let origin = presentation.clone().map(|presentation| {
+                let focus = window.focused(cx).unwrap_or_else(|| cx.focus_handle());
+                ViewerOrigin::new(item_id.clone(), Bounds::default(), focus).thumbnail(presentation)
+            });
             let outcome = MediaViewer::open(
                 app.clone(),
                 images.as_ref().clone(),
