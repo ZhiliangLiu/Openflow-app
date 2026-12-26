@@ -1320,56 +1320,6 @@ async fn prompt_help_gives_a_shot_the_real_frames_and_prompts_of_its_neighbors()
     app.shutdown().await.expect("shutdown");
 }
 
-#[tokio::test]
-async fn a_prompt_is_outdated_until_it_or_its_clip_is_newer_than_the_source_clip() {
-    let temp = tempfile::tempdir().expect("temp");
-    let frames = FakeMediaFactsBackend::new();
-    let (mut app, handle) = common::start_app(&temp).await;
-    let directory = create_prompt_project(&handle, &temp).await;
-    write_shot(&handle, "opening", "Opening", "", "He walks to the door.").await;
-    write_shot(
-        &handle,
-        "closing",
-        "Closing",
-        "<ref role=\"sequence\" target=\"opening\" />",
-        "He looks out.",
-    )
-    .await;
-    write_shot(&handle, "unlinked", "Unlinked", "", "Rain on a window.").await;
-    adopt_clip(&handle, &directory, &frames, "opening").await;
-    let hour = Duration::from_secs(3_600);
-    for node in ["closing", "unlinked"] {
-        set_age(
-            &directory,
-            &format!("canvases/main/nodes/{node}.xml"),
-            hour * 2,
-        );
-    }
-    set_age(&directory, "canvases/main/results/opening.json", hour);
-    handle
-        .refresh_semantic_snapshot()
-        .await
-        .expect("refresh snapshot");
-    let source = async |node: &str| {
-        handle
-            .newer_source_shot(node_key(&SymbolId::parse(node).expect("node id")))
-            .await
-            .expect("newer source shot")
-    };
-    assert_eq!(source("closing").await.as_deref(), Some("Opening"));
-    assert_eq!(source("opening").await, None);
-    assert_eq!(source("unlinked").await, None);
-
-    adopt_clip(&handle, &directory, &frames, "closing").await;
-    assert_eq!(source("closing").await, None);
-
-    set_age(&directory, "canvases/main/results/closing.json", hour * 2);
-    assert_eq!(source("closing").await.as_deref(), Some("Opening"));
-    set_age(&directory, "canvases/main/nodes/closing.xml", Duration::ZERO);
-    assert_eq!(source("closing").await, None);
-    app.shutdown().await.expect("shutdown");
-}
-
 async fn write_video_node(handle: &app::AppHandle, id: &str, provider: &str, model: &str) {
     let xml = format!(
         "<video-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"{provider}\" model=\"{model}\" />\n  <prompt>Rain.</prompt>\n</video-gen>\n"

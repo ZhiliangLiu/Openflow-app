@@ -842,11 +842,6 @@ pub struct SemanticInspector {
     pending_inputs_focus: Option<String>,
     generation_schema_loading: bool,
     generation_schema_error: Option<SharedString>,
-    newer_source_shot: Option<String>,
-    newer_source_shot_task: Option<Task<()>>,
-    staleness: app::NodeStaleness,
-    staleness_expanded: bool,
-    staleness_job: Option<(CancellationToken, Task<()>)>,
     model_switch: Option<ModelSwitchBaseline>,
     continuity: Option<app::ContinuityView>,
     continuity_expanded: bool,
@@ -1162,16 +1157,12 @@ impl SemanticInspector {
                 }
                 crate::state::AppStateEvent::ExternalChange { path, .. } => {
                     this.media_file_changed(path.as_str(), window, cx);
-                    if path.as_str().starts_with("media/") {
-                        this.refresh_staleness(cx);
-                    }
                 }
                 crate::state::AppStateEvent::SettingsChanged
                 | crate::state::AppStateEvent::CapabilitiesChanged
                 | crate::state::AppStateEvent::PluginsChanged
                 | crate::state::AppStateEvent::PluginSettingsChanged { .. } => {
                     this.refresh_generation_choices(window, cx);
-                    this.refresh_staleness(cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
                     this.sync_generation_ticker(cx);
@@ -1288,11 +1279,6 @@ impl SemanticInspector {
             pending_inputs_focus: None,
             generation_schema_loading: false,
             generation_schema_error: None,
-            newer_source_shot: None,
-            newer_source_shot_task: None,
-            staleness: app::NodeStaleness::Indeterminate,
-            staleness_expanded: false,
-            staleness_job: None,
             model_switch: None,
             continuity: None,
             continuity_expanded: false,
@@ -2278,8 +2264,6 @@ impl SemanticInspector {
         self._generation_param_subscriptions.clear();
         self.generation_schema_loading = false;
         self.generation_schema_error = None;
-        self.newer_source_shot = None;
-        self.newer_source_shot_task = None;
         self.clear_generation_checks();
         self.generation_busy = false;
         self.generation_error = None;
@@ -7693,16 +7677,6 @@ fn bound_video_clip(
         .and_then(|path| app::WorkspacePath::parse(&path).ok())
 }
 
-fn stale_reason_key(reason: app::StaleReason) -> &'static str {
-    match reason {
-        app::StaleReason::PromptChanged => "workspace.inspector.stale.reason.prompt",
-        app::StaleReason::ParamsOrModelChanged => "workspace.inspector.stale.reason.model",
-        app::StaleReason::ReferenceMediaChanged => "workspace.inspector.stale.reason.media",
-        app::StaleReason::UpstreamOutputChanged => "workspace.inspector.stale.reason.upstream",
-        _ => "workspace.inspector.stale.reason.unknown",
-    }
-}
-
 fn advisory_line(text: String, cx: &App) -> AnyElement {
     let color = cx.global::<AppTheme>().colors.text.secondary;
     typography(
@@ -12140,8 +12114,6 @@ impl SemanticInspector {
             self.generation_preview_expanded = false;
             self.incompatible_params.clear();
             self.generation_error = None;
-            self.newer_source_shot = None;
-            self.newer_source_shot_task = None;
             self.clear_generation_checks();
             self.inputs_frame_editor = None;
             self.inputs_error = None;
@@ -12323,24 +12295,15 @@ impl SemanticInspector {
             self.rebuild_schema_inputs(window, cx);
         }
         self.refresh_generation_schema(window, cx);
-        self.refresh_newer_source_shot(cx);
-        self.refresh_staleness(cx);
         self.refresh_continuity(cx);
         self.refresh_last_frame_times(&row, snapshot, cx);
         self.sync_title_card_preview_state(node_changed, source_signature, window, cx);
     }
 
     fn clear_generation_checks(&mut self) {
-        for (cancel, _) in self
-            .staleness_job
-            .take()
-            .into_iter()
-            .chain(self.last_frame_job.take())
-        {
+        if let Some((cancel, _)) = self.last_frame_job.take() {
             cancel.cancel();
         }
-        self.staleness = app::NodeStaleness::Indeterminate;
-        self.staleness_expanded = false;
         self.last_frame_times.clear();
         self.model_switch = None;
         self.continuity = None;
@@ -12546,43 +12509,6 @@ impl SemanticInspector {
         )
     }
 
-    fn refresh_staleness(&mut self, cx: &mut Context<Self>) {
-        let Some(node) = self.generation_node_id() else {
-            return;
-        };
-        if let Some((cancel, _)) = self.staleness_job.take() {
-            cancel.cancel();
-        }
-        let node_key = self.generation_node_key(&node, cx);
-        let handle = self.app_state.read(cx).handle().clone();
-        let cancel = CancellationToken::new();
-        let job_cancel = cancel.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let staleness = match handle.node_staleness_summary(node_key, job_cancel).await {
-                Ok(staleness) => staleness,
-                Err(error) => {
-                    if error.code().as_str() == "app.cancelled" {
-                        return;
-                    }
-                    logging::debug!(
-                        error.code = %error.code(),
-                        "inspector staleness unavailable"
-                    );
-                    app::NodeStaleness::Indeterminate
-                }
-            };
-            if let Err(error) = this.update(cx, |inspector, cx| {
-                if inspector.staleness != staleness {
-                    inspector.staleness = staleness;
-                    cx.notify();
-                }
-            }) {
-                logging::debug!(reason = ?error, "inspector staleness update dropped");
-            }
-        });
-        self.staleness_job = Some((cancel, task));
-    }
-
     fn refresh_last_frame_times(
         &mut self,
         row: &app::SymbolRow,
@@ -12635,130 +12561,6 @@ impl SemanticInspector {
             }
         });
         self.last_frame_job = Some((cancel, task));
-    }
-
-    fn staleness_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.staleness.is_stale()
-            || self.active_generation_status(cx).is_some()
-            || self.generation_run_active(cx)
-        {
-            return None;
-        }
-        let theme = cx.global::<AppTheme>().clone();
-        let busy = self.saving || self.generation_busy;
-        let configured = self.generation_recipe_configured();
-        let expanded = self.staleness_expanded;
-        let mut regenerate = action_button_sized(
-            "generation-stale-regenerate",
-            configured && !busy,
-            Size::Small,
-            cx,
-        )
-        .label(if self.is_title_card_recipe() {
-            t!("title_card.action.render")
-        } else {
-            t!("workspace.inspector.stale.regenerate")
-        })
-        .on_click(cx.listener(|inspector, _, window, cx| {
-            inspector.generate_selected(window, cx);
-        }));
-        if !configured {
-            regenerate = regenerate
-                .tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
-        } else if busy {
-            regenerate =
-                regenerate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
-        }
-        let mut alert = InlineAlert::new(
-            "generation-stale-alert",
-            t!("workspace.inspector.stale.title"),
-        )
-        .tone(StatusTone::Warning);
-        if !expanded {
-            alert = alert.detail(t!("workspace.inspector.stale.detail"));
-        }
-        Some(
-            v_flex()
-                .id("generation-stale")
-                .test_support()
-                .w_full()
-                .min_w_0()
-                .gap(theme.style.space.control_gap)
-                .child(alert)
-                .when(expanded, |panel| {
-                    panel.children(self.staleness.reasons().iter().map(|reason| {
-                        typography(div().w_full(), TypographyRole::Body, Size::Small, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(SharedString::from(
-                                t!(stale_reason_key(*reason)).into_owned(),
-                            ))
-                    }))
-                })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            action_button_sized(
-                                "generation-stale-reasons",
-                                true,
-                                Size::Small,
-                                cx,
-                            )
-                            .ghost()
-                            .label(if expanded {
-                                t!("workspace.inspector.stale.hide_changes")
-                            } else {
-                                t!("workspace.inspector.stale.show_changes")
-                            })
-                            .aria_expanded(expanded)
-                            .on_click(cx.listener(|inspector, _, _, cx| {
-                                inspector.staleness_expanded = !inspector.staleness_expanded;
-                                cx.notify();
-                            })),
-                        )
-                        .child(regenerate),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn refresh_newer_source_shot(&mut self, cx: &mut Context<Self>) {
-        let Some(node) = self.generation_node_id() else {
-            return;
-        };
-        let node_key = self.generation_node_key(&node, cx);
-        let handle = self.app_state.read(cx).handle().clone();
-        let receiver = crate::state::runtime::spawn(async move {
-            handle.newer_source_shot(node_key).await
-        });
-        self.newer_source_shot_task = Some(cx.spawn(async move |this, cx| {
-            let result = match receiver.await {
-                Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::runtime_unavailable()),
-            };
-            let source = match result {
-                Ok(source) => source,
-                Err(error) => {
-                    logging::debug!(
-                        error.code = %error.code(),
-                        "newer source shot lookup failed"
-                    );
-                    None
-                }
-            };
-            if let Err(error) = this.update(cx, |inspector, cx| {
-                if inspector.newer_source_shot != source {
-                    inspector.newer_source_shot = source;
-                    cx.notify();
-                }
-            }) {
-                logging::debug!(reason = ?error, "newer source shot update dropped");
-            }
-        }));
     }
 
     fn refresh_generation_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -16606,7 +16408,6 @@ impl SemanticInspector {
             });
         let output_block = generation_output_media(row, snapshot, self.generation_output_revision)
             .map(|output| self.generation_output_block(row, output, window, cx));
-        let staleness_notice = self.staleness_notice(cx);
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let sequence_panel = self.generation_sequence_panel(row, snapshot, window, cx);
         let proposal_actions = self
@@ -17343,7 +17144,6 @@ impl SemanticInspector {
             .when_some(running_banner, |panel, banner| panel.child(banner))
             .when_some(source_link, |panel, link| panel.child(link))
             .when_some(output_block, |panel, output| panel.child(output))
-            .when_some(staleness_notice, |panel, notice| panel.child(notice))
             .when(!title_card_model, |panel| {
                 panel.child(
                 Field::new(t!("workspace.inspector.generation.prompt")).child(
@@ -17351,20 +17151,6 @@ impl SemanticInspector {
                         .w_full()
                         .min_w_0()
                         .gap_1()
-                        .children(self.newer_source_shot.clone().map(|name| {
-                            InlineAlert::new(
-                                "generation-prompt-outdated",
-                                t!("workspace.inspector.prompt_help.outdated_title").into_owned(),
-                            )
-                            .tone(StatusTone::Warning)
-                            .detail(
-                                t!(
-                                    "workspace.inspector.prompt_help.outdated_detail",
-                                    name = name
-                                )
-                                .into_owned(),
-                            )
-                        }))
                         .capture_key_down(cx.listener(
                             |inspector, event: &KeyDownEvent, window, cx| {
                                 if inspector.handle_prompt_key(event, window, cx) {

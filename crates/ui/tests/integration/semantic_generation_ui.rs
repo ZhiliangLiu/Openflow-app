@@ -582,7 +582,7 @@ fn ai_help_action_opens_the_prompt_help_bar_and_disables_on_locked_nodes(
 }
 
 #[gpui_kit::test]
-fn a_prompt_older_than_its_source_clip_is_marked_and_can_match_its_neighbors(
+fn ai_help_on_a_video_node_can_match_its_neighbors(
     cx: &mut TestAppContext,
 ) {
     let runtime = start_runtime();
@@ -615,19 +615,6 @@ fn a_prompt_older_than_its_source_clip_is_marked_and_can_match_its_neighbors(
 </video-gen>
 "#,
     );
-    write_file(
-        &handle,
-        &runtime,
-        "canvases/main/results/opening.json",
-        r#"{"version":2,"node":"opening","src":"media/outputs/opening.mp4"}"#,
-    );
-    std::fs::File::open(directory.path().join("canvases/main/nodes/closing.xml"))
-        .expect("open node")
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600)),
-        )
-        .expect("set modified time");
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -636,10 +623,12 @@ fn a_prompt_older_than_its_source_clip_is_marked_and_can_match_its_neighbors(
     window.update(|window, cx| {
         inspector.update(cx, |inspector, cx| inspector.select("closing", window, cx));
     });
-    wait_until(&runtime, window, "outdated prompt mark", |window| {
+    wait_until(&runtime, window, "AI help button", |window| {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-            window.try_find("generation-prompt-outdated").is_some()
+            window
+                .try_find("generation-ai-help")
+                .is_some_and(|button| button.disabled() != Some(true))
         })
     });
     window.simulate_resize(size(px(420.), px(620.)));
@@ -656,7 +645,6 @@ fn a_prompt_older_than_its_source_clip_is_marked_and_can_match_its_neighbors(
         assert!(bar.top() >= visible.top() && bar.bottom() <= visible.bottom());
         inspector.update(cx, |inspector, cx| inspector.select("shot01", window, cx));
         window.draw(cx).clear(cx);
-        assert!(window.try_find("generation-prompt-outdated").is_none());
         window.click("generation-ai-help", cx);
         window.draw(cx).clear(cx);
         assert!(window.try_find("prompt-help-chip-write_fully").is_some());

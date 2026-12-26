@@ -1556,27 +1556,6 @@ async fn step_gate_waits_for_adoption_and_applies_actual_price_after_marker_chan
         .await
         .expect("adopt mid");
     assert!(directory.join("canvases/main/results/mid.json").is_file());
-    let staleness = async || {
-        handle
-            .node_staleness_summary(node_key("mid"), CancellationToken::new())
-            .await
-            .expect("mid staleness")
-    };
-    assert_eq!(staleness().await, app::NodeStaleness::Fresh);
-    edit_file(
-        &handle,
-        "canvases/main/nodes/mid.xml",
-        r#"<video-gen id="mid" name="Mid">
-  <params provider="studio" model="video-preview" />
-  <prompt>slower mid NODE_MID @{base/end}</prompt>
-</video-gen>
-"#,
-    )
-    .await;
-    assert_eq!(
-        staleness().await.reasons(),
-        [app::StaleReason::PromptChanged]
-    );
     app.shutdown().await.expect("shutdown");
 }
 

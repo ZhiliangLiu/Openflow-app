@@ -59,9 +59,6 @@ canvas.semantic.status.missing:
 canvas.semantic.status.invalid:
   en: 'Needs a fix'
   zh-CN: '需要修复'
-canvas.semantic.status.stale:
-  en: 'May be outdated'
-  zh-CN: '可能过期'
 canvas.semantic.status.locked:
   en: 'Locked'
   zh-CN: '已锁定'

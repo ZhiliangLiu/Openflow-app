@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use app::playback::{
     AudioMetadata, BgraFrame, ExtractionId, ExtractionRequest, ExtractionResult,
@@ -2722,28 +2722,6 @@ fn ensure_spine_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
         .map_err(|error| format!("failed to prepare spine project: {error:?}"))
 }
 
-fn set_spine_source_clip(directory: &Path, adopted: bool) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("failed to set the spine source clip: {error}");
-    let result = directory.join("canvases/main/results/shot-01.json");
-    if !adopted {
-        return match std::fs::remove_file(&result) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(error)),
-            Ok(()) | Err(_) => Ok(()),
-        };
-    }
-    let outputs = directory.join("media/outputs");
-    std::fs::create_dir_all(&outputs).map_err(failed)?;
-    std::fs::create_dir_all(directory.join("canvases/main/results")).map_err(failed)?;
-    std::fs::write(outputs.join("shot-01.mp4"), snapshot_video_bytes()).map_err(failed)?;
-    let adoption = json!({"version": 2, "node": "shot-01", "src": "media/outputs/shot-01.mp4"});
-    std::fs::write(result, adoption.to_string()).map_err(failed)?;
-    std::fs::File::open(directory.join("canvases/main/nodes/shot-02.xml"))
-        .and_then(|node| {
-            node.set_times(std::fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
-        })
-        .map_err(failed)
-}
-
 fn open_snapshot_prompt_help(
     window_handle: AnyWindowHandle,
     cx: &mut HeadlessAppContext,
@@ -2752,10 +2730,9 @@ fn open_snapshot_prompt_help(
         let opened = cx
             .update_window(window_handle, |_, window, cx| {
                 window.render_frame(cx);
-                let ready = window.try_find("generation-prompt-outdated").is_some()
-                    && window
-                        .try_find("generation-ai-help")
-                        .is_some_and(|button| button.disabled() != Some(true));
+                let ready = window
+                    .try_find("generation-ai-help")
+                    .is_some_and(|button| button.disabled() != Some(true));
                 if ready {
                     window.click("generation-ai-help", cx);
                 }
@@ -2769,7 +2746,7 @@ fn open_snapshot_prompt_help(
         settle(cx, Duration::from_millis(10));
         pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
     }
-    Err("the outdated prompt notice did not appear".to_owned())
+    Err("the AI help button did not become available".to_owned())
 }
 
 fn arrange_spine_snapshot_canvas(
@@ -3868,10 +3845,6 @@ fn capture_route(
     }
     if spine {
         ensure_spine_project(environment.projects)?;
-        set_spine_source_clip(
-            environment.projects.spine_directory,
-            spec.fixture == FixtureState::SemanticPromptHelp,
-        )?;
         switch_snapshot_project(
             environment.projects,
             environment.projects.spine_directory,

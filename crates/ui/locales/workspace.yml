@@ -908,36 +908,6 @@ workspace.inspector.inputs.picker_source_node:
 workspace.inspector.inputs.picker_source_media:
   en: 'Media'
   zh-CN: '媒体'
-workspace.inspector.stale.title:
-  en: 'This result may be outdated'
-  zh-CN: '当前结果可能过期'
-workspace.inspector.stale.detail:
-  en: 'The node changed after this result was adopted. The result stays adopted until you choose another one.'
-  zh-CN: '采纳此结果后，节点内容有变动。在你另选结果之前，它会一直保持采纳。'
-workspace.inspector.stale.show_changes:
-  en: 'Show changes'
-  zh-CN: '查看变动'
-workspace.inspector.stale.hide_changes:
-  en: 'Hide changes'
-  zh-CN: '收起变动'
-workspace.inspector.stale.regenerate:
-  en: 'Regenerate'
-  zh-CN: '重新生成'
-workspace.inspector.stale.reason.prompt:
-  en: 'The prompt or text it references changed.'
-  zh-CN: '提示词或它引用的文字有变动。'
-workspace.inspector.stale.reason.model:
-  en: 'The model or its parameters changed.'
-  zh-CN: '模型或参数有变动。'
-workspace.inspector.stale.reason.media:
-  en: 'Reference media changed.'
-  zh-CN: '参考媒体有变动。'
-workspace.inspector.stale.reason.upstream:
-  en: 'The adopted result of an upstream node changed.'
-  zh-CN: '上游节点采纳的结果有变动。'
-workspace.inspector.stale.reason.unknown:
-  en: 'The generation request no longer matches the one behind this result.'
-  zh-CN: '当前生成请求与产生此结果的请求不一致。'
 workspace.inspector.sequence.title:
   en: 'Shot sequence'
   zh-CN: '镜头顺序'

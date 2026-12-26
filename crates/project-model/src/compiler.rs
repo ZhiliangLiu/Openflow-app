@@ -5262,10 +5262,6 @@ impl CompilePlan {
         &self.legacy_fingerprint
     }
 
-    pub fn matches_recorded(&self, recorded: &str) -> bool {
-        recorded == self.fingerprint.as_str() || recorded == self.legacy_fingerprint.as_str()
-    }
-
     pub fn content_bound(&self) -> bool {
         self.content_bound
     }
