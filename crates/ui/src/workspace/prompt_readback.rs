@@ -37,6 +37,7 @@ pub(crate) enum ReadbackTarget {
 pub(crate) struct ReadbackSources {
     pub(crate) current: String,
     pub(crate) unsaved: bool,
+    pub(crate) settings_unsaved: bool,
     pub(crate) proposal: Option<String>,
     pub(crate) request: Option<String>,
 }
@@ -163,10 +164,6 @@ impl PromptReadbackPanel {
         &self.node
     }
 
-    pub(crate) fn is_expanded(&self) -> bool {
-        self.expanded
-    }
-
     pub(crate) fn sync(&mut self, sources: ReadbackSources, cx: &mut Context<Self>) {
         if self.sources == sources {
             return;
@@ -198,7 +195,9 @@ impl PromptReadbackPanel {
             ReadbackStatus::Reading
         } else if self.checking {
             ReadbackStatus::Checking
-        } else if self.view.as_ref().is_some_and(|view| view.readback().is_some()) {
+        } else if !self.sources.settings_unsaved
+            && self.view.as_ref().is_some_and(|view| view.readback().is_some())
+        {
             ReadbackStatus::UpToDate
         } else if self.last.is_some() {
             ReadbackStatus::OutOfDate
@@ -247,7 +246,7 @@ impl PromptReadbackPanel {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        if !self.reading {
+        if !self.reading && !self.sources.settings_unsaved {
             self.run(true, cx);
         }
     }
@@ -256,6 +255,9 @@ impl PromptReadbackPanel {
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.load = self.load.wrapping_add(1);
+        if read && self.checking {
+            self.view = None;
+        }
         self.reading = read;
         self.checking = !read;
         self.changed_while_reading = false;
@@ -353,14 +355,17 @@ impl PromptReadbackPanel {
         } else {
             let mut button = action_button_sized(
                 "prompt-readback-read",
-                !self.model_missing,
+                !self.model_missing && !self.sources.settings_unsaved,
                 Size::Small,
                 cx,
             )
             .secondary()
             .label(t!("prompt_readback.read"))
             .on_click(cx.listener(|panel, _, _, cx| panel.read(cx)));
-            if self.model_missing {
+            if self.sources.settings_unsaved {
+                button =
+                    button.tooltip(t!("prompt_readback.settings_unsaved").into_owned());
+            } else if self.model_missing {
                 button = button.tooltip(t!("prompt_readback.no_model_body").into_owned());
             }
             button
@@ -431,6 +436,9 @@ impl PromptReadbackPanel {
                     )
                     .when(status != ReadbackStatus::UpToDate, |row| row.child(action)),
             )
+            .when(self.sources.settings_unsaved, |body| {
+                body.child(caption(t!("prompt_readback.settings_unsaved").into_owned()))
+            })
             .when(self.model_missing, |body| {
                 body.child(
                     InlineAlert::new(
@@ -469,6 +477,10 @@ impl PromptReadbackPanel {
                         .tone(StatusTone::Warning),
                     )
                 },
+            )
+            .when_some(
+                self.view.as_ref().and_then(storyboard_note),
+                |body, note| body.child(caption(note)),
             )
             .when_some(self.sources.request.clone(), |body, request| {
                 body.child(text_block(
@@ -613,6 +625,19 @@ fn mismatch_text(mismatch: &PromptReadbackMismatch) -> String {
         }
         _ => String::new(),
     }
+}
+
+fn storyboard_note(view: &PromptReadbackView) -> Option<String> {
+    let note = if view.storyboard_ambiguous() {
+        t!("prompt_readback.storyboard_ambiguous")
+    } else if view.storyboard().is_empty() {
+        t!("prompt_readback.storyboard_missing")
+    } else if view.has_unmarked_storyboard_dialogue() {
+        t!("prompt_readback.storyboard_unmarked")
+    } else {
+        return None;
+    };
+    Some(note.into_owned())
 }
 
 fn input_text(input: &PromptReadbackInput) -> String {
@@ -798,6 +823,7 @@ mod tests {
         ReadbackSources {
             current: current.to_owned(),
             unsaved: false,
+            settings_unsaved: false,
             proposal: proposal.map(str::to_owned),
             request: None,
         }
@@ -874,6 +900,54 @@ mod tests {
         });
         wait_for(&project, window, &panel, ReadbackStatus::UpToDate);
         assert_eq!(requests(), 2);
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn unsaved_settings_and_failed_readings_never_look_up_to_date(cx: &mut TestAppContext) {
+        let project = start_project(cx);
+        let node = NodeKey::new(
+            app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("canvas")),
+            app::SymbolId::parse("clip").expect("node"),
+        );
+        let state = project.state.clone();
+        let (panel, window) = cx.add_window_view(|_, cx| {
+            PromptReadbackPanel::new(state, None, node, sources("She waits.", None), cx)
+        });
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_expanded(true, cx);
+                panel.read(cx);
+            });
+        });
+        wait_for(&project, window, &panel, ReadbackStatus::UpToDate);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let unsaved = ReadbackSources {
+                    settings_unsaved: true,
+                    ..sources("She waits.", None)
+                };
+                panel.sync(unsaved, cx);
+                assert_eq!(panel.status(), ReadbackStatus::OutOfDate);
+                panel.read(cx);
+                assert_eq!(panel.status(), ReadbackStatus::OutOfDate);
+                panel.sync(sources("She waits.", None), cx);
+                assert_eq!(panel.status(), ReadbackStatus::UpToDate);
+
+                panel.sync(sources("She runs.", None), cx);
+                assert_eq!(panel.status(), ReadbackStatus::Checking);
+                panel.read(cx);
+                let error = AppError::new(app::ErrorCode::from_static(
+                    "app.prompt_readback_invalid",
+                ));
+                panel.finish(true, Err(error), cx);
+                assert_eq!(panel.status(), ReadbackStatus::OutOfDate);
+            });
+        });
+        assert_eq!(project.provider.recorded_requests().len(), 1);
         project
             .runtime
             .block_on(project.harness.shutdown())

@@ -20,9 +20,18 @@ prompt_readback.scope.unsaved:
 prompt_readback.scope.proposal:
   en: 'Reading target: the AI proposal, not applied yet'
   zh-CN: '回读对象：尚未采纳的 AI 建议'
-prompt_readback.params_unsaved:
-  en: 'Unsaved parameter changes are not included in the readback. Save them first.'
-  zh-CN: '回读不包含未保存的参数修改。请先保存。'
+prompt_readback.settings_unsaved:
+  en: 'Save your parameter, model or input changes before you read back. A readback covers saved settings only.'
+  zh-CN: '请先保存参数、模型或输入的修改再回读。回读只依据已保存的设置。'
+prompt_readback.storyboard_missing:
+  en: 'No storyboard lists this shot, so nothing was compared with one.'
+  zh-CN: '没有分镜表列出此镜头，因此未与分镜表比较。'
+prompt_readback.storyboard_ambiguous:
+  en: 'It is unclear which storyboard rows belong to this shot, so they were not compared.'
+  zh-CN: '无法确定哪些分镜表内容属于此镜头，因此未作比较。'
+prompt_readback.storyboard_unmarked:
+  en: 'The storyboard sound cell has text without a speaker label or quotation marks. That text was not compared.'
+  zh-CN: '分镜表的声音栏中有未标说话人、也未加引号的文字，这部分未作比较。'
 prompt_readback.status.reading:
   en: 'Reading back…'
   zh-CN: '正在回读…'

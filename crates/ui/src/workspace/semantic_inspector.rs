@@ -1195,6 +1195,7 @@ impl SemanticInspector {
         let visibility_subscription = cx.observe_window_visibility(window, |this, _, window, cx| {
             this.set_window_active(window.is_window_active() && window.is_visible(), cx);
         });
+        let readback_subscription = cx.observe_self(Self::sync_prompt_readback);
         let window_active = window.is_window_active() && window.is_visible();
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET, cx));
@@ -1353,6 +1354,7 @@ impl SemanticInspector {
                 observed,
                 activation_subscription,
                 visibility_subscription,
+                readback_subscription,
                 reference_details_subscription,
             ],
         };
@@ -1410,6 +1412,9 @@ impl SemanticInspector {
                 .generation_recipe
                 .as_ref()
                 .is_some_and(|recipe| recipe.prompt() != current),
+            settings_unsaved: self.saving
+                || self.inputs_frame_editor.is_some()
+                || self.generation_params_unsaved(cx),
             current,
             proposal: self
                 .prompt_help_bar
@@ -13910,6 +13915,13 @@ impl SemanticInspector {
         self.app_state.read(cx).node_key(node)
     }
 
+    fn generation_params_unsaved(&self, cx: &App) -> bool {
+        self.generation_recipe.as_ref().is_some_and(|recipe| {
+            effective_params(self.generation_schema.as_ref(), &self.schema_params(cx))
+                != effective_params(self.generation_schema.as_ref(), recipe.params())
+        })
+    }
+
     fn generation_recipe_dirty(&self, cx: &App) -> bool {
         let Some(recipe) = self.generation_recipe.as_ref() else {
             return false;
@@ -17147,13 +17159,6 @@ impl SemanticInspector {
         )
         .into_owned();
         let recipe_dirty = self.generation_recipe_dirty(cx);
-        let params_unsaved = self
-            .prompt_readback
-            .as_ref()
-            .is_some_and(|panel| panel.read(cx).is_expanded())
-            && self.generation_recipe.as_ref().is_some_and(|recipe| {
-                recipe.clone().with_params(self.schema_params(cx)) != *recipe
-            });
         let (model_switch_banner, model_fit, continuity) = if self.is_video_shot() {
             let prompt = self.live_prompt(cx);
             let inputs = shot_input_counts(
@@ -17337,18 +17342,7 @@ impl SemanticInspector {
                             panel.child(self.revealed_prompt_help(bar))
                         })
                         .when_some(self.prompt_readback.clone(), |panel, readback| {
-                            panel.child(readback).when(params_unsaved, |panel| {
-                                panel.child(
-                                    typography(
-                                        div().w_full(),
-                                        TypographyRole::Caption,
-                                        ComponentSize::Small,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.muted)
-                                    .child(t!("prompt_readback.params_unsaved")),
-                                )
-                            })
+                            panel.child(readback)
                         })
                         .when_some(preview, |panel, preview| panel.child(preview)),
                 ),
@@ -20480,6 +20474,21 @@ fn schema_parameter_entries(
             let value = input.read(cx).value().trim().to_owned();
             (!value.is_empty()).then(|| (field.key().to_owned(), value))
         })
+        .collect()
+}
+
+fn effective_params(
+    schema: Option<&app::SemanticModelSchema>,
+    params: &[(String, String)],
+) -> BTreeMap<String, String> {
+    schema
+        .into_iter()
+        .flat_map(|schema| schema.parameters())
+        .filter_map(|field| {
+            let value = field.default_value().filter(|value| !value.is_empty())?;
+            Some((field.key().to_owned(), value.to_owned()))
+        })
+        .chain(params.iter().cloned())
         .collect()
 }
 

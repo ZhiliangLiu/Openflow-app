@@ -147,6 +147,8 @@ async fn reading_back_sends_only_the_compiled_text_and_its_input_list() {
     assert_eq!(readback.dialogue()[0].text(), "末班车走了。");
     assert!(view.mismatches().is_empty());
     assert_eq!(view.storyboard()[0].opening_state, "她坐着");
+    let marker = view.inputs()[0].marker().expect("input marker");
+    assert!(view.compiled_text().contains(marker));
 
     let requests = server.recorded_requests();
     assert_eq!(requests.len(), 2);
