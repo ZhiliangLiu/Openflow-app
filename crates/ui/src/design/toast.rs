@@ -9,12 +9,12 @@ use gpui_kit::base::{
     v_flex,
 };
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _};
+use gpui_kit::component::{Disableable, Icon, Sizable as _, Size, WindowExt as _, label::Label};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, deferred, div,
+    Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -22,7 +22,7 @@ use theme::{AppTheme, TypographyRole};
 use super::icons::{Concept, concept, status};
 use super::status::StatusTone;
 use super::surface::{Surface, SurfaceVariant};
-use super::{action_button, action_button_sized, typography};
+use super::{IconButton, action_button, action_button_sized, typography};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 const INFO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -75,6 +75,8 @@ pub(crate) struct Toast {
     content: Option<ToastContent>,
     on_close: Option<Box<ToastCallback>>,
     autohide: bool,
+    copy_text: Option<SharedString>,
+    copy_button_id: Option<ElementId>,
 }
 
 impl Toast {
@@ -87,6 +89,8 @@ impl Toast {
             content: None,
             on_close: None,
             autohide: true,
+            copy_text: None,
+            copy_button_id: None,
         }
     }
 
@@ -131,6 +135,16 @@ impl Toast {
 
     pub(crate) fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Box::new(on_close));
+        self
+    }
+
+    pub(crate) fn copy_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.copy_text = Some(text.into());
+        self
+    }
+
+    pub(crate) fn copy_button_id(mut self, id: impl Into<ElementId>) -> Self {
+        self.copy_button_id = Some(id.into());
         self
     }
 
@@ -381,6 +395,7 @@ impl ToastLayer {
         let icon = status(tone);
         let metrics = theme.style.size_metrics(Size::Small);
         let closing = phase == ToastTransitionStatus::Ending;
+        let is_error = matches!(entry.toast.status, ToastStatus::Error);
         let close = {
             let id = id.clone();
             cx.listener(move |layer, _, window, cx| {
@@ -415,10 +430,23 @@ impl ToastLayer {
                 .flex_1()
                 .min_w_0()
                 .gap(theme.style.space.control_gap)
-                .child(
+                .child(if is_error {
+                    typography(
+                        Label::new(entry.toast.message.clone())
+                            .id(ElementId::NamedChild(parent_id.clone(), "toast-message".into()))
+                            .selectable(true),
+                        TypographyRole::Control,
+                        Size::Small,
+                        cx,
+                    )
+                    .w_full()
+                    .min_w_0()
+                    .into_any_element()
+                } else {
                     typography(div(), TypographyRole::Control, Size::Small, cx)
-                        .child(entry.toast.message.clone()),
-                )
+                        .child(entry.toast.message.clone())
+                        .into_any_element()
+                })
                 .children(entry.toast.content.as_ref().map(|content| content(cx)))
                 .when(!entry.toast.actions.is_empty(), |body| {
                     body.child(
@@ -449,6 +477,31 @@ impl ToastLayer {
                     )
                 }),
         )
+        .when(is_error, |card| {
+            let copy_id = entry
+                .toast
+                .copy_button_id
+                .clone()
+                .unwrap_or_else(|| ElementId::NamedChild(parent_id.clone(), "toast-copy".into()));
+            let copy_payload = entry
+                .toast
+                .copy_text
+                .as_ref()
+                .unwrap_or(&entry.toast.message)
+                .to_string();
+            card.child(
+                div().flex_shrink_0().child(
+                    IconButton::new(copy_id, concept(Concept::Copy), t!("shell.action.copy"))
+                        .with_size(Size::Small)
+                        .confirming(concept(Concept::Copied))
+                        .disabled(closing)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
+                        }),
+                ),
+            )
+        })
         .child(
             action_button_sized(
                 ElementId::NamedChild(parent_id.clone(), "toast-close".into()),
@@ -710,6 +763,67 @@ mod tests {
                 assert_eq!(closes.get(), 1);
             })
             .expect("verify dismissal");
+    }
+
+    #[gpui_kit::test]
+    fn error_toasts_render_a_copy_button_for_their_message_or_report(cx: &mut TestAppContext) {
+        let (window, _) = open_window(cx);
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                Toast::error("Request failed").push(window, cx);
+                Toast::error("Title")
+                    .copy_text("Full report")
+                    .copy_button_id("custom-copy")
+                    .push(window, cx);
+                window.render_frame(cx);
+            })
+            .expect("push error toasts");
+        elapse(cx, Duration::from_millis(450));
+        window
+            .update(cx, |_, window, cx| {
+                window.hover(toast_child(0, "toast-copy"), cx);
+                assert_eq!(
+                    window.find(toast_child(0, "toast-copy")).role(),
+                    Some(Role::Button)
+                );
+            })
+            .expect("hover the error toast copy control");
+        cx.update(|cx| {
+            assert_eq!(
+                cx.debug_state()["windows"][0]["cursor_style"],
+                "Arrow",
+                "toast-copy"
+            );
+        });
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(toast_child(0, "toast-copy"), cx);
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("Request failed".to_owned())
+                );
+                window.click("custom-copy", cx);
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("Full report".to_owned())
+                );
+                Toast::info("Saved").push(window, cx);
+                Toast::success("Done").push(window, cx);
+                window.render_frame(cx);
+            })
+            .expect("verify error toast copy controls");
+        elapse(cx, Duration::from_millis(450));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find(toast_child(2, "toast-card")).is_some());
+                assert!(window.try_find(toast_child(3, "toast-card")).is_some());
+                assert!(window.try_find(toast_child(2, "toast-copy")).is_none());
+                assert!(window.try_find(toast_child(3, "toast-copy")).is_none());
+            })
+            .expect("verify info and success toasts have no copy control");
     }
 
     #[gpui_kit::test]
