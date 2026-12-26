@@ -19,8 +19,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use types::{AppError, CancellationToken, TaskEvent, TaskId};
 use uuid::Uuid;
 use workspace::{
-    DirectoryEntry, EntryType, FileContent, FileRevision, Workspace, WorkspaceEntryKey, WorkspaceError, WorkspacePath,
-    WorkspaceRoot, WriteMode, WriteOptions,
+    DirectoryEntry, EntryType, FileContent, FileRevision, ProjectChange, ProjectWriteBatch,
+    Workspace, WorkspaceEntryKey, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode,
+    WriteOptions,
 };
 
 use crate::project_history::{collect_media_paths, managed_files, mentions_media_path};
@@ -1756,6 +1757,7 @@ pub(crate) async fn rekey_generation_ownership(
         coordinator.remember_semantic_rename(task_id, from.clone(), to.clone());
     }
     if !rekeyed_task_ids.is_empty() {
+        let mut batch = ProjectWriteBatch::new();
         for stored in stored_trash_entries(workspace, cancel).await? {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
@@ -1771,25 +1773,23 @@ pub(crate) async fn rekey_generation_ownership(
             }
             let updated = stored.entry.with_symbol(to.id().as_str());
             let encoded = updated.encode_record()?;
-            write_semantic_file(
-                workspace,
-                &stored.entry_path,
-                &encoded,
-                WriteMode::Overwrite {
-                    expected: Some(stored.entry_revision.clone()),
-                },
-                WriteOptions::default()
-                    .owner_only()
-                    .with_cancel(cancel.clone()),
-            )
-            .await
-            .map_err(|error| match error {
-                WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
-                    app_error("project_model.revision_conflict")
-                }
-                WorkspaceError::Cancelled => app_error("app.cancelled"),
-                error => error.into(),
-            })?;
+            batch.push(ProjectChange::write(
+                stored.entry_path,
+                Arc::<[u8]>::from(encoded),
+                Some(stored.entry_revision),
+            ));
+        }
+        if !batch.is_empty() {
+            workspace
+                .publish_batch(batch, cancel)
+                .await
+                .map_err(|error| match error {
+                    WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+                        app_error("project_model.revision_conflict")
+                    }
+                    WorkspaceError::Cancelled => app_error("app.cancelled"),
+                    error => error.into(),
+                })?;
         }
     }
     if let Some((mut binding, _)) =
@@ -4097,206 +4097,286 @@ impl AppHandle {
         let adopted_target =
             adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
         let stored_entries = stored_trash_entries(&workspace, &cancel).await?;
-        let mut records: BTreeMap<String, (TaskId, LoadedSemanticRecord)> = BTreeMap::new();
-        let mut changed_records = BTreeSet::new();
-        let mut patches = Vec::new();
         let mut created_trash_entries = Vec::new();
-        let mut seen_takes = HashSet::new();
-        let mut discarded = Vec::new();
-        let mut trash_ids = Vec::new();
-        for take in request.takes() {
-            if cancel.is_cancelled() {
-                return Err(app_error("app.cancelled"));
-            }
-            if !seen_takes.insert(take.clone()) {
-                continue;
-            }
-            let task_id = take.task().clone();
-            let index = take.output_index();
-            let record_key = task_id.as_str().to_owned();
-            if !records.contains_key(&record_key) {
-                let Some(loaded) =
-                    read_semantic_record(&workspace, project.as_str(), &task_id).await?
+        let outcome: Result<(Vec<CandidateTakeId>, Vec<TrashId>), AppError> = async {
+            let mut records: BTreeMap<String, (TaskId, LoadedSemanticRecord)> = BTreeMap::new();
+            let mut changed_records = BTreeSet::new();
+            let mut patches = Vec::new();
+            let mut seen_takes = HashSet::new();
+            let mut discarded = Vec::new();
+            let mut trash_ids = Vec::new();
+            for take in request.takes() {
+                if cancel.is_cancelled() {
+                    return Err(app_error("app.cancelled"));
+                }
+                if !seen_takes.insert(take.clone()) {
+                    continue;
+                }
+                let task_id = take.task().clone();
+                let index = take.output_index();
+                let record_key = task_id.as_str().to_owned();
+                if !records.contains_key(&record_key) {
+                    let Some(loaded) =
+                        read_semantic_record(&workspace, project.as_str(), &task_id).await?
+                    else {
+                        return Err(app_error("app.not_found"));
+                    };
+                    if loaded.record.node_key().as_ref() != Some(request.node())
+                        || !loaded.record.state.exposes_candidates()
+                    {
+                        return Err(app_error("app.not_found"));
+                    }
+                    records.insert(record_key.clone(), (task_id.clone(), loaded));
+                }
+                let Some(record) = records.get_mut(&record_key) else {
+                    return Err(app_error("app.not_found"));
+                };
+                let loaded = &mut record.1;
+                let Some(candidate) = loaded
+                    .record
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.index == index)
+                    .cloned()
                 else {
                     return Err(app_error("app.not_found"));
                 };
-                if loaded.record.node_key().as_ref() != Some(request.node())
-                    || !loaded.record.state.exposes_candidates()
+                if candidate.effective_adopted(&loaded.record, adopted_target) {
+                    return Err(app_error("app.candidate_adopted"));
+                }
+                let already_discarded = candidate.discarded;
+                if !already_discarded
+                    && candidate.is_expired(&loaded.record, adopted_target, now_milliseconds())
                 {
                     return Err(app_error("app.not_found"));
                 }
-                records.insert(record_key.clone(), (task_id.clone(), loaded));
-            }
-            let Some(record) = records.get_mut(&record_key) else {
-                return Err(app_error("app.not_found"));
-            };
-            let loaded = &mut record.1;
-            let Some(candidate) = loaded
-                .record
-                .candidates
-                .iter()
-                .find(|candidate| candidate.index == index)
-                .cloned()
-            else {
-                return Err(app_error("app.not_found"));
-            };
-            if candidate.effective_adopted(&loaded.record, adopted_target) {
-                return Err(app_error("app.candidate_adopted"));
-            }
-            let already_discarded = candidate.discarded;
-            if !already_discarded
-                && candidate.is_expired(&loaded.record, adopted_target, now_milliseconds())
-            {
-                return Err(app_error("app.not_found"));
-            }
-            let candidate_key = format!("{}:{index}", loaded.record.task_id);
-            let stored = stored_entries
-                .iter()
-                .find(|stored| {
-                    stored.entry.candidate() == Some(candidate_key.as_str())
-                        && stored.entry.node() == Some(loaded.record.node.as_str())
-                })
-                .or_else(|| {
-                    stored_entries.iter().find(|stored| {
+                let candidate_key = format!("{}:{index}", loaded.record.task_id);
+                let stored = stored_entries
+                    .iter()
+                    .find(|stored| {
                         stored.entry.candidate() == Some(candidate_key.as_str())
+                            && stored.entry.node() == Some(loaded.record.node.as_str())
                             && stored.entry.blake3() == candidate.hash.as_str()
                             && stored.entry.size() == candidate.size
                     })
-                });
-            if let Some(stored) = stored {
-                let needs_update = stored.entry.reason() != TrashReason::CandidateDiscarded
-                    || stored.entry.node() != Some(loaded.record.node.as_str());
-                if needs_update {
-                    let mut updated = stored.entry.with_reason(TrashReason::CandidateDiscarded);
-                    if stored.entry.node() != Some(loaded.record.node.as_str()) {
-                        updated = updated.with_symbol(loaded.record.node.as_str());
+                    .or_else(|| {
+                        stored_entries.iter().find(|stored| {
+                            stored.entry.candidate() == Some(candidate_key.as_str())
+                                && stored.entry.blake3() == candidate.hash.as_str()
+                                && stored.entry.size() == candidate.size
+                        })
+                    });
+                if let Some(stored) = stored {
+                    let needs_update = stored.entry.reason() != TrashReason::CandidateDiscarded
+                        || stored.entry.node() != Some(loaded.record.node.as_str());
+                    if needs_update {
+                        let mut updated = stored.entry.with_reason(TrashReason::CandidateDiscarded);
+                        if stored.entry.node() != Some(loaded.record.node.as_str()) {
+                            updated = updated.with_symbol(loaded.record.node.as_str());
+                        }
+                        let bytes = updated.encode_record()?;
+                        patches.push(ProjectPatch::write(
+                            stored.entry_path.clone(),
+                            bytes,
+                            Some(stored.entry_revision.clone()),
+                        ));
                     }
-                    let bytes = updated.encode_record()?;
-                    patches.push(ProjectPatch::write(
-                        stored.entry_path.clone(),
-                        bytes,
-                        Some(stored.entry_revision.clone()),
-                    ));
+                    discarded.push(take.clone());
+                    trash_ids.push(stored.entry.id().clone());
+                    if !already_discarded {
+                        if let Some(target) = loaded
+                            .record
+                            .candidates
+                            .iter_mut()
+                            .find(|candidate| candidate.index == index)
+                        {
+                            target.discarded = true;
+                        }
+                        loaded.record.updated_at_milliseconds = now_milliseconds();
+                        changed_records.insert(record_key.clone());
+                    }
+                    continue;
                 }
-                discarded.push(take.clone());
-                trash_ids.push(stored.entry.id().clone());
-                if !already_discarded {
-                    if let Some(target) = loaded
-                        .record
-                        .candidates
-                        .iter_mut()
-                        .find(|candidate| candidate.index == index)
-                    {
-                        target.discarded = true;
+                if already_discarded {
+                    discarded.push(take.clone());
+                    continue;
+                }
+                let candidate_path = WorkspacePath::parse(&candidate.path)?;
+                let mut new_trash = None;
+                if let Some(existing_trash_id) = semantic_trash_id(&candidate_path) {
+                    match workspace.read(&candidate_path, &cancel).await {
+                        Ok(content) => {
+                            let (bytes, _) = content.into_parts();
+                            verify_candidate_bytes(&candidate, &bytes)?;
+                            let file_name = candidate_path
+                                .as_str()
+                                .rsplit('/')
+                                .next()
+                                .filter(|name| !name.is_empty())
+                                .ok_or_else(|| app_error("app.invalid_path"))?;
+                            let original_path = WorkspacePath::parse(&format!(
+                                "{SEMANTIC_CANDIDATES_DIRECTORY}/{file_name}"
+                            ))?;
+                            let entry_path = trash_entry_path(&existing_trash_id)?;
+                            let existing_entry_revision =
+                                current_revision(&workspace, &entry_path, &cancel).await?;
+                            let entry_record = SemanticTrashEntryRecord {
+                                version: 1,
+                                original_path: original_path.as_str(),
+                                blake3: candidate.hash.clone(),
+                                size: candidate.size,
+                                reason: TrashReason::CandidateDiscarded,
+                                removed_at: Utc::now()
+                                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                                symbol: Some(loaded.record.node.as_str()),
+                                candidate: Some(candidate_key.clone()),
+                            };
+                            let encoded = serde_json::to_vec_pretty(&entry_record)
+                                .map_err(|_| app_error("app.worker_failed"))?;
+                            patches.push(ProjectPatch::write(
+                                entry_path,
+                                encoded,
+                                existing_entry_revision,
+                            ));
+                            trash_ids.push(existing_trash_id);
+                            if let Some(target) = loaded
+                                .record
+                                .candidates
+                                .iter_mut()
+                                .find(|candidate| candidate.index == index)
+                            {
+                                target.discarded = true;
+                                target.expires_at_milliseconds =
+                                    semantic_candidate_expiry(now_milliseconds());
+                            }
+                        }
+                        Err(WorkspaceError::NotFound) => {
+                            if let Some(target) = loaded
+                                .record
+                                .candidates
+                                .iter_mut()
+                                .find(|candidate| candidate.index == index)
+                            {
+                                target.discarded = true;
+                            }
+                        }
+                        Err(error) => return Err(error.into()),
                     }
                     loaded.record.updated_at_milliseconds = now_milliseconds();
                     changed_records.insert(record_key.clone());
+                    discarded.push(take.clone());
+                    continue;
                 }
-                continue;
-            }
-            if already_discarded {
-                discarded.push(take.clone());
-                continue;
-            }
-            let candidate_path = WorkspacePath::parse(&candidate.path)?;
-            let mut new_trash = None;
-            if candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY)
-                || candidate.path.starts_with(SEMANTIC_OUTPUTS_DIRECTORY)
-            {
-                match workspace.read(&candidate_path, &cancel).await {
-                    Ok(content) => {
-                        let (bytes, revision) = content.into_parts();
-                        let can_move = if candidate.path.starts_with(SEMANTIC_OUTPUTS_DIRECTORY) {
-                            !superseded_output_is_referenced(
-                                &workspace,
-                                &semantic,
-                                &candidate_path,
-                                &[],
-                                &cancel,
-                            )
-                            .await?
-                                && !output_path_used_by_other_candidates(
+                if candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY)
+                    || candidate.path.starts_with(SEMANTIC_OUTPUTS_DIRECTORY)
+                {
+                    match workspace.read(&candidate_path, &cancel).await {
+                        Ok(content) => {
+                            let (bytes, revision) = content.into_parts();
+                            verify_candidate_bytes(&candidate, &bytes)?;
+                            let can_move = if candidate
+                                .path
+                                .starts_with(SEMANTIC_OUTPUTS_DIRECTORY)
+                            {
+                                !superseded_output_is_referenced(
                                     &workspace,
-                                    &project,
-                                    request.node(),
-                                    &*loaded,
-                                    index,
+                                    &semantic,
                                     &candidate_path,
-                                    binding.as_ref().map(|(binding, _)| binding),
+                                    &[],
                                     &cancel,
                                 )
                                 .await?
-                        } else {
-                            true
-                        };
-                        if can_move {
-                            let (trash_id, trash_file) = append_semantic_trash_file(
-                                &workspace,
-                                &candidate_path,
-                                &bytes,
-                                revision,
-                                TrashReason::CandidateDiscarded,
-                                &loaded.record.node,
-                                Some(candidate_key),
-                                &mut patches,
-                            )
-                            .await?;
-                            new_trash = Some((trash_id, trash_file));
+                                    && !output_path_used_by_node_candidates(
+                                        &workspace,
+                                        &project,
+                                        request.node(),
+                                        &*loaded,
+                                        index,
+                                        &candidate_path,
+                                        binding.as_ref().map(|(binding, _)| binding),
+                                        &cancel,
+                                    )
+                                    .await?
+                            } else {
+                                true
+                            };
+                            if can_move {
+                                let (trash_id, trash_file) = append_semantic_trash_file(
+                                    &workspace,
+                                    &candidate_path,
+                                    &bytes,
+                                    revision,
+                                    TrashReason::CandidateDiscarded,
+                                    &loaded.record.node,
+                                    Some(candidate_key),
+                                    &mut patches,
+                                )
+                                .await?;
+                                created_trash_entries.push(trash_id.clone());
+                                new_trash = Some((trash_id, trash_file));
+                            }
+                        }
+                        Err(WorkspaceError::NotFound) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    return Err(app_error("app.not_found"));
+                }
+                if let Some((trash_id, trash_file)) = new_trash {
+                    trash_ids.push(trash_id);
+                    for target in &mut loaded.record.candidates {
+                        if target.index == index {
+                            target.path = trash_file.as_str().to_owned();
+                            target.expires_at_milliseconds =
+                                semantic_candidate_expiry(now_milliseconds());
+                        } else if target.path == candidate_path.as_str() {
+                            target.path = trash_file.as_str().to_owned();
                         }
                     }
-                    Err(WorkspaceError::NotFound) => {}
-                    Err(error) => return Err(error.into()),
                 }
-            }
-            if let Some((trash_id, trash_file)) = new_trash {
-                created_trash_entries.push(trash_id.clone());
-                trash_ids.push(trash_id);
-                for target in &mut loaded.record.candidates {
-                    if target.index == index {
-                        target.path = trash_file.as_str().to_owned();
-                        target.expires_at_milliseconds =
-                            semantic_candidate_expiry(now_milliseconds());
-                    } else if target.path == candidate_path.as_str() {
-                        target.path = trash_file.as_str().to_owned();
-                    }
+                if let Some(target) = loaded
+                    .record
+                    .candidates
+                    .iter_mut()
+                    .find(|candidate| candidate.index == index)
+                {
+                    target.discarded = true;
                 }
+                loaded.record.updated_at_milliseconds = now_milliseconds();
+                changed_records.insert(record_key.clone());
+                discarded.push(take.clone());
             }
-            if let Some(target) = loaded
-                .record
-                .candidates
-                .iter_mut()
-                .find(|candidate| candidate.index == index)
-            {
-                target.discarded = true;
+            for key in &changed_records {
+                let Some(record) = records.get(key) else {
+                    continue;
+                };
+                let bytes = serde_json::to_vec_pretty(&record.1.record)
+                    .map_err(|_| app_error("app.worker_failed"))?;
+                let path = semantic_task_record_path(&record.0)?;
+                patches.push(ProjectPatch::write(
+                    path,
+                    bytes,
+                    Some(record.1.revision.clone()),
+                ));
             }
-            loaded.record.updated_at_milliseconds = now_milliseconds();
-            changed_records.insert(record_key.clone());
-            discarded.push(take.clone());
+            if !patches.is_empty() {
+                let transaction = ProjectTransaction::new(semantic.epoch().clone())
+                    .with_patches(patches)
+                    .without_undo();
+                self.commit_locked(transaction, cancel.clone()).await?;
+            }
+            Ok((discarded, trash_ids))
         }
-        for key in &changed_records {
-            let Some(record) = records.get(key) else {
-                continue;
-            };
-            let bytes = serde_json::to_vec_pretty(&record.1.record)
-                .map_err(|_| app_error("app.worker_failed"))?;
-            let path = semantic_task_record_path(&record.0)?;
-            patches.push(ProjectPatch::write(
-                path,
-                bytes,
-                Some(record.1.revision.clone()),
-            ));
-        }
-        if !patches.is_empty() {
-            let transaction = ProjectTransaction::new(semantic.epoch().clone())
-                .with_patches(patches)
-                .without_undo();
-            if let Err(error) = self.commit_locked(transaction, cancel).await {
+        .await;
+        let (discarded, trash_ids) = match outcome {
+            Ok(result) => result,
+            Err(error) => {
                 for id in &created_trash_entries {
                     remove_trash_entry_directory(&workspace, id).await;
                 }
                 return Err(error);
             }
-        }
+        };
         self.emit_trash_changed(&semantic);
         emit_semantic_candidates_changed(
             self,
@@ -5422,7 +5502,7 @@ async fn superseded_output_is_referenced(
     Ok(false)
 }
 
-async fn output_path_used_by_other_candidates(
+async fn output_path_used_by_node_candidates(
     workspace: &Workspace,
     project: &ProjectId,
     node: &NodeKey,

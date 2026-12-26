@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -3465,5 +3465,352 @@ async fn switching_after_adoption_rejects_a_tampered_active_output() {
         .expect_err("a tampered adopted output rejects the switch");
     assert_eq!(stale.code().as_str(), "project_model.revision_conflict");
     assert!(directory.join(&first_source).is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_a_trashed_candidate_with_missing_entry_json_recreates_the_trash_entry() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"recreate trash entry".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "recreate-trash-entry").await;
+    write_node(&handle, NODE, "recreate prompt").await;
+    let node = node_key(NODE);
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let take_id = takes[0].id().clone();
+    let record = record_value(&handle, &task).await;
+    let trashed_path = candidate_path(&record);
+    assert!(trashed_path.starts_with(".openflow/trash/files/"));
+    let file_name = trashed_path
+        .rsplit('/')
+        .next()
+        .expect("candidate file name")
+        .to_owned();
+    let trash_id = trashed_path
+        .strip_prefix(".openflow/trash/files/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, _)| app::TrashId::parse(id).expect("trash id"))
+        .expect("trash id path");
+    std::fs::remove_file(
+        directory.join(format!(".openflow/trash/entries/{}.json", trash_id.as_str())),
+    )
+    .expect("remove trash entry");
+    let report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard with missing trash entry");
+    assert_eq!(report.discarded(), std::slice::from_ref(&take_id));
+    assert_eq!(report.trash(), std::slice::from_ref(&trash_id));
+    assert!(candidate_takes(&handle, node).await.is_empty());
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let entry = page.entries().first().expect("recreated trash entry");
+    assert_eq!(entry.id(), &trash_id);
+    assert_eq!(entry.reason(), TrashReason::CandidateDiscarded);
+    assert_eq!(entry.node(), Some(NODE));
+    assert_eq!(
+        entry.original_path().as_str(),
+        format!(".openflow/tasks/candidates/{file_name}").as_str()
+    );
+    assert_eq!(
+        entry.candidate(),
+        Some(format!("{}:0", task.as_str()).as_str())
+    );
+    let record = record_value(&handle, &task).await;
+    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(true));
+    let expiry = record["candidates"][0]["expiresAtMilliseconds"]
+        .as_i64()
+        .expect("updated expiry");
+    let expected = now_milliseconds() + 7 * 24 * 60 * 60 * 1000;
+    assert!((expiry - expected).abs() < 60_000);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_an_unreferenced_demoted_output_moves_it_to_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"demoted output".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "discard-demoted-output").await;
+    write_node(&handle, NODE, "demoted output prompt").await;
+    let node = node_key(NODE);
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    let take_id = takes[0].id().clone();
+    adopt_candidate(&handle, node.clone(), take_id.clone()).await;
+    let record = record_value(&handle, &task).await;
+    let output_path = candidate_path(&record);
+    assert!(output_path.starts_with("media/outputs/"));
+    assert!(directory.join(&output_path).is_file());
+    std::fs::remove_file(directory.join(".openflow/tasks/adoptions/canvas/main/hero.json"))
+        .expect("remove adoption binding");
+    std::fs::remove_file(directory.join("canvases/main/results/hero.json"))
+        .expect("remove result reference");
+    let report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard unreferenced demoted output");
+    assert_eq!(report.discarded(), std::slice::from_ref(&take_id));
+    assert_eq!(report.trash().len(), 1);
+    assert!(!directory.join(&output_path).exists());
+    let record = record_value(&handle, &task).await;
+    let trashed_path = candidate_path(&record);
+    assert!(trashed_path.starts_with(".openflow/trash/files/"));
+    assert!(directory.join(&trashed_path).is_file());
+    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(true));
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let entry = page.entries().first().expect("discarded output entry");
+    assert_eq!(entry.id(), &report.trash()[0]);
+    assert_eq!(entry.reason(), TrashReason::CandidateDiscarded);
+    assert_eq!(entry.original_path().as_str(), output_path.as_str());
+    assert_eq!(entry.node(), Some(NODE));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_a_candidate_with_missing_file_marks_it_discarded() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"missing candidate file".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "discard-missing-file").await;
+    write_node(&handle, NODE, "missing file prompt").await;
+    let node = node_key(NODE);
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    let take_id = takes[0].id().clone();
+    let record = record_value(&handle, &task).await;
+    let trashed_path = candidate_path(&record);
+    assert!(trashed_path.starts_with(".openflow/trash/files/"));
+    let trash_id = trashed_path
+        .strip_prefix(".openflow/trash/files/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, _)| id.to_owned())
+        .expect("trash id path");
+    std::fs::remove_file(directory.join(&trashed_path)).expect("remove candidate file");
+    std::fs::remove_file(directory.join(format!(".openflow/trash/entries/{trash_id}.json")))
+        .expect("remove trash entry");
+    let report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard missing candidate file");
+    assert_eq!(report.discarded(), std::slice::from_ref(&take_id));
+    assert!(report.trash().is_empty());
+    assert!(candidate_takes(&handle, node).await.is_empty());
+    let record = record_value(&handle, &task).await;
+    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(true));
+    assert!(trash_page(&handle).await.is_empty());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_a_tampered_candidate_file_is_rejected() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"authentic candidate bytes".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "discard-tampered").await;
+    write_node(&handle, NODE, "tampered prompt").await;
+    let node = node_key(NODE);
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    let take_id = takes[0].id().clone();
+    let record = record_value(&handle, &task).await;
+    let trashed_path = candidate_path(&record);
+    assert!(trashed_path.starts_with(".openflow/trash/files/"));
+    let trash_id = trashed_path
+        .strip_prefix(".openflow/trash/files/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, _)| id.to_owned())
+        .expect("trash id path");
+    std::fs::write(directory.join(&trashed_path), b"tampered bytes").expect("tamper candidate");
+    std::fs::remove_file(directory.join(format!(".openflow/trash/entries/{trash_id}.json")))
+        .expect("remove trash entry");
+    let error = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("tampered candidate is rejected");
+    assert_eq!(error.code().as_str(), "app.conflict");
+    let takes = candidate_takes(&handle, node).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), &take_id);
+    let record = record_value(&handle, &task).await;
+    assert_ne!(record["candidates"][0]["discarded"].as_bool(), Some(true));
+    assert!(trash_page(&handle).await.is_empty());
+    assert_eq!(
+        std::fs::read(directory.join(&trashed_path)).expect("tampered candidate kept"),
+        b"tampered bytes"
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_a_batch_that_fails_midway_cleans_up_created_trash_directories() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"first batch take".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"second batch take".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "discard-batch-cleanup").await;
+    write_node(&handle, NODE, "batch cleanup prompt").await;
+    let node = node_key(NODE);
+    let first_task = TaskId::new();
+    let first_takes = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            first_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("first execute");
+    let second_task = TaskId::new();
+    let second_takes = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            second_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("second execute");
+    let first_take_id = first_takes[0].id().clone();
+    let second_take_id = second_takes[0].id().clone();
+    adopt_candidate(&handle, node.clone(), second_take_id.clone()).await;
+    let first_record = record_value(&handle, &first_task).await;
+    let trashed_path = candidate_path(&first_record);
+    assert!(trashed_path.starts_with(".openflow/trash/files/"));
+    let file_name = trashed_path
+        .rsplit('/')
+        .next()
+        .expect("candidate file name")
+        .to_owned();
+    let candidate_bound_path = format!(".openflow/tasks/candidates/{file_name}");
+    let bytes = std::fs::read(directory.join(&trashed_path)).expect("candidate bytes");
+    let old_trash_id = trashed_path
+        .strip_prefix(".openflow/trash/files/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, _)| id.to_owned())
+        .expect("trash id path");
+    std::fs::create_dir_all(directory.join(".openflow/tasks/candidates"))
+        .expect("candidates directory");
+    std::fs::write(directory.join(&candidate_bound_path), bytes).expect("move candidate back");
+    std::fs::remove_file(directory.join(format!(".openflow/trash/entries/{old_trash_id}.json")))
+        .expect("remove trash entry");
+    std::fs::remove_dir_all(directory.join(format!(".openflow/trash/files/{old_trash_id}")))
+        .expect("remove old trash directory");
+    let mut first_record = record_value(&handle, &first_task).await;
+    first_record["candidates"][0]["path"] =
+        serde_json::Value::String(candidate_bound_path.clone());
+    write_record_value(&handle, &first_task, first_record).await;
+    let trash_directories_before = std::fs::read_dir(directory.join(".openflow/trash/files"))
+        .expect("trash files directory")
+        .map(|entry| entry.expect("trash entry").file_name())
+        .collect::<BTreeSet<_>>();
+    let error = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![first_take_id.clone(), second_take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("adopted take rejects the batch");
+    assert_eq!(error.code().as_str(), "app.candidate_adopted");
+    let trash_directories_after = std::fs::read_dir(directory.join(".openflow/trash/files"))
+        .expect("trash files directory")
+        .map(|entry| entry.expect("trash entry").file_name())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(trash_directories_after, trash_directories_before);
+    assert!(directory.join(&candidate_bound_path).is_file());
+    let first_record = record_value(&handle, &first_task).await;
+    assert_ne!(first_record["candidates"][0]["discarded"].as_bool(), Some(true));
+    assert!(trash_page(&handle).await.is_empty());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adoption_without_output_baseline_rejects_unverified_existing_result() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"unbaselined adoption".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "adopt-without-baseline").await;
+    write_node(&handle, NODE, "unbaselined prompt").await;
+    let node = node_key(NODE);
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let mut record = record_value(&handle, &task).await;
+    record["outputs"] = serde_json::json!([]);
+    write_record_value(&handle, &task, record).await;
+    let external = "{\n  \"version\": 2,\n  \"node\": \"hero\",\n  \"src\": \"media/outputs/external.png\"\n}\n";
+    std::fs::write(directory.join("canvases/main/results/hero.json"), external)
+        .expect("external result");
+    let error = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                takes[0].id().clone(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("unverified existing result rejects adoption");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("external result preserved"),
+        external
+    );
     app.shutdown().await.expect("shutdown");
 }
