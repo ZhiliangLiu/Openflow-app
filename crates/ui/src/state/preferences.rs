@@ -74,8 +74,7 @@ fn prompt_translation_path() -> Vec<String> {
 }
 
 fn parse_prompt_translation(value: Option<&Value>) -> Option<PromptTranslator> {
-    let translator: PromptTranslator = serde_json::from_value(value?.clone()).ok()?;
-    (!translator.provider_id.is_empty() && !translator.model_id.is_empty()).then_some(translator)
+    PromptTranslator::from_setting_value(value)
 }
 
 fn stored_prompt_translation(settings: &Settings) -> Option<PromptTranslator> {
@@ -1367,7 +1366,11 @@ impl UiPreferences {
                                             cx,
                                         );
                                     }
-                                    preferences.schedule_flush(cx);
+                                    if !preferences.pending.is_empty() {
+                                        preferences.schedule_flush(cx);
+                                    } else {
+                                        preferences.flush_retries = 0;
+                                    }
                                 } else {
                                     preferences.show_stored_prompt_translation_unless_saving();
                                     crate::state::ErrorCenter::report(
@@ -1535,7 +1538,10 @@ mod tests {
         assert_eq!(serde_json::to_value(&translator).expect("serialize"), value);
         assert_eq!(parse_prompt_translation(None), None);
         assert_eq!(parse_prompt_translation(Some(&json!(null))), None);
-        assert_eq!(parse_prompt_translation(Some(&json!(true))), None);
+        for malformed in [json!(true), json!({}), json!({ "providerId": "local" })] {
+            let invalid = parse_prompt_translation(Some(&malformed)).expect("invalid setting");
+            assert!(!invalid.is_valid());
+        }
     }
 
     #[gpui_kit::test]
@@ -1557,20 +1563,37 @@ mod tests {
             );
         });
         let settings = runtime.block_on(handle.settings()).expect("settings");
+        let malformed = runtime
+            .block_on(handle.update_settings(
+                settings.revision().clone(),
+                SettingsPatch::default().with_path(prompt_translation_path(), json!(true)),
+            ))
+            .expect("malformed setting");
         let prefs =
-            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx)));
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(malformed), cx)));
+        cx.update(|cx| {
+            assert!(
+                prefs
+                    .read(cx)
+                    .prompt_translation()
+                    .is_some_and(|translator| !translator.is_valid())
+            );
+        });
         let translator = PromptTranslator::from_selection(
             &ModelSelection::new("local", Protocol::OpenAiCompletions, "qwen", 8_192, 1_024)
                 .with_connection_revision("revision-1"),
         );
-        for next in [Some(translator), None] {
+        for next in [None, Some(translator), None] {
             cx.update(|cx| {
                 prefs.update(cx, |prefs, cx| {
                     assert!(!prefs.prompt_translation_saving());
                     prefs.set_prompt_translation(next.clone(), cx);
                     assert_eq!(prefs.prompt_translation(), next.as_ref());
                     assert!(prefs.prompt_translation_saving());
-                    assert!(prefs.in_flight.contains_key(&prompt_translation_path()));
+                    assert_eq!(
+                        prefs.in_flight.get(&prompt_translation_path()),
+                        Some(&json!(next))
+                    );
                 });
             });
             for _ in 0..600 {
@@ -1668,6 +1691,70 @@ mod tests {
         let unread = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
         change(&unread, Some(translator), cx);
         cx.update(|cx| assert_eq!(unread.read(cx).prompt_translation(), None));
+    }
+
+    #[gpui_kit::test]
+    fn an_abandoned_translation_change_does_not_delay_the_next_preference_save(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let settings = runtime.block_on(handle.settings()).expect("settings");
+        let stored = runtime
+            .block_on(handle.update_settings(
+                settings.revision().clone(),
+                SettingsPatch::default().with_path(prompt_translation_path(), json!(true)),
+            ))
+            .expect("stored setting");
+        let prefs =
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(stored), cx)));
+        let settings_file = harness.data_directory().join("settings.json");
+        let saved = std::fs::read(&settings_file).expect("stored settings");
+        let mut edited = saved.clone();
+        edited.push(b'\n');
+        std::fs::write(&settings_file, edited).expect("conflicting settings");
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| prefs.set_prompt_translation(None, cx));
+        });
+        wait_until_prompt_translation_settles(&prefs, &runtime, cx);
+        std::fs::write(&settings_file, saved).expect("restored settings");
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| {
+                assert!(prefs.prompt_translation().is_some());
+                assert!(prefs.pending.is_empty());
+                assert!(!prefs.scheduled);
+                assert_eq!(prefs.flush_retries, 0);
+                prefs.set_developer_unlocked(true, cx);
+                assert!(prefs.scheduled);
+            });
+        });
+        cx.executor().advance_clock(super::PREFERENCES_FLUSH_DEBOUNCE);
+        cx.run_until_parked();
+        cx.update(|cx| assert!(prefs.read(cx).pending.is_empty()));
+        for _ in 0..600 {
+            cx.run_until_parked();
+            if !cx.update(|cx| prefs.read(cx).flushing) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+        }
+        assert!(!cx.update(|cx| prefs.read(cx).flushing));
+        drop(prefs);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[test]
