@@ -834,6 +834,44 @@ A status with `cancellable = true` shows a cancel button on the node card. Cance
 
 `descriptor-json`, `model-schemas-json`, price, and balance are opaque to the kernel. The shapes consumed by the host provider wiring are `{"provider":"<id>","models":[{"id":"<model>","mediaType":"image"}]}`, `{"<model>":{"prompt":{"type":"string"}}}`, and `{"amount":"1.00","currency":"USD"}`.
 
+#### Prompt policy of a video model
+
+A video entry in `model-schemas-json` may declare `promptPolicy`, a sibling of `promptSlotSyntax`. It tells the host which prompt format the model takes, so the host never has to guess from the model name:
+
+```json
+{
+  "promptPolicy": {
+    "format": "minimax-h3",
+    "language": "en",
+    "referenceExpansion": "english-anchor",
+    "serverRewrite": "none"
+  }
+}
+```
+
+| Field | Values | Effect |
+| --- | --- | --- |
+| `format` | `minimax-h3`, `gemini-omni`, `seedance`, `generic` | Format rules given to prompt help, and the structure checked before generation |
+| `language` | `en`, `project` | `en` requires English outside dialogue and quoted on-screen text; `project` accepts the project language |
+| `referenceExpansion` | `english-anchor`, `description` | Text a bare `@{...}` reference expands to. `english-anchor` falls back to the description when the entity has no anchor, and the host reports a non-English fallback |
+| `serverRewrite` | `none`, `unknown`, `optional`, `always` | Whether the service rewrites the prompt. The host only records it and never calls a rewrite service. |
+
+The policy sets no prompt length limit. Openflow only applies a limit it knows for the provider: 4,000 characters for provider `colab`.
+
+All four fields are required when `promptPolicy` is present. An unknown field or value, or a policy on an image or audio model, rejects the schema with `providers.invalid_config`. The policy is a host-side declaration: it is never sent to `generate`, and it needs no WIT change.
+
+Usual declarations:
+
+| Model | `format` | `language` | `referenceExpansion` | `serverRewrite` |
+| --- | --- | --- | --- | --- |
+| Self-hosted MiniMax H3 | `minimax-h3` | `en` | `english-anchor` | `none` |
+| Hosted MiniMax H3 | `minimax-h3` | `en` | `english-anchor` | `unknown` |
+| Gemini Omni | `gemini-omni` | `en` | `english-anchor` | `unknown` |
+
+Omit `promptPolicy` for a model whose prompt rules you have not confirmed. The host then infers a format from the model name and slot syntax, treats it as unverified, and only warns before generation.
+
+Host versions without `promptPolicy` support reject a schema that contains it, because unknown schema fields are errors. Ask users to upgrade Openflow before they install a plugin version that declares it.
+
 In 1.1.0 catalogs, the descriptor `rules` array is validated by `app` when the catalog binds. Each rule has `field`, `type`, `label`, and an optional `value` used as the initial value:
 
 ```json

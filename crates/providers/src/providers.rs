@@ -1,6 +1,7 @@
 mod builtin;
 pub mod contracts;
 mod media;
+mod prompt_policy;
 mod readonly;
 mod redact;
 mod template;
@@ -8,6 +9,7 @@ mod text;
 mod text_config;
 
 pub use contracts::*;
+pub use prompt_policy::*;
 
 pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "providers.deepseek_file_upload_adapter_active",

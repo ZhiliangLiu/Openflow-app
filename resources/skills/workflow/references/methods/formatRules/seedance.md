@@ -7,7 +7,7 @@ Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, writ
 ```xml
 <video-gen id="shot01" name="Shot 01">
   <params />
-  <prompt>【Active references】This segment has 2 references: @{alice/winter#image} is the woman in the dark coat, @{cafe} is the ticket hall. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.</prompt>
+  <prompt checks="1">【Active references】This segment has 2 references: @{alice/winter#image} is the woman in the dark coat, @{cafe} is the ticket hall. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.</prompt>
 </video-gen>
 ```
 

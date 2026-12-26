@@ -19,9 +19,9 @@ use media::playback::{PixelSize, PlaybackError};
 use providers::{
     InputRoleSpec, KeyBalance, MediaCancel, MediaInputSource, MediaPoll, MediaProviderPlugin,
     MediaRequest, MediaSubmission, ModelParameterSchema, ParameterSpec,
-    ParameterValueType, PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor,
-    ProviderError, ProviderModel, ProviderModelType, ProviderPrice, ProviderTaskData,
-    ReferenceRole,
+    ParameterValueType, PluginContext, PriceRequest, PromptLanguage, PromptPolicy, ProviderBalance,
+    ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType, ProviderPrice,
+    ProviderTaskData, ReferenceExpansion, ReferenceRole, ServerRewrite, VideoPromptFormat,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -940,6 +940,200 @@ async fn prompt_format_examples_compile_for_their_models() {
         assert!(compiled.text().contains(expected), "{}", compiled.text());
         assert_eq!(compiled.text().lines().last(), prompt.lines().last());
         assert!(!compiled.text().contains("Library description"));
+        app.shutdown().await.expect("shutdown");
+    }
+}
+
+const PLAIN_H3_PROMPT: &str = "integrated_multimodal_description: [Shot 1] Rain.\n\noverall_soundscape: Rain.\n\nnon_diegetic_music: N/A";
+
+fn self_hosted_h3_policy() -> PromptPolicy {
+    PromptPolicy::new(
+        VideoPromptFormat::MinimaxH3,
+        PromptLanguage::English,
+        ReferenceExpansion::EnglishAnchor,
+        ServerRewrite::None,
+    )
+}
+
+fn policy_findings(diagnostics: &[app::Diagnostic]) -> Vec<(&'static str, bool)> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code().as_str().starts_with("project_model.prompt."))
+        .map(|diagnostic| (diagnostic.code().as_str(), diagnostic.has_error()))
+        .collect()
+}
+
+#[tokio::test]
+async fn saved_video_prompts_are_checked_against_the_declared_policy_before_generation() {
+    let checked = " checks=\"1\"";
+    let kept = " checks=\"1\" keep-language-for=\"fake/night-shift\"";
+    let kept_elsewhere = " checks=\"1\" keep-language-for=\"fake/day-shift\"";
+    let chinese = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", "[Shot 1] 雨夜。");
+    let dialogue = PLAIN_H3_PROMPT.replace(
+        "[Shot 1] Rain.",
+        "[Shot 1] She says, &lt;d>[Chinese] 走吧。&lt;/d> under a sign reading “出口”.",
+    );
+    let quoted_dialogue = PLAIN_H3_PROMPT.replace(
+        "[Shot 1] Rain.",
+        "[Shot 1] The woman (S1) says in a low voice, “走吧。”",
+    );
+    let long = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", &format!("[Shot 1] {}", "a".repeat(4_000)));
+    let bare = PLAIN_H3_PROMPT.replace("[Shot 1] Rain.", "[Shot 1] @{linxiao} waits.");
+    type Case = (&'static str, bool, &'static str, String, bool, Vec<(&'static str, bool)>);
+    let cases: Vec<Case> = vec![
+        ("plain", true, checked, PLAIN_H3_PROMPT.to_owned(), true, vec![]),
+        ("dialogue", true, checked, dialogue, true, vec![]),
+        (
+            "draft",
+            true,
+            checked,
+            "Rain falls.".to_owned(),
+            false,
+            vec![("project_model.prompt.key_order", true)],
+        ),
+        (
+            "legacy",
+            true,
+            "",
+            "Rain falls.".to_owned(),
+            true,
+            vec![("project_model.prompt.key_order", false)],
+        ),
+        (
+            "legacy-chinese",
+            true,
+            "",
+            chinese.clone(),
+            true,
+            vec![("project_model.prompt.language", false)],
+        ),
+        (
+            "chinese",
+            true,
+            checked,
+            chinese.clone(),
+            false,
+            vec![("project_model.prompt.language", true)],
+        ),
+        (
+            "quoted-dialogue",
+            true,
+            checked,
+            quoted_dialogue,
+            false,
+            vec![("project_model.prompt.markup", true)],
+        ),
+        (
+            "kept",
+            true,
+            kept,
+            chinese.clone(),
+            true,
+            vec![("project_model.prompt.language", false)],
+        ),
+        (
+            "other-model",
+            true,
+            kept_elsewhere,
+            chinese.clone(),
+            false,
+            vec![("project_model.prompt.language", true)],
+        ),
+        ("long", true, checked, long.clone(), true, vec![]),
+        (
+            "long-on-colab",
+            true,
+            "",
+            long,
+            false,
+            vec![("project_model.prompt.too_long", true)],
+        ),
+        (
+            "asset-fallback",
+            true,
+            kept,
+            bare,
+            false,
+            vec![("project_model.prompt.asset_language", true)],
+        ),
+        ("undeclared", false, checked, chinese, true, vec![]),
+    ];
+    for (name, declared, attributes, prompt, is_ready, expected) in cases {
+        let temp = tempfile::tempdir().expect("temp");
+        let provider = if name == "long-on-colab" {
+            "colab"
+        } else {
+            "fake"
+        };
+        let mut schema =
+            ModelParameterSchema::new(provider, "night-shift", "fake", providers::MediaType::Video);
+        if declared {
+            schema = schema.with_prompt_policy(self_hosted_h3_policy());
+        }
+        let ports = PlatformPorts::default()
+            .with_semantic_media_facts(Arc::new(FakeFacts::new()) as Arc<dyn MediaFactsBackend>)
+            .with_semantic_media_provider(Arc::new(FakeProvider::video(
+                provider,
+                "night-shift",
+                schema,
+            )));
+        let (mut app, handle) = start_with_ports(&temp, ports).await;
+        create_project(&handle, &temp, provider, "night-shift").await;
+        for (path, content) in [
+            (
+                "entities/linxiao.xml",
+                "<entity id=\"linxiao\" kind=\"character\" name=\"Lin\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>黑发微乱。</desc>\n  </variant>\n</entity>\n".to_owned(),
+            ),
+            (
+                "canvases/main/nodes/clip.xml",
+                format!(
+                    "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"{provider}\" model=\"night-shift\" />\n  <prompt{attributes}>{prompt}</prompt>\n</video-gen>\n"
+                ),
+            ),
+        ] {
+            handle
+                .write_project_file(&ParsedPath::parse(path).expect("path"), &content, None)
+                .await
+                .expect("write project file");
+        }
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let scope = handle.capture_semantic_run_scope().expect("scope");
+        let prepared = handle
+            .prepare_semantic_generation(&scope, &node_key("clip"), &CancellationToken::new())
+            .await
+            .expect("prepare");
+        let found = match prepared {
+            PreparedSemanticGeneration::Ready(request) => {
+                assert!(is_ready, "{name} should be blocked");
+                let price = request.price_request().expect("price request");
+                assert!(
+                    ["checks", "keep-language-for"]
+                        .iter()
+                        .all(|name| !price.parameters.contains_key(*name)),
+                    "{name}: {:?}",
+                    price.parameters
+                );
+                let preview = handle
+                    .preview_compilation(node_key("clip"))
+                    .expect("preview handle")
+                    .result()
+                    .await
+                    .expect("preview");
+                let app::CompileResult::Ready(plan) = preview else {
+                    panic!("{name} preview should be ready");
+                };
+                policy_findings(plan.diagnostics())
+            }
+            PreparedSemanticGeneration::Invalid(diagnostics) => {
+                assert!(!is_ready, "{name} should run: {diagnostics:?}");
+                policy_findings(&diagnostics)
+            }
+            _ => panic!("unexpected prepared generation"),
+        };
+        assert_eq!(found, expected, "{name}");
         app.shutdown().await.expect("shutdown");
     }
 }

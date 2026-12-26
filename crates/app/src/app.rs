@@ -29,6 +29,7 @@ mod project_overview;
 mod project_transaction;
 mod project_trash;
 mod prompt_help;
+mod prompt_policy;
 mod provider_settings;
 mod runtime;
 mod scratch;

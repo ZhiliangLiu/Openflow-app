@@ -10,6 +10,8 @@ use url::Url;
 
 use types::{AppError, AppErrorBuilder, ErrorCode, TaskId};
 
+use crate::prompt_policy::PromptPolicy;
+
 pub use types::CancellationToken;
 
 pub const PROGRESS_SUBMITTING: &str = "providers.submitting";
@@ -1686,6 +1688,7 @@ pub struct ModelParameterSchema {
     pub requires_prompt: bool,
     pub allow_unknown_parameters: bool,
     pub prompt_slot_syntax: Option<PromptSlotSyntax>,
+    pub prompt_policy: Option<PromptPolicy>,
     pub exclusive_role_groups: Option<Vec<ExclusiveRolePair>>,
 }
 
@@ -1703,6 +1706,7 @@ impl Default for ModelParameterSchema {
             requires_prompt: true,
             allow_unknown_parameters: false,
             prompt_slot_syntax: None,
+            prompt_policy: None,
             exclusive_role_groups: None,
         }
     }
@@ -4810,7 +4814,6 @@ pub fn model_reasoning(
     crate::text_config::model_reasoning(provider_id, model, protocol)
 }
 
-/// Like [`model_reasoning`], but also recognizes official API hosts behind custom provider ids.
 pub fn model_reasoning_for_config(
     config: &ProviderConfig,
     model: &ModelConfig,

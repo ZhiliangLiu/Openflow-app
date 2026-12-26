@@ -1845,6 +1845,7 @@ pub(crate) struct SymbolDetails {
     pub(crate) media_type: Option<MediaType>,
     pub(crate) prompt: Option<String>,
     pub(crate) prompt_ranges: Vec<Range<usize>>,
+    pub(crate) prompt_metadata: crate::schema::PromptMetadata,
     pub(crate) params: Option<crate::schema::GenerationParams>,
     pub(crate) marker_time: Option<MarkerTime>,
     pub(crate) section_body: Option<Range<usize>>,
@@ -1973,6 +1974,10 @@ impl SymbolRow {
 
     pub fn generation_prompt(&self) -> Option<&str> {
         self.details.prompt.as_deref()
+    }
+
+    pub fn generation_prompt_metadata(&self) -> &crate::schema::PromptMetadata {
+        &self.details.prompt_metadata
     }
 
     pub fn generation_prompt_range(&self, offset: usize) -> Option<&Range<usize>> {

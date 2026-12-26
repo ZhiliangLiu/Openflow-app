@@ -26,9 +26,10 @@ use project_model::{
     resolve,
 };
 use providers::{
-    CreativeField, CreativeValues, ExclusiveRolePair, InputRoleSpec, MediaInput, MediaSelection,
-    ModelParameterSchema, ParameterValueType as ProviderParameterValueType, PriceReference,
-    PriceRequest, PromptSlotSyntax, ProviderDescriptor, ReferenceRole, SchemaDiagnostic,
+    CreativeField, CreativeValues, EffectivePromptPolicy, ExclusiveRolePair, InputRoleSpec,
+    MediaInput, MediaSelection, ModelParameterSchema,
+    ParameterValueType as ProviderParameterValueType, PriceReference, PriceRequest, PromptPolicy,
+    PromptSlotSyntax, ProviderDescriptor, ReferenceExpansion, ReferenceRole, SchemaDiagnostic,
     SchemaDiagnosticCode, SlotNumbering,
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,11 @@ use workspace::{
 
 use crate::adapters::{
     attachment_store, chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
+};
+use crate::prompt_help::storyboard_spoken_lines;
+use crate::prompt_policy::{
+    PromptOrigin, PromptPolicyInput, check_prompt_policy, known_duration,
+    maximum_prompt_characters, plan_has_references,
 };
 use crate::semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
@@ -1342,6 +1348,7 @@ pub struct SemanticModelSchema {
     input_roles: Vec<InputRoleSpec>,
     exclusive_role_groups: Vec<ExclusiveRolePair>,
     prompt_slot_syntax: PromptSlotSyntax,
+    prompt_policy: Option<EffectivePromptPolicy>,
 }
 
 impl SemanticModelSchema {
@@ -1363,6 +1370,7 @@ impl SemanticModelSchema {
             input_roles: schema.input_roles.clone(),
             exclusive_role_groups: schema.effective_exclusive_role_groups(),
             prompt_slot_syntax: schema.effective_prompt_slot_syntax(),
+            prompt_policy: schema.effective_prompt_policy(),
         }
     }
 
@@ -1412,6 +1420,25 @@ impl SemanticModelSchema {
 
     pub fn prompt_slot_syntax(&self) -> &PromptSlotSyntax {
         &self.prompt_slot_syntax
+    }
+
+    pub fn prompt_policy(&self) -> Option<EffectivePromptPolicy> {
+        self.prompt_policy
+    }
+
+    pub fn prompt_policy_fingerprint(&self) -> String {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"openflow.prompt-policy.v1");
+        match self.prompt_policy {
+            Some(effective) => {
+                hasher.update(&[1, u8::from(effective.declared)]);
+                update_prompt_policy_hash(&mut hasher, effective.policy);
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        hasher.finalize().to_hex().to_string()
     }
 }
 
@@ -1972,6 +1999,91 @@ fn exclusive_role_diagnostics(
     diagnostics
 }
 
+fn role_limit_diagnostics(
+    plan: &CompilePlan,
+    provider_schema: &ModelParameterSchema,
+    resolved: &SemanticNodeSchema,
+) -> Vec<Diagnostic> {
+    if provider_schema.prompt_policy.is_none() {
+        return Vec::new();
+    }
+    provider_schema
+        .input_roles
+        .iter()
+        .filter_map(|limit| {
+            let count = plan
+                .slots()
+                .iter()
+                .filter(|slot| provider_reference_role(slot.role()) == limit.role)
+                .count();
+            (count > usize::from(limit.maximum)).then(|| {
+                resolved
+                    .diagnostic(
+                        DiagnosticCode::new(SchemaDiagnosticCode::SlotCount.as_str()),
+                        Some(limit.role.as_str()),
+                        format!("at most {} references", limit.maximum),
+                    )
+                    .with_value(count.to_string())
+            })
+        })
+        .collect()
+}
+
+fn prompt_policy_diagnostics(
+    core: &CoreSemanticSnapshot,
+    plan: &CompilePlan,
+    provider_schema: &ModelParameterSchema,
+    resolved: &SemanticNodeSchema,
+    prompt_override: Option<&str>,
+    rendered: &str,
+) -> Vec<Diagnostic> {
+    let Some((effective, row)) = provider_schema
+        .effective_prompt_policy()
+        .zip(core.row(plan.node().as_str()))
+    else {
+        return Vec::new();
+    };
+    let metadata = row.generation_prompt_metadata();
+    let has_role = |role: InputRole| plan.slots().iter().any(|slot| slot.role() == role);
+    let default_duration = provider_schema
+        .parameters
+        .iter()
+        .find(|parameter| parameter.key == "duration")
+        .and_then(|parameter| parameter.default.as_ref())
+        .and_then(scalar_text);
+    let spoken_lines = storyboard_spoken_lines(core, plan.node());
+    check_prompt_policy(&PromptPolicyInput {
+        effective,
+        origin: PromptOrigin::of(metadata),
+        keeps_language: metadata
+            .keeps_language_for(&provider_schema.provider_id, &provider_schema.model),
+        prompt: prompt_override
+            .or(row.generation_prompt())
+            .unwrap_or_default(),
+        first_frame: has_role(InputRole::FirstFrame),
+        last_frame: has_role(InputRole::LastFrame),
+        has_references: plan_has_references(plan),
+        duration_seconds: known_duration(
+            plan.params().get("duration"),
+            default_duration.as_deref(),
+        ),
+        spoken_lines: &spoken_lines,
+        reference_texts: plan.reference_texts(),
+        rendered: Some(rendered),
+        maximum_characters: maximum_prompt_characters(&provider_schema.provider_id),
+    })
+    .into_iter()
+    .map(|finding| {
+        let range = finding
+            .prompt_range
+            .clone()
+            .filter(|_| prompt_override.is_some())
+            .unwrap_or_else(|| resolved.definition.clone());
+        finding.into_diagnostic(range, &resolved.revision)
+    })
+    .collect()
+}
+
 fn provider_value_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
@@ -2041,6 +2153,12 @@ fn parameter_rule(parameter: &providers::ParameterSpec) -> Result<ParameterRule,
     }
 }
 
+pub(crate) fn prefers_english_anchor(schema: &ModelParameterSchema) -> bool {
+    schema.effective_prompt_policy().is_some_and(|effective| {
+        effective.policy.reference_expansion == ReferenceExpansion::EnglishAnchor
+    })
+}
+
 fn translate_model_schema(
     provider_schema: &ModelParameterSchema,
     kind: GenerationKind,
@@ -2090,11 +2208,7 @@ fn translate_model_schema(
             prompt_markers.video.is_some(),
             prompt_markers.audio.is_some(),
         )
-        .with_prefer_english_anchor(
-            kind == GenerationKind::Video
-                && (prompt_markers == PromptSlotSyntax::picture_tag()
-                    || prompt_markers == PromptSlotSyntax::semantic_omit()),
-        );
+        .with_prefer_english_anchor(prefers_english_anchor(provider_schema));
     for parameter in &provider_schema.parameters {
         if is_structural_parameter(&parameter.key) {
             continue;
@@ -2286,6 +2400,13 @@ fn update_provider_parameter_type(
     };
 }
 
+fn update_prompt_policy_hash(hasher: &mut blake3::Hasher, policy: PromptPolicy) {
+    update_schema_hash(hasher, policy.format.as_str());
+    update_schema_hash(hasher, policy.language.as_str());
+    update_schema_hash(hasher, policy.reference_expansion.as_str());
+    update_schema_hash(hasher, policy.server_rewrite.as_str());
+}
+
 pub(crate) fn provider_schema_digest(schema: &ModelParameterSchema) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"openflow.provider-schema.v1");
@@ -2407,6 +2528,10 @@ pub(crate) fn provider_schema_digest(schema: &ModelParameterSchema) -> String {
                 hasher.update(&[0]);
             }
         }
+    }
+    if let Some(policy) = schema.prompt_policy {
+        hasher.update(b"section:prompt-policy");
+        update_prompt_policy_hash(&mut hasher, policy);
     }
     hasher.finalize().to_hex().to_string()
 }
@@ -2958,16 +3083,36 @@ impl AppHandle {
                         }
                         continue;
                     }
+                    let rendered_prompt = resolved
+                        .provider_schema
+                        .as_ref()
+                        .map(|provider_schema| render_preview_prompt(&plan, provider_schema));
+                    let mut policy_diagnostics = Vec::new();
+                    if let (Some(provider_schema), Some(rendered)) =
+                        (&resolved.provider_schema, &rendered_prompt)
+                    {
+                        policy_diagnostics.extend(role_limit_diagnostics(
+                            &plan,
+                            provider_schema,
+                            &resolved,
+                        ));
+                        policy_diagnostics.extend(prompt_policy_diagnostics(
+                            core,
+                            &plan,
+                            provider_schema,
+                            &resolved,
+                            prompt_override,
+                            rendered,
+                        ));
+                    }
+                    if mode == CompileMode::Execution
+                        && policy_diagnostics.iter().any(Diagnostic::has_error)
+                    {
+                        return Ok(PreparedSemanticGeneration::Invalid(policy_diagnostics));
+                    }
+                    let plan = plan.with_diagnostics(policy_diagnostics);
                     if mode == CompileMode::Preview {
-                        let plan = if extra_diagnostics.is_empty() {
-                            plan
-                        } else {
-                            plan.with_diagnostics(extra_diagnostics.iter().cloned())
-                        };
-                        let rendered_prompt = resolved
-                            .provider_schema
-                            .as_ref()
-                            .map(|provider_schema| render_preview_prompt(&plan, provider_schema));
+                        let plan = plan.with_diagnostics(extra_diagnostics.iter().cloned());
                         let plan = match rendered_prompt {
                             Some(rendered_prompt) => plan.with_rendered_prompt(rendered_prompt),
                             None => plan,
@@ -4315,7 +4460,7 @@ fn frame_selector(
 mod tests {
     use super::{
         LANGUAGE_MODEL_FRAME_EDGE, MEDIA_FACT_DECODER_VERSION, MediaFactSource, ReferenceCrop,
-        StoredMediaFact, clean_omitted_markers, crop_image_bytes,
+        SemanticModelSchema, StoredMediaFact, clean_omitted_markers, crop_image_bytes,
         explicit_creative_override, omits_visual_markers,
         provider_schema_digest, select_reference_video_frame, translate_model_schema,
     };
@@ -4337,7 +4482,8 @@ mod tests {
     };
     use providers::{
         CreativeField, ExclusiveRolePair, InputRoleSpec, MediaType, ModelParameterSchema,
-        ParameterSpec, ParameterValueType, PromptSlotSyntax, ReferenceRole,
+        ParameterSpec, ParameterValueType, PromptLanguage, PromptPolicy, PromptSlotSyntax,
+        ReferenceExpansion, ReferenceRole, ServerRewrite, VideoPromptFormat,
     };
     use serde_json::{Map, Value};
     use types::CancellationToken;
@@ -4746,6 +4892,57 @@ mod tests {
             .clone()
             .with_prompt_slot_syntax(PromptSlotSyntax::qwen_image_tag());
         assert_ne!(base, provider_schema_digest(&changed));
+        let changed = schema.clone().with_prompt_policy(english_policy());
+        let declared = provider_schema_digest(&changed);
+        assert_ne!(base, declared);
+        let mut changed = english_policy();
+        changed.server_rewrite = ServerRewrite::Always;
+        assert_ne!(
+            declared,
+            provider_schema_digest(&schema.with_prompt_policy(changed))
+        );
+    }
+
+    fn english_policy() -> PromptPolicy {
+        PromptPolicy::new(
+            VideoPromptFormat::Generic,
+            PromptLanguage::English,
+            ReferenceExpansion::EnglishAnchor,
+            ServerRewrite::Unknown,
+        )
+    }
+
+    #[test]
+    fn prompt_policy_fingerprints_follow_the_effective_policy_only() {
+        let schema = |model: &str, media_type| {
+            ModelParameterSchema::new("studio", model, "fake", media_type)
+        };
+        let fingerprint = |schema: &ModelParameterSchema| {
+            SemanticModelSchema::from_provider(schema).prompt_policy_fingerprint()
+        };
+        let declared = fingerprint(
+            &schema("night-shift", MediaType::Video).with_prompt_policy(english_policy()),
+        );
+        assert_eq!(
+            declared,
+            fingerprint(
+                &schema("day-shift", MediaType::Video)
+                    .with_prompt_policy(english_policy())
+                    .with_parameter(ParameterSpec::new("seed", ParameterValueType::Boolean)),
+            )
+        );
+        let mut changed = english_policy();
+        changed.server_rewrite = ServerRewrite::None;
+        let others = [
+            fingerprint(&schema("night-shift", MediaType::Video).with_prompt_policy(changed)),
+            fingerprint(&schema("night-shift", MediaType::Video)),
+            fingerprint(&schema("minimax-h3", MediaType::Video)),
+            fingerprint(&schema("night-shift", MediaType::Image)),
+        ];
+        for (index, other) in others.iter().enumerate() {
+            assert_ne!(other, &declared);
+            assert!(!others[index + 1..].contains(other));
+        }
     }
 
     #[test]
@@ -4800,6 +4997,22 @@ mod tests {
             assert_eq!(
                 prefers(model, MediaType::Video, GenerationKind::Video),
                 Some(false),
+                "{model}"
+            );
+        }
+        let mut description = english_policy();
+        description.reference_expansion = ReferenceExpansion::Description;
+        for (model, policy, expected) in [
+            ("night-shift", english_policy(), true),
+            ("minimax-h3", description, false),
+        ] {
+            let schema = ModelParameterSchema::new("fake", model, "fake", MediaType::Video)
+                .with_prompt_policy(policy);
+            assert_eq!(
+                translate_model_schema(&schema, GenerationKind::Video)
+                    .ok()
+                    .map(|schema| schema.prefer_english_anchor()),
+                Some(expected),
                 "{model}"
             );
         }

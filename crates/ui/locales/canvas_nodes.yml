@@ -314,6 +314,15 @@ workspace.inspector.generation.prompt_hint:
 workspace.inspector.generation.prompt_hint_short:
   en: '@ reference · %{shortcut} save'
   zh-CN: '@ 引用 · %{shortcut} 保存'
+workspace.inspector.generation.keep_language:
+  en: 'Keep my wording in its original language'
+  zh-CN: '保留我写的原文语言'
+workspace.inspector.generation.keep_language_detail:
+  en: 'This model needs an English prompt. When on, your non-English text is sent as written, with a warning. Applies only to this video with %{model}.'
+  zh-CN: '此模型需要英文提示词。打开后，你写的非英文内容会原样发送，只显示警告。仅对使用 %{model} 的当前视频生效。'
+workspace.inspector.generation.keep_language_unverified:
+  en: 'This model appears to need an English prompt. Unverified: the plugin does not declare its prompt rules, so checks before generation only warn. Applies only to this video with %{model}.'
+  zh-CN: '此模型似乎需要英文提示词。未经验证：插件没有声明提示词规则，生成前的检查只会显示警告。仅对使用 %{model} 的当前视频生效。'
 workspace.inspector.generation.expand_prompt:
   en: 'Expand prompt'
   zh-CN: '展开提示词'

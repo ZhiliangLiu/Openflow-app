@@ -640,6 +640,7 @@ pub struct GenerationRecipeSource {
     prompt: SourceLocation,
     prompt_content: SourceLocation,
     prompt_self_closing: bool,
+    prompt_metadata: PromptMetadata,
 }
 
 impl GenerationRecipeSource {
@@ -665,6 +666,10 @@ impl GenerationRecipeSource {
 
     pub fn prompt_self_closing(&self) -> bool {
         self.prompt_self_closing
+    }
+
+    pub fn prompt_metadata(&self) -> &PromptMetadata {
+        &self.prompt_metadata
     }
 }
 
@@ -741,6 +746,67 @@ impl TimeMarker {
     }
 }
 
+const PROMPT_CHECKS_ATTRIBUTE: &str = "checks";
+const PROMPT_CHECKS_VERSION: &str = "1";
+const KEEP_LANGUAGE_ATTRIBUTE: &str = "keep-language-for";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PromptMetadata {
+    checked: bool,
+    keep_language_for: Option<String>,
+}
+
+impl PromptMetadata {
+    pub fn with_checked(mut self) -> Self {
+        self.checked = true;
+        self
+    }
+
+    pub fn with_kept_language(mut self, provider: &str, model: &str) -> Self {
+        self.keep_language_for = Some(prompt_model_key(provider, model));
+        self
+    }
+
+    pub fn without_kept_language(mut self) -> Self {
+        self.keep_language_for = None;
+        self
+    }
+
+    pub fn is_checked(&self) -> bool {
+        self.checked
+    }
+
+    pub fn keeps_language_for(&self, provider: &str, model: &str) -> bool {
+        self.keep_language_for
+            .as_deref()
+            .is_some_and(|key| key == prompt_model_key(provider, model))
+    }
+
+    fn attributes(&self) -> Vec<(&'static str, &str)> {
+        let mut attributes = Vec::new();
+        if self.checked {
+            attributes.push((PROMPT_CHECKS_ATTRIBUTE, PROMPT_CHECKS_VERSION));
+        }
+        if let Some(key) = &self.keep_language_for {
+            attributes.push((KEEP_LANGUAGE_ATTRIBUTE, key.as_str()));
+        }
+        attributes
+    }
+
+    pub fn start_tag(&self) -> String {
+        let mut writer = XmlWriter::new();
+        writer.text.push_str("<prompt");
+        writer.write_attributes(&self.attributes());
+        writer.text.push('>');
+        writer.finish()
+    }
+}
+
+fn prompt_model_key(provider: &str, model: &str) -> String {
+    format!("{provider}/{model}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenerationNode {
     id: SymbolId,
@@ -751,6 +817,7 @@ pub struct GenerationNode {
     params: GenerationParams,
     inputs: Vec<InputBinding>,
     prompt: String,
+    prompt_metadata: PromptMetadata,
     markers: Vec<TimeMarker>,
 }
 
@@ -771,8 +838,14 @@ impl GenerationNode {
             params,
             inputs: Vec::new(),
             prompt: prompt.into(),
+            prompt_metadata: PromptMetadata::default(),
             markers: Vec::new(),
         }
+    }
+
+    pub fn with_prompt_metadata(mut self, metadata: PromptMetadata) -> Self {
+        self.prompt_metadata = metadata;
+        self
     }
 
     pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
@@ -827,6 +900,10 @@ impl GenerationNode {
         &self.prompt
     }
 
+    pub fn prompt_metadata(&self) -> &PromptMetadata {
+        &self.prompt_metadata
+    }
+
     pub fn markers(&self) -> &[TimeMarker] {
         &self.markers
     }
@@ -859,7 +936,12 @@ impl GenerationNode {
             }
             writer.close(1, "inputs");
         }
-        writer.text_element(1, "prompt", &self.prompt);
+        writer.attributed_text_element(
+            1,
+            "prompt",
+            &self.prompt_metadata.attributes(),
+            &self.prompt,
+        );
         if !self.markers.is_empty() {
             writer.open(1, "markers", &[]);
             for marker in &self.markers {
@@ -1093,9 +1175,9 @@ pub fn parse_generation_recipe_source(
     revision: &str,
 ) -> Parsed<GenerationRecipeSource> {
     let node = parse_generation_node(source, revision);
-    if node.value().is_none() {
+    let Some(prompt_metadata) = node.value().map(|node| node.prompt_metadata().clone()) else {
         return Parsed::invalid(node.diagnostics().to_vec());
-    }
+    };
     let (document, context) = match parse_document(source, revision) {
         Ok(parsed) => parsed,
         Err(diagnostics) => return Parsed::invalid(diagnostics),
@@ -1147,6 +1229,7 @@ pub fn parse_generation_recipe_source(
         prompt: SourceLocation::new(path, context.full_range(prompt.range()), revision),
         prompt_content: SourceLocation::new(path, context.full_range(prompt_content), revision),
         prompt_self_closing,
+        prompt_metadata,
     })
 }
 
@@ -2644,6 +2727,7 @@ fn parse_generation_node_inner(
     let mut inputs = Vec::new();
     let mut inputs_range = None;
     let mut prompt = None;
+    let mut prompt_metadata = PromptMetadata::default();
     let mut prompt_range = None;
     let mut markers = Vec::new();
     let mut markers_range = None;
@@ -2687,7 +2771,8 @@ fn parse_generation_node_inner(
                     continue;
                 }
                 prompt_range = Some(child.range());
-                prompt = element_text(child, "prompt", &mut context);
+                prompt_metadata = parse_prompt_metadata(child, kind, &mut context);
+                prompt = plain_text(child, "prompt", &mut context);
             }
             "markers" => {
                 if markers_range.is_some() {
@@ -2764,8 +2849,56 @@ fn parse_generation_node_inner(
         params,
         inputs,
         prompt,
+        prompt_metadata,
         markers,
     })
+}
+
+fn parse_prompt_metadata(
+    element: Node<'_, '_>,
+    kind: Option<GenerationKind>,
+    context: &mut ParseContext<'_>,
+) -> PromptMetadata {
+    let mut metadata = PromptMetadata::default();
+    for attribute in element.attributes() {
+        match attribute.name() {
+            PROMPT_CHECKS_ATTRIBUTE if kind == Some(GenerationKind::Video) => {
+                if attribute.value() == PROMPT_CHECKS_VERSION {
+                    metadata.checked = true;
+                } else {
+                    context.error(
+                        DiagnosticCode::INVALID_XML,
+                        attribute.range_value(),
+                        Some("prompt.checks"),
+                        Some(PROMPT_CHECKS_VERSION),
+                    );
+                }
+            }
+            KEEP_LANGUAGE_ATTRIBUTE if kind == Some(GenerationKind::Video) => {
+                let is_model_key = attribute
+                    .value()
+                    .split_once('/')
+                    .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty());
+                if is_model_key {
+                    metadata.keep_language_for = Some(attribute.value().to_owned());
+                } else {
+                    context.error(
+                        DiagnosticCode::INVALID_XML,
+                        attribute.range_value(),
+                        Some("prompt.keep-language-for"),
+                        Some("provider/model"),
+                    );
+                }
+            }
+            _ => context.error(
+                DiagnosticCode::INVALID_XML,
+                attribute.range_qname(),
+                Some("prompt"),
+                Some("plain-text"),
+            ),
+        }
+    }
+    metadata
 }
 
 fn parse_generation_params(

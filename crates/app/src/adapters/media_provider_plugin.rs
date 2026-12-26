@@ -16,8 +16,8 @@ use plugins::{
 use providers::{
     GeneratedMedia, MediaCancel, MediaInput, MediaInputSource, MediaPoll, MediaProviderConfig,
     MediaRequest, MediaSource, MediaSubmission, MediaTimeouts, MediaType, ModelParameterSchema,
-    ParameterSpec, ParameterValueType, PriceReference, PriceRequest, PromptSlotSyntax,
-    ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType,
+    ParameterSpec, ParameterValueType, PriceReference, PriceRequest, PromptPolicy,
+    PromptSlotSyntax, ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType,
     ProviderPrice, ProviderRegistry, ProviderTaskData, RequestBudget, SlotNumbering, VideoMode,
     json_number_from_f64,
 };
@@ -1103,6 +1103,8 @@ struct ModelSchemaDocument {
     #[serde(default)]
     prompt_slot_syntax: Option<PromptSlotSyntaxDocument>,
     #[serde(default)]
+    prompt_policy: Option<PromptPolicy>,
+    #[serde(default)]
     exclusive_role_groups: Option<Vec<ExclusiveRolePairDocument>>,
 }
 
@@ -1340,6 +1342,12 @@ fn build_model_schema(
     }
     if let Some(document) = &document.prompt_slot_syntax {
         schema = schema.with_prompt_slot_syntax(build_prompt_slot_syntax(document)?);
+    }
+    if let Some(policy) = document.prompt_policy {
+        if document.media_type != MediaType::Video {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        schema = schema.with_prompt_policy(policy);
     }
     if let Some(groups) = &document.exclusive_role_groups {
         let mut parsed = Vec::with_capacity(groups.len());
@@ -3720,8 +3728,9 @@ mod tests {
         StagingFile,
     };
     use providers::{
-        AudioRequest, MediaRequest, MediaSelection, PromptSlotSyntax, ProviderError, RequestBudget,
-        SlotNumbering, VideoRequest,
+        AudioRequest, MediaRequest, MediaSelection, PromptLanguage, PromptPolicy, PromptSlotSyntax,
+        ProviderError, ReferenceExpansion, RequestBudget, ServerRewrite, SlotNumbering,
+        VideoPromptFormat, VideoRequest,
     };
     use semver::Version;
     use serde_json::{Map, Value, json};
@@ -4469,6 +4478,87 @@ mod tests {
         let opt_out = parse_single_schema(empty_groups);
         assert_eq!(opt_out.exclusive_role_groups, Some(Vec::new()));
         assert!(opt_out.effective_exclusive_role_groups().is_empty());
+    }
+
+    fn parse_video_schema(
+        policy: Option<Value>,
+    ) -> Result<providers::ModelParameterSchema, types::AppError> {
+        let mut descriptor = current_descriptor();
+        descriptor["models"] =
+            json!([{ "id": "night-shift", "label": "Night shift", "type": "video" }]);
+        let mut schema = json!({
+            "family": "studio-video",
+            "mediaType": "video",
+            "requiresPrompt": true,
+            "promptSlotSyntax": "ref-brace"
+        });
+        if let Some(policy) = policy {
+            schema["promptPolicy"] = policy;
+        }
+        parse_provider_catalog(
+            "google",
+            &Version::new(1, 2, 0),
+            &catalog(descriptor, json!({ "night-shift": schema })),
+            &grants("https://generativelanguage.googleapis.com"),
+            no_loopback(),
+            &Map::new(),
+        )
+        .map(|mut parsed| parsed.schemas.remove("night-shift").expect("schema"))
+    }
+
+    #[test]
+    fn video_schemas_declare_a_typed_prompt_policy_under_any_model_name() {
+        let declared = json!({
+            "format": "minimax-h3",
+            "language": "en",
+            "referenceExpansion": "english-anchor",
+            "serverRewrite": "none"
+        });
+        let schema = parse_video_schema(Some(declared.clone())).expect("declared policy");
+        assert_eq!(
+            schema.prompt_policy,
+            Some(PromptPolicy::new(
+                VideoPromptFormat::MinimaxH3,
+                PromptLanguage::English,
+                ReferenceExpansion::EnglishAnchor,
+                ServerRewrite::None,
+            ))
+        );
+        let legacy = parse_video_schema(None).expect("legacy schema");
+        assert_eq!(legacy.prompt_policy, None);
+        assert!(
+            legacy
+                .effective_prompt_policy()
+                .is_some_and(|effective| !effective.declared)
+        );
+        let mut extra = declared.clone();
+        extra["promptLimit"] = json!(4000);
+        let mut missing = declared.clone();
+        missing
+            .as_object_mut()
+            .expect("policy object")
+            .remove("serverRewrite");
+        let mut unknown = declared.clone();
+        unknown["language"] = json!("zh");
+        for invalid in [extra, missing, unknown, json!("minimax-h3")] {
+            let error = parse_video_schema(Some(invalid.clone())).expect_err("invalid policy");
+            assert_eq!(error.code().as_str(), "providers.invalid_config", "{invalid}");
+        }
+        let mut image = schema_with_syntax(json!("ref-brace"));
+        image["promptPolicy"] = declared;
+        let mut schemas = current_schemas();
+        schemas["gemini-nano-banana-3"] = image;
+        let error = parse_provider_catalog(
+            "google",
+            &Version::new(1, 2, 0),
+            &catalog(current_descriptor(), schemas),
+            &grants("https://generativelanguage.googleapis.com"),
+            no_loopback(),
+            &Map::new(),
+        )
+        .err()
+        .expect("image policy");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
     }
 
     #[test]

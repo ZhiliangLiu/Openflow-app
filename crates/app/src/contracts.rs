@@ -61,12 +61,13 @@ pub use project_model::{
     escape_xml_text, hover, rename_entity_variant_media,
 };
 pub use providers::{
-    AudioReference, AudioRequest, DiscoveredModel, ExclusiveRolePair, GeneratedMedia, ImageRequest,
-    InputRoleSpec, KeyBalance, MediaInput, MediaInputSource, MediaProviderConfig,
-    MediaProviderPlugin, MediaRequest, MediaSelection, MediaSource, MediaTimeouts, MediaType,
-    ModelConfig, PromptSlotSyntax, Protocol, ProviderBalance, ProviderConfig, ProviderDescriptor,
-    ProviderModel, ProviderModelType, ProviderPrice, ReasoningEfforts, ReferenceMode,
-    ReferenceRole, ReferenceSlot, SlotNumbering, ThinkingLevel, VideoMode, VideoRequest,
+    AudioReference, AudioRequest, DiscoveredModel, EffectivePromptPolicy, ExclusiveRolePair,
+    GeneratedMedia, ImageRequest, InputRoleSpec, KeyBalance, MediaInput, MediaInputSource,
+    MediaProviderConfig, MediaProviderPlugin, MediaRequest, MediaSelection, MediaSource,
+    MediaTimeouts, MediaType, ModelConfig, PromptLanguage, PromptPolicy, PromptSlotSyntax, Protocol, ProviderBalance,
+    ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice,
+    ReasoningEfforts, ReferenceExpansion, ReferenceMode, ReferenceRole, ReferenceSlot,
+    ServerRewrite, SlotNumbering, ThinkingLevel, VideoMode, VideoRequest,
 };
 pub use types::{
     AppError, CancellationToken, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId,

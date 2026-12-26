@@ -75,7 +75,7 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_inspector::entity_image_prompt;
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
 
-const GENERATION_PROMPT_OPEN: &str = "<prompt>";
+const GENERATION_PROMPT_OPEN: &str = "<prompt";
 const GENERATION_PROMPT_CLOSE: &str = "</prompt>";
 const CANVAS_THUMBNAIL_BUDGET: usize = 32 << 20;
 const MINIMAP_WIDTH: f32 = 168.0;
@@ -1943,10 +1943,7 @@ pub fn generation_prompt(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option
         return None;
     }
     let text = snapshot.text(row.file())?;
-    let start = text.find(GENERATION_PROMPT_OPEN)? + GENERATION_PROMPT_OPEN.len();
-    let rest = text.get(start..)?;
-    let end = rest.find(GENERATION_PROMPT_CLOSE)?;
-    rest.get(..end).map(str::to_owned)
+    text.get(prompt_body_range(text)?).map(str::to_owned)
 }
 
 const CANVAS_CLIPBOARD_FORMAT: &str = "openflow.canvas-refs";
@@ -2565,7 +2562,11 @@ pub fn app_error(code: &'static str) -> AppError {
     AppError::builder(ErrorCode::from_static(code)).build()
 }
 pub fn prompt_body_range(source: &str) -> Option<std::ops::Range<usize>> {
-    let start = source.find(GENERATION_PROMPT_OPEN)? + GENERATION_PROMPT_OPEN.len();
+    let tag = source.find(GENERATION_PROMPT_OPEN)? + GENERATION_PROMPT_OPEN.len();
+    let start = tag + source.get(tag..)?.find('>')? + 1;
+    if source.get(..start)?.ends_with("/>") {
+        return None;
+    }
     let rest = source.get(start..)?;
     let end = rest.find(GENERATION_PROMPT_CLOSE)? + start;
     Some(start..end)
@@ -11093,7 +11094,7 @@ mod tests {
         coalesce_move_patches, consumer_counts, edge_dimming, edge_highlight_color,
         editing_context_focused, generation_preview, locate_card, media_asset_type, media_format_label, media_preview_path,
         menu_anchor, preview_prompt_drop, project_semantic_canvas, projection_edge_id,
-        projection_edge_label, projection_graph_edge, reveal_target_bounds,
+        projection_edge_label, projection_graph_edge, prompt_body_range, reveal_target_bounds,
         settle_canvas_thumbnails, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::{AUDIO_MEDIA_ASPECT, CardTier};
@@ -11122,6 +11123,26 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use theme::Category;
+
+    #[test]
+    fn prompt_bodies_are_found_behind_prompt_attributes() {
+        for (source, expected) in [
+            ("<video-gen><prompt>Rain.</prompt></video-gen>", Some("Rain.")),
+            (
+                "<video-gen><prompt checks=\"1\" keep-language-for=\"a/b\">Rain.</prompt></video-gen>",
+                Some("Rain."),
+            ),
+            ("<video-gen><prompt></prompt></video-gen>", Some("")),
+            ("<video-gen><prompt checks=\"1\" /></video-gen>", None),
+            ("<video-gen></video-gen>", None),
+        ] {
+            assert_eq!(
+                prompt_body_range(source).and_then(|range| source.get(range)),
+                expected,
+                "{source}"
+            );
+        }
+    }
 
     fn reference_card(
         generation: Option<SemanticGenerationCategory>,

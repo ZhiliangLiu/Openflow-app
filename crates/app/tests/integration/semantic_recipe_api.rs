@@ -388,3 +388,79 @@ async fn clearing_a_prompt_in_a_self_closing_element_keeps_it_self_closing() {
         .expect("recipe unchanged");
     assert_eq!(read(&handle, "canvases/main/nodes/line.xml").await, original);
 }
+
+#[tokio::test]
+async fn the_language_choice_stays_with_its_model_and_legacy_prompts_stay_unmarked() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    let file = "canvases/main/nodes/clip.xml";
+    write(
+        &handle,
+        file,
+        "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"studio\" model=\"night-shift\" />\n  <prompt>雨夜。</prompt>\n</video-gen>\n",
+    )
+    .await;
+    for (edit, expected) in [
+        (
+            SemanticGenerationRecipeEdit::new().with_prompt("雨停了。"),
+            "<prompt>雨停了。</prompt>",
+        ),
+        (
+            SemanticGenerationRecipeEdit::new().with_kept_language("studio", "night-shift"),
+            "<prompt keep-language-for=\"studio/night-shift\">雨停了。</prompt>",
+        ),
+        (
+            SemanticGenerationRecipeEdit::new()
+                .with_model(SemanticGenerationModel::explicit("studio", "day-shift"))
+                .with_prompt(""),
+            "<prompt keep-language-for=\"studio/night-shift\"></prompt>",
+        ),
+        (
+            SemanticGenerationRecipeEdit::new()
+                .with_prompt("Rain & wind.")
+                .with_checked_prompt(),
+            "<prompt checks=\"1\" keep-language-for=\"studio/night-shift\">Rain &amp; wind.</prompt>",
+        ),
+        (
+            SemanticGenerationRecipeEdit::new().without_kept_language(),
+            "<prompt checks=\"1\">Rain &amp; wind.</prompt>",
+        ),
+    ] {
+        refresh(&handle).await;
+        handle
+            .update_semantic_generation_recipe(node_key("clip"), edit, revision(&handle, file))
+            .await
+            .expect("recipe updated");
+        let text = read(&handle, file).await;
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_self_closing_prompt_keeps_its_attributes_when_a_body_is_written() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    let file = "canvases/main/nodes/clip.xml";
+    write(
+        &handle,
+        file,
+        "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"studio\" model=\"night-shift\" />\n  <prompt checks=\"1\" />\n</video-gen>\n",
+    )
+    .await;
+    refresh(&handle).await;
+    handle
+        .update_semantic_generation_recipe(
+            node_key("clip"),
+            SemanticGenerationRecipeEdit::new().with_prompt("Rain."),
+            revision(&handle, file),
+        )
+        .await
+        .expect("recipe updated");
+    assert!(
+        read(&handle, file)
+            .await
+            .contains("<prompt checks=\"1\">Rain.</prompt>")
+    );
+}

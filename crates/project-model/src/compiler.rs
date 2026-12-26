@@ -601,6 +601,7 @@ fn parse_node_source(
     let details = SymbolDetails {
         prompt: Some(node.prompt().to_owned()),
         prompt_ranges: prompt_ranges.clone(),
+        prompt_metadata: node.prompt_metadata().clone(),
         params: Some(node.params().clone()),
         generation_kind: Some(node.kind()),
         locked: node.locked(),
@@ -5237,6 +5238,47 @@ pub enum CompileResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+pub struct PromptReferenceText {
+    address: String,
+    range: Range<usize>,
+    text: String,
+    chosen_text: bool,
+}
+
+impl PromptReferenceText {
+    pub fn new(
+        address: impl Into<String>,
+        range: Range<usize>,
+        text: impl Into<String>,
+        chosen_text: bool,
+    ) -> Self {
+        Self {
+            address: address.into(),
+            range,
+            text: text.into(),
+            chosen_text,
+        }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn chosen_text(&self) -> bool {
+        self.chosen_text
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompilePlan {
     pub(crate) node: SymbolId,
     pub(crate) fingerprint: String,
@@ -5244,6 +5286,7 @@ pub struct CompilePlan {
     pub(crate) content_bound: bool,
     pub(crate) prompt: Vec<PromptPart>,
     pub(crate) rendered_prompt: Option<String>,
+    pub(crate) reference_texts: Vec<PromptReferenceText>,
     pub(crate) slots: Vec<BoundSlot>,
     pub(crate) params: TypedParams,
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -5277,6 +5320,10 @@ impl CompilePlan {
     pub fn with_rendered_prompt(mut self, rendered_prompt: impl Into<String>) -> Self {
         self.rendered_prompt = Some(rendered_prompt.into());
         self
+    }
+
+    pub fn reference_texts(&self) -> &[PromptReferenceText] {
+        &self.reference_texts
     }
 
     pub fn slots(&self) -> &[BoundSlot] {
@@ -5316,6 +5363,19 @@ enum CompiledFragment {
     Text(String),
     Slot(u32),
     SlotOrText(u32, String),
+}
+
+fn fragment_text(
+    fragments: &[CompiledFragment],
+    group_indexes: &BTreeMap<u32, usize>,
+) -> String {
+    prompt_parts(fragments, group_indexes)
+        .into_iter()
+        .filter_map(|part| match part {
+            PromptPart::Text(text) => Some(text),
+            PromptPart::Slot(_) => None,
+        })
+        .collect()
 }
 
 struct PendingGroup {
@@ -7012,6 +7072,7 @@ fn compile_with_prompt(
     }
     let mut expanded_names_warned: BTreeSet<(String, String)> = BTreeSet::new();
     let mut long_styles_reported: BTreeSet<String> = BTreeSet::new();
+    let mut reference_fragments = Vec::new();
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, (usage, resolved)) in prompt_usages.iter().zip(prompt_resolved).enumerate() {
         if !prompt_ranges.is_empty() {
@@ -7168,6 +7229,15 @@ fn compile_with_prompt(
                 }
             }
         }
+        reference_fragments.push((
+            fragment_start..fragments.len(),
+            usage.range.clone(),
+            resolved.address().to_owned(),
+            matches!(
+                selector,
+                Some(SelectorValue::Name | SelectorValue::Summary | SelectorValue::Desc)
+            ),
+        ));
         if image_or_video && !quoted && !selects_character_name {
             let mut names = expanded_character_names(
                 fragments.get(fragment_start..).unwrap_or_default(),
@@ -7239,6 +7309,18 @@ fn compile_with_prompt(
         &revision,
         definition.clone(),
     );
+    let reference_texts = reference_fragments
+        .into_iter()
+        .map(|(fragment_range, range, address, chosen_text)| {
+            let expanded = fragments.get(fragment_range).unwrap_or_default();
+            PromptReferenceText::new(
+                address,
+                range,
+                fragment_text(expanded, &group_indexes),
+                chosen_text,
+            )
+        })
+        .collect();
     append_style_image_anchors(&mut fragments, &style_references, &slots, &group_indexes);
     for slot in &mut slots {
         if let Some(path) = slot_media_path(snapshot, &slot.source) {
@@ -7301,6 +7383,7 @@ fn compile_with_prompt(
         content_bound,
         prompt: parts,
         rendered_prompt: None,
+        reference_texts,
         slots,
         params,
         diagnostics,

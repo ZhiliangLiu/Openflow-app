@@ -1603,12 +1603,12 @@ async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
         (
             "call-bare",
             six_key_prompt("@{linxiao}"),
-            &["app.prompt_help_english_body"],
+            &["project_model.prompt.asset_language"],
         ),
         (
             "call-chinese",
             plain.replace("[Shot 1] Rain.", "[Shot 1] 雨夜。"),
-            &["app.prompt_help_english_body"],
+            &["project_model.prompt.language"],
         ),
         (
             "call-marker",
@@ -1618,7 +1618,7 @@ async fn propose_prompt_blocks_minimax_h3_prompts_that_break_the_format() {
         (
             "call-frame",
             format!("{frame_line}\n\n{plain}"),
-            &["app.prompt_help_frame_line"],
+            &["project_model.prompt.frame_line"],
         ),
     ];
     let mut responses = cases
