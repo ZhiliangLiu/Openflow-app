@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tracing::debug;
@@ -169,7 +169,13 @@ struct FilteredInput {
     ignored: Vec<(InvalidReason, usize)>,
 }
 
+struct SortedCards {
+    rects: Vec<(Rect, usize)>,
+    widest: f32,
+}
+
 pub struct GraphData {
+    cards_by_x: OnceLock<SortedCards>,
     nodes: Vec<Option<NodeRecord>>,
     free_node_slots: Vec<usize>,
     slot_generations: Vec<u64>,
@@ -1219,6 +1225,7 @@ impl GraphData {
 
     fn empty() -> Self {
         Self {
+            cards_by_x: OnceLock::new(),
             nodes: Vec::new(),
             free_node_slots: Vec::new(),
             slot_generations: Vec::new(),
@@ -1527,28 +1534,45 @@ impl GraphData {
         Some(Arc::new(EdgeGeometry::routed(
             edge.style,
             ends,
-            |area, accepts| self.obstacle_rects(edge, area, accepts),
+            route_lane(&edge.from.node),
+            |area| self.cards_in(area, edge),
         )))
     }
 
-    fn obstacle_rects(
-        &self,
-        edge: &GraphEdge,
-        area: Rect,
-        accepts: &dyn Fn(Rect) -> bool,
-    ) -> Vec<Rect> {
-        self.node_index
-            .entries_in(area)
-            .filter(|(id, rect)| {
-                accepts(*rect)
-                    && **id != edge.from.node
-                    && **id != edge.to.node
-                    && self
-                        .node_record(id)
-                        .is_some_and(|record| record.node.layer >= 0)
-            })
-            .map(|(_, rect)| rect)
+    fn cards_in(&self, area: Rect, edge: &GraphEdge) -> Vec<Rect> {
+        let cards = self.cards_by_x.get_or_init(|| self.sorted_cards());
+        let from = self.node_indices.get(&edge.from.node);
+        let to = self.node_indices.get(&edge.to.node);
+        let first = cards
+            .rects
+            .partition_point(|(card, _)| card.origin.x + cards.widest < area.origin.x);
+        cards
+            .rects
+            .iter()
+            .skip(first)
+            .take_while(|(card, _)| card.origin.x <= area.right())
+            .filter(|(card, slot)| card.intersects(&area) && Some(slot) != from && Some(slot) != to)
+            .map(|(card, _)| *card)
             .collect()
+    }
+
+    fn sorted_cards(&self) -> SortedCards {
+        let mut rects: Vec<(Rect, usize)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, record)| Some((record.as_ref()?, slot)))
+            .filter(|(record, _)| record.node.layer >= 0)
+            .map(|(record, slot)| (record.rect, slot))
+            .collect();
+        rects.sort_by(|(left, _), (right, _)| left.origin.x.total_cmp(&right.origin.x));
+        SortedCards {
+            widest: rects
+                .iter()
+                .map(|(card, _)| card.size.width)
+                .fold(0.0, f32::max),
+            rects,
+        }
     }
 
     fn node_record(&self, id: &NodeId) -> Option<&NodeRecord> {
@@ -1559,6 +1583,7 @@ impl GraphData {
     }
 
     fn refresh_edge_geometry(&mut self, stale: StaleGeometry) -> Vec<EdgeId> {
+        self.cards_by_x.take();
         let mut spread_nodes = stale.spread_nodes;
         let mut slots: BTreeSet<usize> = stale
             .edges
@@ -1759,6 +1784,12 @@ fn sanitize_node_ports(node: &mut GraphNode) {
         }
     }
     node.ports = ports;
+}
+
+fn route_lane(source: &NodeId) -> u32 {
+    source.as_str().bytes().fold(0, |lane: u32, byte| {
+        lane.wrapping_mul(31).wrapping_add(u32::from(byte))
+    })
 }
 
 fn filter_input(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> FilteredInput {

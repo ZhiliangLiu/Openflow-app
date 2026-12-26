@@ -1,19 +1,26 @@
 use crate::contracts::{EdgeStyle, GraphPort, Point, PortSide, Rect, Size};
 
 const MIN_SAMPLE_INTERVALS: usize = 24;
+const MIN_BENT_INTERVALS: usize = 12;
 const MAX_SAMPLE_INTERVALS: usize = 64;
 const SAMPLE_LENGTH: f32 = 32.0;
 const HANDLE_RATIO: f32 = 0.5;
 const MIN_HANDLE: f32 = 24.0;
 const MAX_HANDLE: f32 = 240.0;
 const CARD_CLEARANCE: f32 = 12.0;
-const MAX_ROUTE_PASSES: usize = 4;
+const LINE_CLEARANCE: f32 = 6.0;
+const SEEN_MARGIN: f32 = CARD_CLEARANCE + 1.0;
+const LANE_STEP: f32 = 6.0;
+const NEAR_LEVEL_REACH: f32 = 160.0;
+const MAX_LEVELS: usize = 5;
+const MAX_SPAN_VISITS: usize = 32;
 const ENDPOINT_STEP: f32 = 4.0;
 const MAX_ENDPOINT_SPREAD: f32 = 24.0;
 const PIECE_LENGTH: f32 = 160.0;
 const MAX_PIECES: usize = 8;
 const PIECE_SEGMENTS: usize = 12;
 pub(crate) const ROUTE_REACH: f32 = 480.0;
+pub(crate) const ROUTE_LANES: u32 = 4;
 
 pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPort) -> Point {
     let along = match port.side {
@@ -131,6 +138,13 @@ pub(crate) fn departure_slope(anchor: Point, side: PortSide, other: Point) -> f3
     across / (handle * handle)
 }
 
+fn side_range(side: PortSide, rect: Rect) -> (f32, f32) {
+    match side {
+        PortSide::Left | PortSide::Right => (rect.origin.y, rect.size.height),
+        PortSide::Top | PortSide::Bottom => (rect.origin.x, rect.size.width),
+    }
+}
+
 pub(crate) fn endpoint_offset(
     anchor: Point,
     side: PortSide,
@@ -142,10 +156,7 @@ pub(crate) fn endpoint_offset(
     if gaps <= 0.0 {
         return 0.0;
     }
-    let (start, length) = match side {
-        PortSide::Left | PortSide::Right => (rect.origin.y, rect.size.height),
-        PortSide::Top | PortSide::Bottom => (rect.origin.x, rect.size.width),
-    };
+    let (start, length) = side_range(side, rect);
     let total = (gaps * ENDPOINT_STEP).min(MAX_ENDPOINT_SPREAD).min(length);
     let anchor = position_on_side(anchor, side);
     let first = (anchor - total * 0.5)
@@ -181,16 +192,17 @@ impl EdgeGeometry {
             to,
             to_side,
         };
-        Self::routed(style, ends, |_, _| Vec::new())
+        Self::routed(style, ends, 0, |_| Vec::new())
     }
 
     pub(crate) fn routed(
         style: EdgeStyle,
         ends: EdgeEnds,
-        obstacles_in: impl Fn(Rect, &dyn Fn(Rect) -> bool) -> Vec<Rect>,
+        lane: u32,
+        cards_in: impl Fn(Rect) -> Vec<Rect>,
     ) -> EdgeGeometry {
         let (points, obstacle_area) = match style {
-            EdgeStyle::Bezier | EdgeStyle::Dashed => route_curve(ends, obstacles_in),
+            EdgeStyle::Bezier | EdgeStyle::Dashed => route_curve(ends, lane, cards_in),
             EdgeStyle::Polyline => (
                 elbow_points(ends.from, ends.from_side, ends.to).to_vec(),
                 None,
@@ -392,7 +404,8 @@ impl RouteFrame {
 
 fn route_curve(
     ends: EdgeEnds,
-    obstacles_in: impl Fn(Rect, &dyn Fn(Rect) -> bool) -> Vec<Rect>,
+    lane: u32,
+    cards_in: impl Fn(Rect) -> Vec<Rect>,
 ) -> (Vec<Point>, Option<Rect>) {
     let plain = [
         ends.from,
@@ -403,218 +416,488 @@ fn route_curve(
     let Some(frame) = RouteFrame::facing(ends) else {
         return (plain.to_vec(), None);
     };
-    let bounds = bounds_of(&plain);
-    let outline = cubic_outline(plain);
-    if obstacles_in(bounds, &|card| outline_enters_rect(&outline, card)).is_empty() {
-        return (plain.to_vec(), Some(bounds));
+    let local_plain = plain.map(|point| frame.local(point));
+    let bounds = bounds_of(&local_plain);
+    let search = grown_across(bounds, ROUTE_REACH);
+    let mut cards = cards_in(frame.world_rect(search));
+    for card in &mut cards {
+        *card = frame.local_rect(*card);
     }
-    let local_bounds = frame.local_rect(bounds);
-    let search = Rect::from_corners(
-        Point::new(local_bounds.origin.x, local_bounds.origin.y - ROUTE_REACH),
-        Point::new(local_bounds.right(), local_bounds.bottom() + ROUTE_REACH),
-    );
-    let area = frame.world_rect(search);
-    let cards: Vec<Rect> = obstacles_in(area, &|_| true)
-        .into_iter()
-        .map(|card| frame.local_rect(card))
+    let [start, .., end] = local_plain;
+    let avoidable = |card: &Rect| {
+        let near = card.inflate(LINE_CLEARANCE);
+        !near.contains(start) && !near.contains(end)
+    };
+    let slope = Slope::new(local_plain);
+    let mut column = (f32::NAN, f32::NAN);
+    let mut levels = (0.0, 0.0);
+    let blocking: Vec<(f32, f32)> = cards
+        .iter()
+        .filter(|card| {
+            if column != (card.origin.x, card.size.width) {
+                column = (card.origin.x, card.size.width);
+                levels = slope.levels_beside(card, 0.0);
+            }
+            slope.comes_near(card, levels) && avoidable(card)
+        })
+        .map(|card| (card.origin.x, card.right()))
         .collect();
-    let points = bend_around_cards(plain.map(|point| frame.local(point)), &cards, search)
+    if blocking.is_empty() {
+        let seen = grown_across(bounds, SEEN_MARGIN);
+        return (plain.to_vec(), Some(frame.world_rect(seen)));
+    }
+    if frame.direction < 0.0 {
+        cards.reverse();
+    }
+    cards.sort_by(|left, right| left.origin.x.total_cmp(&right.origin.x));
+    cards.retain(avoidable);
+    let mut router = Router::new(&cards, search, bounds, lane);
+    let points = router
+        .bend(&cards, &slope, local_plain, blocking)
         .into_iter()
         .map(|point| frame.world(point))
         .collect();
-    (points, Some(area))
+    (points, Some(frame.world_rect(router.seen)))
+}
+
+fn grown_across(rect: Rect, amount: f32) -> Rect {
+    Rect::from_corners(
+        Point::new(rect.origin.x, rect.origin.y - amount),
+        Point::new(rect.right(), rect.bottom() + amount),
+    )
+}
+
+struct Slope {
+    outline: [Point; MIN_SAMPLE_INTERVALS + 1],
+    side_climb: f32,
+}
+
+impl Slope {
+    fn new([start, control_a, control_b, end]: [Point; 4]) -> Slope {
+        Slope {
+            outline: std::array::from_fn(|step| {
+                let t = step as f32 / MIN_SAMPLE_INTERVALS as f32;
+                cubic_point(start, control_a, control_b, end, t)
+            }),
+            side_climb: LINE_CLEARANCE * (end.y - start.y).abs() / (end.x - control_a.x),
+        }
+    }
+
+    fn level_at(&self, along: f32) -> f32 {
+        let next = self.outline.partition_point(|point| point.x < along);
+        let before = self.outline.get(next.saturating_sub(1));
+        match (before, self.outline.get(next)) {
+            (Some(start), Some(end)) if end.x > start.x => {
+                start.y + (end.y - start.y) * (along - start.x) / (end.x - start.x)
+            }
+            (_, Some(point)) | (Some(point), None) => point.y,
+            (None, None) => 0.0,
+        }
+    }
+
+    fn comes_near(&self, card: &Rect, levels: (f32, f32)) -> bool {
+        overlaps_levels(card, LINE_CLEARANCE, levels)
+            || (self.side_climb > LINE_CLEARANCE
+                && overlaps_levels(card, self.side_climb, levels)
+                && overlaps_levels(card, 0.0, self.levels_beside(card, LINE_CLEARANCE)))
+    }
+
+    fn levels_beside(&self, card: &Rect, along: f32) -> (f32, f32) {
+        let [first, .., last] = &self.outline;
+        if card.origin.x >= last.x || card.right() <= first.x {
+            return (f32::INFINITY, f32::NEG_INFINITY);
+        }
+        let (one, other) = if self.side_climb > 0.0 {
+            (
+                self.level_at((card.origin.x - along).max(first.x)),
+                self.level_at((card.right() + along).min(last.x)),
+            )
+        } else {
+            (first.y, last.y)
+        };
+        (one.min(other), one.max(other))
+    }
+}
+
+fn overlaps_levels(card: &Rect, across: f32, (top, bottom): (f32, f32)) -> bool {
+    top < card.bottom() + across && bottom > card.origin.y - across
 }
 
 #[derive(Clone, Copy)]
-struct LevelRun {
+struct Stop {
     start: f32,
     end: f32,
     level: f32,
 }
 
-fn bend_around_cards(plain: [Point; 4], cards: &[Rect], search: Rect) -> Vec<Point> {
-    let [from, .., to] = plain;
-    let curve = bezier_samples(&plain);
-    let mut best = plain.to_vec();
-    let mut blocking = crossed_cards(&plain, cards);
-    let mut fewest = blocking.len();
-    for _ in 0..MAX_ROUTE_PASSES {
-        let Some(runs) = level_runs(&curve, cards, &blocking, search) else {
-            break;
-        };
-        let points = bent_points(from, to, &runs);
-        let crossed = crossed_cards(&points, cards);
-        if crossed.len() < fewest {
-            fewest = crossed.len();
-            best = points;
-        }
-        let known = blocking.len();
-        for card in crossed {
-            if !blocking.contains(&card) {
-                blocking.push(card);
-            }
-        }
-        if blocking.len() == known {
-            break;
+#[derive(Clone, Copy, Default)]
+struct Choice {
+    level: f32,
+    hits: u32,
+    cost: f32,
+    previous: u32,
+}
+
+struct Router {
+    widest: f32,
+    search: Rect,
+    seen: Rect,
+    lane: f32,
+}
+
+impl Router {
+    fn new(cards: &[Rect], search: Rect, bounds: Rect, lane: u32) -> Router {
+        Router {
+            widest: cards.iter().map(|card| card.size.width).fold(0.0, f32::max),
+            search,
+            seen: grown_across(bounds, SEEN_MARGIN),
+            lane: (lane % ROUTE_LANES) as f32,
         }
     }
-    best
-}
 
-fn level_runs(
-    curve: &[Point],
-    cards: &[Rect],
-    blocking: &[usize],
-    search: Rect,
-) -> Option<Vec<LevelRun>> {
-    let mut spans: Vec<(f32, f32)> = blocking
-        .iter()
-        .filter_map(|index| cards.get(*index))
-        .map(|card| (card.origin.x, card.right()))
-        .collect();
-    spans.sort_by(|left, right| left.0.total_cmp(&right.0));
-    merge_spans(spans, CARD_CLEARANCE * 2.0)
-        .into_iter()
-        .map(|(start, end)| {
-            let mut closed: Vec<(f32, f32)> = cards
-                .iter()
-                .filter(|card| card.right() > start && card.origin.x < end)
-                .map(|card| {
-                    (
-                        card.origin.y - CARD_CLEARANCE,
-                        card.bottom() + CARD_CLEARANCE,
-                    )
+    fn cards_between<'a>(
+        &self,
+        unpassed: &mut &'a [Rect],
+        start: f32,
+        end: f32,
+    ) -> impl Iterator<Item = &'a Rect> + use<'a> {
+        while let [first, rest @ ..] = *unpassed
+            && first.origin.x + self.widest <= start
+        {
+            *unpassed = rest;
+        }
+        unpassed
+            .iter()
+            .take_while(move |card| card.origin.x < end)
+            .filter(move |card| card.right() > start)
+    }
+
+    fn bend(
+        &mut self,
+        cards: &[Rect],
+        slope: &Slope,
+        plain: [Point; 4],
+        mut blocking: Vec<(f32, f32)>,
+    ) -> Vec<Point> {
+        let [from, .., to] = plain;
+        let mut fewest = blocking.len() as u32;
+        let mut best = plain.to_vec();
+        let mut route: Vec<Stop> = Vec::new();
+        let mut reach = NEAR_LEVEL_REACH;
+        let mut visited = 0;
+        while visited == 0 || visited + blocking.len() <= MAX_SPAN_VISITS {
+            blocking.sort_unstable_by(|left, right| left.0.total_cmp(&right.0));
+            blocking = merge_spans(&blocking, CARD_CLEARANCE * 2.0);
+            visited += blocking.len();
+            let Some((hits, stops)) =
+                self.choose_levels(cards, from, to, &blocking, reach, |along| {
+                    if route.is_empty() {
+                        slope.level_at(along)
+                    } else {
+                        route_level(&route, along)
+                    }
                 })
-                .collect();
-            closed.sort_by(|left, right| left.0.total_cmp(&right.0));
-            let wanted = level_at(curve, (start + end) * 0.5);
-            let level = nearest_free_level(wanted, &merge_spans(closed, 0.0), search)?;
-            Some(LevelRun { start, end, level })
-        })
-        .collect()
+            else {
+                break;
+            };
+            if hits < fewest {
+                fewest = hits;
+                best = stop_points(&stops);
+            }
+            route = stops;
+            if hits == 0 {
+                break;
+            }
+            if reach < ROUTE_REACH {
+                reach = ROUTE_REACH;
+                continue;
+            }
+            let known = blocking.len();
+            self.add_blocking(cards, &route, &mut blocking);
+            if blocking.len() == known {
+                break;
+            }
+        }
+        best
+    }
+
+    fn add_blocking(&self, cards: &[Rect], route: &[Stop], blocking: &mut Vec<(f32, f32)>) {
+        let mut unpassed = cards;
+        for pair in route.windows(2) {
+            let [before, after] = pair else {
+                continue;
+            };
+            let between = self.cards_between(&mut unpassed, before.end, after.start);
+            for card in cards_near(*before, *after, between) {
+                let known = blocking
+                    .iter()
+                    .any(|(start, end)| *start <= card.origin.x && card.right() <= *end);
+                if !known {
+                    blocking.push((card.origin.x, card.right()));
+                }
+            }
+        }
+    }
+
+    fn choose_levels(
+        &mut self,
+        cards: &[Rect],
+        from: Point,
+        to: Point,
+        spans: &[(f32, f32)],
+        reach: f32,
+        wanted: impl Fn(f32) -> f32,
+    ) -> Option<(u32, Vec<Stop>)> {
+        let lead = CARD_CLEARANCE.min((to.x - from.x) * 0.25);
+        let within = |along: f32| along.max(from.x + lead).min(to.x - lead);
+        let mut columns: Vec<(f32, f32, [Choice; MAX_LEVELS], usize)> =
+            Vec::with_capacity(spans.len() + 2);
+        let mut source = [Choice::default(); MAX_LEVELS];
+        source[0].level = from.y;
+        columns.push((from.x, from.x, source, 1));
+        let mut unpassed = cards;
+        let mut closed = Vec::new();
+        for (start, end) in spans {
+            closed.clear();
+            closed.extend(
+                self.cards_between(&mut unpassed, *start, *end)
+                    .map(closed_levels),
+            );
+            let (levels, count) = self.free_levels(&closed, wanted((start + end) * 0.5), reach);
+            if count == 0 {
+                return None;
+            }
+            columns.push((
+                within(*start),
+                within(*end),
+                levels.map(level_choice),
+                count,
+            ));
+        }
+        columns.push((to.x, to.x, [level_choice(to.y); MAX_LEVELS], 1));
+        let mut unpassed = cards;
+        let mut between = Vec::new();
+        for index in 1..columns.len() {
+            let (known, open) = columns.split_at_mut(index);
+            let (Some(before), Some(after)) = (known.last(), open.first_mut()) else {
+                continue;
+            };
+            between.clear();
+            between.extend(self.cards_between(&mut unpassed, before.1, after.0));
+            for choice in after.2.iter_mut().take(after.3) {
+                let stop = Stop {
+                    start: after.0,
+                    end: after.1,
+                    level: choice.level,
+                };
+                let mut best = Choice {
+                    level: stop.level,
+                    hits: u32::MAX,
+                    ..Choice::default()
+                };
+                for (previous, candidate) in before.2.iter().take(before.3).enumerate() {
+                    let climb = (candidate.level - stop.level).abs();
+                    let steepness = climb / (stop.start - before.1).max(1.0);
+                    let cost = candidate.cost + climb * (1.0 + steepness);
+                    if (candidate.hits, cost) >= (best.hits, best.cost) {
+                        continue;
+                    }
+                    let start = Stop {
+                        start: before.0,
+                        end: before.1,
+                        level: candidate.level,
+                    };
+                    let near = cards_near(start, stop, between.iter().copied()).count() as u32;
+                    let hits = candidate.hits + near;
+                    if (hits, cost) < (best.hits, best.cost) {
+                        best.hits = hits;
+                        best.cost = cost;
+                        best.previous = previous as u32;
+                    }
+                }
+                *choice = best;
+            }
+        }
+        let hits = columns.last()?.2.first()?.hits;
+        let mut stops = Vec::with_capacity(columns.len());
+        let mut picked = 0;
+        for (start, end, choices, _) in columns.iter().rev() {
+            let choice = choices.get(picked as usize)?;
+            stops.push(Stop {
+                start: *start,
+                end: *end,
+                level: choice.level,
+            });
+            picked = choice.previous;
+        }
+        stops.reverse();
+        Some((hits, stops))
+    }
+
+    fn free_levels(
+        &mut self,
+        closed: &[(f32, f32)],
+        wanted: f32,
+        reach: f32,
+    ) -> ([f32; MAX_LEVELS], usize) {
+        let mut levels = [0.0; MAX_LEVELS];
+        let mut count = 0;
+        let mut add = |level: f32| {
+            if level >= self.search.origin.y
+                && level <= self.search.bottom()
+                && let Some(slot) = levels.get_mut(count)
+            {
+                *slot = level;
+                count += 1;
+            }
+        };
+        let mut own = wanted;
+        let mut seen = (wanted, wanted);
+        for direction in [-1.0, 1.0] {
+            let near = leave_cards(closed, wanted, direction);
+            let end = next_card(closed, near, direction).filter(|end| (end - near).abs() <= reach);
+            let far = end.unwrap_or(near + direction * reach);
+            let share = self.lane / (2.0 * ROUTE_LANES as f32);
+            let lane = direction * (self.lane * LANE_STEP).min((far - near).abs() * share);
+            if near != wanted {
+                add(near + lane);
+            } else if reach > NEAR_LEVEL_REACH {
+                add((near + far) * 0.5);
+            }
+            if end.is_some() {
+                add(far - lane);
+                if near == wanted && (far - own) * direction < lane.abs() {
+                    own = far - lane;
+                }
+            } else if reach > NEAR_LEVEL_REACH {
+                add(far);
+            }
+            seen = (seen.0.min(far), seen.1.max(far));
+        }
+        if closed
+            .iter()
+            .all(|(top, bottom)| wanted <= *top || *bottom <= wanted)
+        {
+            add(own);
+        }
+        let top = self.search.origin.y.max(seen.0 - SEEN_MARGIN);
+        let bottom = self.search.bottom().min(seen.1 + SEEN_MARGIN);
+        self.seen = self.seen.union(&Rect::from_corners(
+            Point::new(self.seen.origin.x, top),
+            Point::new(self.seen.right(), bottom),
+        ));
+        (levels, count)
+    }
 }
 
-fn merge_spans(sorted: Vec<(f32, f32)>, minimum_gap: f32) -> Vec<(f32, f32)> {
+fn closed_levels(card: &Rect) -> (f32, f32) {
+    (
+        card.origin.y - CARD_CLEARANCE,
+        card.bottom() + CARD_CLEARANCE,
+    )
+}
+
+fn leave_cards(closed: &[(f32, f32)], mut level: f32, direction: f32) -> f32 {
+    while let Some((top, bottom)) = closed
+        .iter()
+        .find(|(top, bottom)| *top < level && level < *bottom)
+    {
+        level = if direction > 0.0 { *bottom } else { *top };
+    }
+    level
+}
+
+fn next_card(closed: &[(f32, f32)], level: f32, direction: f32) -> Option<f32> {
+    closed
+        .iter()
+        .map(|(top, bottom)| if direction > 0.0 { *top } else { *bottom })
+        .filter(|edge| (edge - level) * direction >= 0.0)
+        .min_by(|left, right| (left * direction).total_cmp(&(right * direction)))
+}
+
+fn cards_near<'a>(
+    before: Stop,
+    after: Stop,
+    cards: impl Iterator<Item = &'a Rect>,
+) -> impl Iterator<Item = &'a Rect> {
+    let top = before.level.min(after.level) - LINE_CLEARANCE;
+    let bottom = before.level.max(after.level) + LINE_CLEARANCE;
+    let mut slope = None;
+    cards.filter(move |card| {
+        if card.origin.y >= bottom || card.bottom() <= top {
+            return false;
+        }
+        let slope = slope.get_or_insert_with(|| {
+            Slope::new(bent_cubic(
+                Point::new(before.end, before.level),
+                Point::new(after.start, after.level),
+            ))
+        });
+        slope.comes_near(card, slope.levels_beside(card, 0.0))
+    })
+}
+
+fn level_choice(level: f32) -> Choice {
+    Choice {
+        level,
+        ..Choice::default()
+    }
+}
+
+fn merge_spans(sorted: &[(f32, f32)], minimum_gap: f32) -> Vec<(f32, f32)> {
     let mut merged: Vec<(f32, f32)> = Vec::with_capacity(sorted.len());
-    for (start, end) in sorted {
+    for (start, end) in sorted.iter().copied() {
         match merged.last_mut() {
-            Some(last) if start - last.1 < minimum_gap || start <= last.1 => {
-                last.1 = last.1.max(end);
-            }
+            Some(last) if start - last.1 < minimum_gap => last.1 = last.1.max(end),
             _ => merged.push((start, end)),
         }
     }
     merged
 }
 
-fn nearest_free_level(wanted: f32, closed: &[(f32, f32)], search: Rect) -> Option<f32> {
-    let Some((above, below)) = closed
-        .iter()
-        .copied()
-        .find(|(start, end)| *start < wanted && wanted < *end)
-    else {
-        return Some(wanted);
-    };
-    [above, below]
-        .into_iter()
-        .filter(|level| *level >= search.origin.y && *level <= search.bottom())
-        .min_by(|left, right| (left - wanted).abs().total_cmp(&(right - wanted).abs()))
-}
-
-fn level_at(curve: &[Point], along: f32) -> f32 {
-    let mut level = curve.first().map_or(0.0, |point| point.y);
-    for pair in curve.windows(2) {
-        let [start, end] = pair else {
-            continue;
-        };
-        if along <= start.x {
-            break;
-        }
-        level = end.y;
-        if along < end.x {
-            return start.y + (end.y - start.y) * (along - start.x) / (end.x - start.x);
-        }
+fn route_level(route: &[Stop], along: f32) -> f32 {
+    let next = route.partition_point(|stop| stop.end < along);
+    match (
+        next.checked_sub(1).and_then(|index| route.get(index)),
+        route.get(next),
+    ) {
+        (Some(before), Some(after)) if along < after.start => Slope::new(bent_cubic(
+            Point::new(before.end, before.level),
+            Point::new(after.start, after.level),
+        ))
+        .level_at(along),
+        (_, Some(stop)) | (Some(stop), None) => stop.level,
+        (None, None) => 0.0,
     }
-    level
 }
 
-fn bent_points(from: Point, to: Point, runs: &[LevelRun]) -> Vec<Point> {
-    let lead = CARD_CLEARANCE.min((to.x - from.x) * 0.25);
-    let first = from.x + lead;
-    let last = to.x - lead;
-    let mut points = vec![from];
-    let mut cursor = from;
-    for run in runs {
-        let start = Point::new(run.start.max(first).min(last), run.level);
-        let end = Point::new(run.end.max(first).min(last), run.level);
-        push_curve(&mut points, cursor, start);
+fn stop_points(route: &[Stop]) -> Vec<Point> {
+    let mut points = Vec::with_capacity(route.len() * 6);
+    let mut cursor: Option<Point> = None;
+    for stop in route {
+        let start = Point::new(stop.start, stop.level);
+        let end = Point::new(stop.end, stop.level);
+        match cursor {
+            Some(cursor) => points.extend(bent_cubic(cursor, start).into_iter().skip(1)),
+            None => points.push(start),
+        }
         if end.x > start.x {
-            push_curve(&mut points, start, end);
+            points.extend(bent_cubic(start, end).into_iter().skip(1));
         }
-        cursor = end;
+        cursor = Some(end);
     }
-    push_curve(&mut points, cursor, to);
     points
 }
 
-fn push_curve(points: &mut Vec<Point>, start: Point, end: Point) {
+fn bent_cubic(start: Point, end: Point) -> [Point; 4] {
     let along = end.x - start.x;
     let handle = handle_length(along, end.y - start.y).min(along);
-    points.push(Point::new(start.x + handle, start.y));
-    points.push(Point::new(end.x - handle, end.y));
-    points.push(end);
-}
-
-fn crossed_cards(points: &[Point], cards: &[Rect]) -> Vec<usize> {
-    let pieces: Vec<(CubicOutline, Rect)> = cubics(points)
-        .map(|cubic| (cubic_outline(cubic), bounds_of(&cubic)))
-        .collect();
-    cards
-        .iter()
-        .enumerate()
-        .filter(|(_, card)| {
-            pieces.iter().any(|(outline, bounds)| {
-                bounds.intersects(card) && outline_enters_rect(outline, **card)
-            })
-        })
-        .map(|(index, _)| index)
-        .collect()
-}
-
-type CubicOutline = [Point; MIN_SAMPLE_INTERVALS + 1];
-
-fn cubic_outline([start, control_a, control_b, end]: [Point; 4]) -> CubicOutline {
-    std::array::from_fn(|step| {
-        let t = step as f32 / MIN_SAMPLE_INTERVALS as f32;
-        cubic_point(start, control_a, control_b, end, t)
-    })
-}
-
-fn outline_enters_rect(outline: &CubicOutline, rect: Rect) -> bool {
-    outline
-        .iter()
-        .zip(outline.iter().skip(1))
-        .any(|(start, end)| segment_enters_rect(*start, *end, rect))
-}
-
-fn segment_enters_rect(start: Point, end: Point, rect: Rect) -> bool {
-    if start.x.max(end.x) <= rect.origin.x
-        || start.x.min(end.x) >= rect.right()
-        || start.y.max(end.y) <= rect.origin.y
-        || start.y.min(end.y) >= rect.bottom()
-    {
-        return false;
-    }
-    let side_of = |corner_x: f32, corner_y: f32| {
-        (end.x - start.x) * (corner_y - start.y) - (end.y - start.y) * (corner_x - start.x)
-    };
-    let sides = [
-        side_of(rect.origin.x, rect.origin.y),
-        side_of(rect.right(), rect.origin.y),
-        side_of(rect.origin.x, rect.bottom()),
-        side_of(rect.right(), rect.bottom()),
-    ];
-    sides.iter().any(|side| *side > 0.0) && sides.iter().any(|side| *side < 0.0)
+    [
+        start,
+        Point::new(start.x + handle, start.y),
+        Point::new(end.x - handle, end.y),
+        end,
+    ]
 }
 
 pub(crate) fn cubics(points: &[Point]) -> impl Iterator<Item = [Point; 4]> + '_ {
@@ -673,11 +956,21 @@ fn interpolate(start: Point, end: Point, t: f32) -> Point {
 }
 
 fn bezier_samples(points: &[Point]) -> Vec<Point> {
-    let mut samples: Vec<Point> = points.first().copied().into_iter().collect();
+    let fewest = if points.len() > 4 {
+        MIN_BENT_INTERVALS
+    } else {
+        MIN_SAMPLE_INTERVALS
+    };
+    let mut samples = Vec::with_capacity(points.len() / 3 * fewest + 1);
+    samples.extend(points.first().copied());
     for cubic in cubics(points) {
         let intervals = ((control_length(cubic) / SAMPLE_LENGTH).ceil() as usize)
-            .clamp(MIN_SAMPLE_INTERVALS, MAX_SAMPLE_INTERVALS);
+            .clamp(fewest, MAX_SAMPLE_INTERVALS);
         let [start, control_a, control_b, end] = cubic;
+        if start.y == end.y && control_a.y == start.y && control_b.y == end.y {
+            samples.push(end);
+            continue;
+        }
         for step in 1..=intervals {
             let t = step as f32 / intervals as f32;
             samples.push(cubic_point(start, control_a, control_b, end, t));
@@ -789,6 +1082,10 @@ mod tests {
     }
 
     fn routed_between_cards(source: Rect, target: Rect, cards: &[Rect]) -> EdgeGeometry {
+        routed_in_lane(source, target, cards, 0)
+    }
+
+    fn routed_in_lane(source: Rect, target: Rect, cards: &[Rect], lane: u32) -> EdgeGeometry {
         let ends = EdgeEnds {
             from: Point::new(source.right(), source.center().y),
             from_side: PortSide::Right,
@@ -798,11 +1095,12 @@ mod tests {
         EdgeGeometry::routed(
             EdgeStyle::Bezier,
             ends.attached(source, target),
-            |area, accepts| {
+            lane,
+            |area| {
                 cards
                     .iter()
                     .copied()
-                    .filter(|card| card.intersects(&area) && accepts(*card))
+                    .filter(|card| card.intersects(&area))
                     .collect()
             },
         )
@@ -938,7 +1236,10 @@ mod tests {
         let corner = Rect::new(Point::new(450.0, 40.0), Size::new(100.0, 50.0));
         let geometry = routed_between_cards(source, target, &[corner]);
         assert_eq!(geometry.points.len(), 4);
-        assert_eq!(geometry.obstacle_area, Some(geometry.bounds));
+        assert_eq!(
+            geometry.obstacle_area,
+            Some(grown_across(geometry.bounds, SEEN_MARGIN))
+        );
     }
 
     #[test]
@@ -946,7 +1247,7 @@ mod tests {
         let source = Rect::new(Point::new(0.0, 100.0), Size::new(100.0, 80.0));
         let target = Rect::new(Point::new(900.0, 100.0), Size::new(100.0, 80.0));
         let cards = [
-            Rect::new(Point::new(300.0, 60.0), Size::new(200.0, 100.0)),
+            Rect::new(Point::new(300.0, -640.0), Size::new(200.0, 800.0)),
             Rect::new(Point::new(320.0, 200.0), Size::new(200.0, 400.0)),
             Rect::new(Point::new(650.0, 150.0), Size::new(100.0, 200.0)),
         ];
@@ -958,6 +1259,125 @@ mod tests {
         assert!(geometry.bounds.origin.y > 60.0);
         assert!(geometry.bounds.bottom() < 200.0);
         assert_joins_are_smooth(&geometry);
+    }
+
+    fn runs(geometry: &EdgeGeometry) -> Vec<(f32, f32, f32)> {
+        cubics(&geometry.points)
+            .filter(|[start, .., end]| start.y == end.y)
+            .map(|[start, .., end]| (start.x, end.x, start.y))
+            .collect()
+    }
+
+    #[test]
+    fn one_run_moves_inside_its_gap_before_a_second_run_is_added() {
+        let source = Rect::new(Point::new(-1256.0, 1086.0), Size::new(280.0, 73.0));
+        let target = Rect::new(Point::new(0.0, 69.0), Size::new(280.0, 71.0));
+        let mood = Rect::new(Point::new(-816.0, 334.0), Size::new(280.0, 71.0));
+        let upper = Rect::new(Point::new(-440.0, 167.0), Size::new(280.0, 71.0));
+        let lower = Rect::new(Point::new(-440.0, 597.0), Size::new(280.0, 71.0));
+        let geometry = routed_between_cards(source, target, &[mood, upper, lower]);
+        let runs = runs(&geometry);
+        assert_eq!(runs.len(), 1);
+        let (start, end, level) = runs[0];
+        assert_eq!((start, end), (-440.0, -160.0));
+        assert!(level > 250.0 && level < 585.0);
+        for card in [mood, upper, lower] {
+            assert_eq!(inner_samples(&geometry, card.inflate(LINE_CLEARANCE)), 0);
+        }
+        assert_joins_are_smooth(&geometry);
+    }
+
+    #[test]
+    fn a_second_run_hugs_the_card_that_blocks_it() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 60.0));
+        let target = Rect::new(Point::new(1100.0, 0.0), Size::new(100.0, 60.0));
+        let first = Rect::new(Point::new(250.0, -640.0), Size::new(250.0, 680.0));
+        let second = Rect::new(Point::new(650.0, 45.0), Size::new(250.0, 700.0));
+        let geometry = routed_between_cards(source, target, &[first, second]);
+        assert_eq!(
+            runs(&geometry),
+            vec![(250.0, 500.0, 52.0), (650.0, 900.0, 33.0)]
+        );
+        assert_joins_are_smooth(&geometry);
+    }
+
+    #[test]
+    fn a_line_does_not_run_along_the_edge_of_a_card() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 60.0));
+        let target = Rect::new(Point::new(900.0, 0.0), Size::new(100.0, 60.0));
+        for (top, bent) in [(30.0, true), (35.0, true), (37.0, false)] {
+            let card = Rect::new(Point::new(300.0, top), Size::new(300.0, 80.0));
+            let geometry = routed_between_cards(source, target, &[card]);
+            assert_eq!(geometry.points.len() > 4, bent);
+            assert_eq!(inner_samples(&geometry, card.inflate(LINE_CLEARANCE)), 0);
+        }
+    }
+
+    #[test]
+    fn lines_from_different_lanes_share_a_gap_without_touching() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 60.0));
+        let target = Rect::new(Point::new(900.0, 0.0), Size::new(100.0, 60.0));
+        let level = |cards: &[Rect], lane: u32| {
+            let geometry = routed_in_lane(source, target, cards, lane);
+            for card in cards {
+                assert_eq!(inner_samples(&geometry, card.inflate(LINE_CLEARANCE)), 0);
+            }
+            runs(&geometry)[0].2
+        };
+        let card = Rect::new(Point::new(300.0, 0.0), Size::new(300.0, 50.0));
+        let open: Vec<f32> = (0..ROUTE_LANES).map(|lane| level(&[card], lane)).collect();
+        assert_eq!(open, vec![62.0, 68.0, 74.0, 80.0]);
+        let below = Rect::new(Point::new(300.0, 90.0), Size::new(300.0, 900.0));
+        let narrow: Vec<f32> = (0..ROUTE_LANES)
+            .map(|lane| level(&[card, below], lane))
+            .collect();
+        assert!(narrow.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(narrow.iter().all(|level| (62.0..=78.0).contains(level)));
+    }
+
+    #[test]
+    fn a_dragged_card_moves_the_line_without_jumps() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 60.0));
+        let target = Rect::new(Point::new(900.0, 200.0), Size::new(100.0, 60.0));
+        let wall = Rect::new(Point::new(620.0, 60.0), Size::new(200.0, 80.0));
+        let mut jumps = 0;
+        let mut previous: Option<EdgeGeometry> = None;
+        for step in 0..600 {
+            let card = Rect::new(
+                Point::new(300.0, -250.0 + step as f32),
+                Size::new(200.0, 80.0),
+            );
+            let geometry = routed_between_cards(source, target, &[card, wall]);
+            assert_eq!(inner_samples(&geometry, card), 0);
+            if let Some(previous) = previous {
+                let moved = (0..=80).map(|column| {
+                    let along = 100.0 + column as f32 * 10.0;
+                    let level = |geometry: &EdgeGeometry| {
+                        geometry
+                            .samples
+                            .windows(2)
+                            .find(|pair| along <= pair[1].x)
+                            .map_or(230.0, |pair| {
+                                let share = (along - pair[0].x) / (pair[1].x - pair[0].x);
+                                pair[0].y + (pair[1].y - pair[0].y) * share
+                            })
+                    };
+                    (level(&previous) - level(&geometry)).abs()
+                });
+                jumps += usize::from(moved.fold(0.0, f32::max) > 4.0);
+            }
+            previous = Some(geometry);
+        }
+        assert!(jumps <= 4, "{jumps} jumps");
+    }
+
+    #[test]
+    fn a_card_over_an_endpoint_does_not_bend_the_line() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 60.0));
+        let target = Rect::new(Point::new(600.0, 0.0), Size::new(100.0, 60.0));
+        let cover = Rect::new(Point::new(40.0, 10.0), Size::new(120.0, 60.0));
+        let geometry = routed_between_cards(source, target, &[cover]);
+        assert_eq!(geometry.points.len(), 4);
     }
 
     #[test]

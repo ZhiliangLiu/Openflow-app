@@ -303,12 +303,6 @@ impl<K: Clone + Eq + Hash> SpatialIndex<K> {
         found.into_iter().map(|entry| entry.key.clone()).collect()
     }
 
-    pub(crate) fn entries_in(&self, area: Rect) -> impl Iterator<Item = (&K, Rect)> {
-        let mut found = Vec::new();
-        self.root.query_rect(area, &mut found);
-        found.into_iter().map(|entry| (&entry.key, entry.rect))
-    }
-
     pub(crate) fn root_bounds(&self) -> Option<Rect> {
         self.root.bounds()
     }
